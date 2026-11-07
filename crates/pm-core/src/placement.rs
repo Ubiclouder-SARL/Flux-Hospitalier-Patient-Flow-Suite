@@ -1,0 +1,457 @@
+//! Candidate ranking for bed placement.
+//!
+//! The engine never auto-assigns. It produces a ranked list of beds with the
+//! score explained, so a human decides with the reasoning visible.
+
+use serde::{Deserialize, Serialize};
+use uuid::Uuid;
+
+use crate::profiles::CompatibilityMatrix;
+use crate::rules::{evaluate_placement, Check, RoomCandidate, PlacementRequest, Severity};
+
+/// Tunable scoring weights.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ScoreWeights {
+    /// Bed in the patient's own unit.
+    pub same_unit: i32,
+    /// Bed elsewhere in the same pole.
+    pub same_pole: i32,
+    /// Unit's primary specialty matches.
+    pub primary_specialty: i32,
+    /// Unit absorbs an overflow specialty.
+    pub overflow: i32,
+    /// Points per grade level above the required grade.
+    pub grade_surplus: i32,
+    /// Ceiling on the grade surplus bonus.
+    pub grade_surplus_cap: i32,
+    /// Band accepted by the unit/room policy.
+    pub band_allowed: i32,
+    /// No other age band in the room.
+    pub no_mixed_bands: i32,
+    /// Where the patient is coming from, used for proximity scoring.
+    pub move_penalty: i32,
+}
+
+impl Default for ScoreWeights {
+    fn default() -> Self {
+        Self {
+            same_unit: 40,
+            same_pole: 25,
+            primary_specialty: 15,
+            overflow: -30,
+            grade_surplus: 5,
+            grade_surplus_cap: 15,
+            band_allowed: 10,
+            no_mixed_bands: 5,
+            move_penalty: -10,
+        }
+    }
+}
+
+/// Where the patient is coming from.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Origin {
+    pub unit_id: Option<Uuid>,
+    pub pole_id: Option<Uuid>,
+}
+
+/// One explained reason behind a score.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Reason {
+    pub positive: bool,
+    pub i18n_key: String,
+    pub params: Vec<(String, String)>,
+}
+
+impl Reason {
+    fn plus(key: &str, points: i32) -> Self {
+        Self {
+            positive: true,
+            i18n_key: key.to_owned(),
+            params: vec![("points".to_owned(), points.to_string())],
+        }
+    }
+
+    fn minus(key: &str, points: i32) -> Self {
+        Self {
+            positive: false,
+            i18n_key: key.to_owned(),
+            params: vec![("points".to_owned(), points.to_string())],
+        }
+    }
+}
+
+/// A ranked candidate bed.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Candidate {
+    pub bed_id: Uuid,
+    pub room_id: Uuid,
+    pub unit_id: Uuid,
+    pub grade: u8,
+    pub score: i32,
+    pub checks: Vec<Check>,
+    pub reasons: Vec<Reason>,
+    pub blocked: bool,
+}
+
+/// Score and rank a set of candidate beds.
+///
+/// Blocked candidates are kept in the result — the UI wants to show *why* a bed
+/// was rejected — but always sorted after the usable ones.
+pub fn rank_candidates(
+    req: &PlacementRequest<'_>,
+    options: &[RoomCandidate<'_>],
+    matrix: &CompatibilityMatrix,
+    weights: &ScoreWeights,
+    origin: Origin,
+) -> Vec<Candidate> {
+    let mut candidates: Vec<Candidate> = options
+        .iter()
+        .map(|cand| {
+            let checks = evaluate_placement(req, cand, matrix);
+            let blocked = checks
+                .iter()
+                .any(|c| c.severity == Severity::Block && c.override_role.is_none());
+            let mut reasons = Vec::new();
+            let mut score = 0i32;
+
+            if Some(cand.unit.id) == origin.unit_id {
+                score += weights.same_unit;
+                reasons.push(Reason::plus("placement.same_unit", weights.same_unit));
+            } else if let Some(pole) = origin.pole_id {
+                if cand.unit.pole_id == pole {
+                    score += weights.same_pole;
+                    reasons.push(Reason::plus("placement.same_pole", weights.same_pole));
+                }
+            }
+
+            if let Some(spec) = req.required_specialty {
+                if cand.unit.is_primary_specialty(spec) {
+                    score += weights.primary_specialty;
+                    reasons.push(Reason::plus("placement.primary_specialty", weights.primary_specialty));
+                } else if !cand.unit.accepts_specialty(spec) {
+                    score += weights.overflow;
+                    reasons.push(Reason::minus("placement.overflow", weights.overflow));
+                }
+            }
+
+            let surplus = (cand.grade as i32 - req.grade_required as i32).max(0);
+            if surplus > 0 {
+                let bonus = (surplus * weights.grade_surplus).min(weights.grade_surplus_cap);
+                score += bonus;
+                reasons.push(Reason::plus("placement.grade_surplus", bonus));
+            }
+
+            if !checks.iter().any(|c| c.code == "band_not_allowed") {
+                score += weights.band_allowed;
+                reasons.push(Reason::plus("placement.band_allowed", weights.band_allowed));
+            }
+
+            if !checks.iter().any(|c| c.code == "mixed_age_bands") {
+                score += weights.no_mixed_bands;
+                reasons.push(Reason::plus("placement.no_mixed_bands", weights.no_mixed_bands));
+            }
+
+            if blocked {
+                reasons.push(Reason::minus("placement.blocked", 0));
+            }
+
+            Candidate {
+                bed_id: cand.bed.id,
+                room_id: cand.room.id,
+                unit_id: cand.unit.id,
+                grade: cand.grade,
+                score,
+                checks,
+                reasons,
+                blocked,
+            }
+        })
+        .collect();
+
+    candidates.sort_by(|a, b| {
+        (
+            a.blocked,
+            -a.score,
+            -(a.grade as i64),
+            a.bed_id.as_bytes(),
+        )
+        .cmp(&(
+            b.blocked,
+            -b.score,
+            -(b.grade as i64),
+            b.bed_id.as_bytes(),
+        ))
+    });
+
+    candidates
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::bands::AgeBand;
+    use crate::grade::RoomAttributes;
+    use crate::model::{Room, RoomGenderPolicy, Unit};
+    use crate::model::{Bed, Patient, Sex};
+    use crate::rules::Occupant;
+    use crate::types::CalDate;
+    use chrono::NaiveDate;
+
+    fn unit(id: Uuid, pole: Uuid, name: &str) -> Unit {
+        Unit {
+            id,
+            pole_id: pole,
+            code: name.into(),
+            name: name.into(),
+            primary_specialty_id: None,
+            allowed_overflow_specialty_ids: vec![],
+            allowed_band_codes: None,
+            is_active: true,
+            sort_order: 0,
+        }
+    }
+
+    fn room(unit_id: Uuid, capacity: u8) -> Room {
+        Room {
+            id: Uuid::new_v4(),
+            unit_id,
+            label: "101".into(),
+            capacity,
+            gender_policy: RoomGenderPolicy::SameSex,
+            attributes: RoomAttributes::default(),
+            allowed_band_codes: None,
+            grade_override: None,
+            is_active: true,
+        }
+    }
+
+    fn bed(room_id: Uuid, label: &str) -> Bed {
+        Bed {
+            id: Uuid::new_v4(),
+            room_id,
+            label: label.into(),
+            grade_adjust: 0,
+            grade_override: None,
+            is_active: true,
+        }
+    }
+
+    fn adult_band() -> AgeBand {
+        AgeBand {
+            id: Uuid::new_v4(),
+            code: "adulte".into(),
+            min_age: 35,
+            max_age: Some(49),
+            color: "#888".into(),
+            icon: "user".into(),
+            sort_order: 0,
+            is_active: true,
+        }
+    }
+
+    fn patient(sex: Sex) -> Patient {
+        Patient {
+            id: Uuid::new_v4(),
+            external_ref: "P-1".into(),
+            first_name: "A".into(),
+            last_name: "B".into(),
+            sex,
+            birth_date: CalDate::from_ymd(1980, 1, 1).unwrap(),
+            specialty_id: None,
+            profile_tags: vec![],
+            phone: None,
+            notes: None,
+            is_active: true,
+        }
+    }
+
+    fn req<'a>(p: &'a Patient, band: &'a AgeBand) -> PlacementRequest<'a> {
+        PlacementRequest {
+            patient: p,
+            patient_band: Some(band),
+            required_specialty: None,
+            grade_required: 2,
+            current_grade: None,
+            current_move_count: 0,
+            actor: crate::rules::Role::BedManager,
+            actor_owns_target: true,
+            window_start: NaiveDate::from_ymd_opt(2026, 11, 10)
+                .unwrap()
+                .and_hms_opt(8, 0, 0)
+                .unwrap()
+                .and_utc(),
+            window_end: None,
+        }
+    }
+
+    fn cand<'a>(b: &'a Bed, r: &'a Room, u: &'a Unit, grade: u8) -> RoomCandidate<'a> {
+        RoomCandidate {
+            bed: b,
+            room: r,
+            unit: u,
+            grade,
+            occupants: vec![],
+            bed_stays: vec![],
+            bed_blocks: vec![],
+        }
+    }
+
+    #[test]
+    fn own_unit_outranks_another_unit_in_the_same_pole() {
+        let pole = Uuid::new_v4();
+        let home = Uuid::new_v4();
+        let other = Uuid::new_v4();
+
+        let u_home = unit(home, pole, "Home");
+        let u_other = unit(other, pole, "Neighbour");
+        let r_home = room(home, 2);
+        let r_other = room(other, 2);
+        let b_home = bed(r_home.id, "A");
+        let b_other = bed(r_other.id, "A");
+
+        let p = patient(Sex::Female);
+        let band = adult_band();
+        let options = vec![
+            cand(&b_other, &r_other, &u_other, 3),
+            cand(&b_home, &r_home, &u_home, 3),
+        ];
+        let ranked = rank_candidates(
+            &req(&p, &band),
+            &options,
+            &CompatibilityMatrix::new(),
+            &ScoreWeights::default(),
+            Origin {
+                unit_id: Some(home),
+                pole_id: Some(pole),
+            },
+        );
+
+        assert_eq!(ranked[0].unit_id, home);
+        assert!(ranked[0].score > ranked[1].score);
+    }
+
+    #[test]
+    fn higher_grade_beats_lower_grade_when_otherwise_equal() {
+        let pole = Uuid::new_v4();
+        let home = Uuid::new_v4();
+        let u = unit(home, pole, "Home");
+        let r1 = room(home, 2);
+        let r2 = room(home, 2);
+        let b_low = bed(r1.id, "A");
+        let b_high = bed(r2.id, "B");
+
+        let p = patient(Sex::Female);
+        let band = adult_band();
+        let options = vec![cand(&b_low, &r1, &u, 2), cand(&b_high, &r2, &u, 5)];
+        let ranked = rank_candidates(
+            &req(&p, &band),
+            &options,
+            &CompatibilityMatrix::new(),
+            &ScoreWeights::default(),
+            Origin {
+                unit_id: Some(home),
+                pole_id: Some(pole),
+            },
+        );
+        assert_eq!(ranked[0].grade, 5);
+    }
+
+    #[test]
+    fn blocked_candidates_sink_to_the_bottom_but_are_kept() {
+        let pole = Uuid::new_v4();
+        let home = Uuid::new_v4();
+        let u = unit(home, pole, "Home");
+        let r_full = room(home, 1);
+        let r_free = room(home, 2);
+        let b_full = bed(r_full.id, "A");
+        let b_free = bed(r_free.id, "B");
+
+        let roommate = patient(Sex::Female);
+        let p = patient(Sex::Female);
+        let band = adult_band();
+
+        let mut full = cand(&b_full, &r_full, &u, 5);
+        full.occupants.push(Occupant {
+            patient: &roommate,
+            band_code: Some("adulte"),
+        });
+
+        let options = vec![full, cand(&b_free, &r_free, &u, 2)];
+        let ranked = rank_candidates(
+            &req(&p, &band),
+            &options,
+            &CompatibilityMatrix::new(),
+            &ScoreWeights::default(),
+            Origin {
+                unit_id: Some(home),
+                pole_id: Some(pole),
+            },
+        );
+
+        assert_eq!(ranked.len(), 2);
+        assert!(!ranked[0].blocked);
+        assert!(ranked[1].blocked);
+        assert_eq!(ranked[1].grade, 5, "the blocked high-grade bed is still shown");
+    }
+
+    #[test]
+    fn overflow_is_scored_below_a_primary_match() {
+        let pole = Uuid::new_v4();
+        let spec = Uuid::new_v4();
+        let u_primary = unit(Uuid::new_v4(), pole, "Primary");
+        let mut u_primary = u_primary;
+        u_primary.primary_specialty_id = Some(spec);
+        let u_overflow = unit(Uuid::new_v4(), pole, "Overflow");
+        let mut u_overflow = u_overflow;
+        u_overflow.allowed_overflow_specialty_ids = vec![spec];
+
+        let r_primary = room(u_primary.id, 2);
+        let r_overflow = room(u_overflow.id, 2);
+        let b_primary = bed(r_primary.id, "A");
+        let b_overflow = bed(r_overflow.id, "A");
+
+        let p = patient(Sex::Female);
+        let band = adult_band();
+        let mut r = req(&p, &band);
+        r.required_specialty = Some(spec);
+
+        let options = vec![
+            cand(&b_overflow, &r_overflow, &u_overflow, 3),
+            cand(&b_primary, &r_primary, &u_primary, 3),
+        ];
+        let ranked = rank_candidates(
+            &r,
+            &options,
+            &CompatibilityMatrix::new(),
+            &ScoreWeights::default(),
+            Origin::default(),
+        );
+        assert_eq!(ranked[0].unit_id, u_primary.id);
+        assert!(ranked[0].score > ranked[1].score);
+    }
+
+    #[test]
+    fn reasons_explain_the_score() {
+        let pole = Uuid::new_v4();
+        let home = Uuid::new_v4();
+        let u = unit(home, pole, "Home");
+        let r = room(home, 2);
+        let b = bed(r.id, "A");
+        let p = patient(Sex::Female);
+        let band = adult_band();
+        let ranked = rank_candidates(
+            &req(&p, &band),
+            &[cand(&b, &r, &u, 4)],
+            &CompatibilityMatrix::new(),
+            &ScoreWeights::default(),
+            Origin {
+                unit_id: Some(home),
+                pole_id: Some(pole),
+            },
+        );
+        let keys: Vec<&str> = ranked[0].reasons.iter().map(|r| r.i18n_key.as_str()).collect();
+        assert!(keys.contains(&"placement.same_unit"));
+        assert!(keys.contains(&"placement.grade_surplus"));
+    }
+}

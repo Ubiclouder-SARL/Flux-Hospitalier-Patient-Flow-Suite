@@ -1,0 +1,215 @@
+//! Bed quality grading.
+//!
+//! Not every bed is the same product. A grade is computed from room and bed
+//! attributes using admin-configurable weights, and any individual bed can be
+//! overridden by a manager ("this single is next to the lift, treat it as a 2").
+//!
+//! Grades run from [`MIN_GRADE`] to [`MAX_GRADE`]. The asymmetry that matters to
+//! the hospital — moving up is easy, moving down needs negotiation — is enforced
+//! in [`crate::rules`], not here.
+
+use serde::{Deserialize, Serialize};
+
+pub const MIN_GRADE: u8 = 1;
+pub const MAX_GRADE: u8 = 5;
+
+/// Physical attributes of a room. Each one can contribute points to the grade.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RoomAttributes {
+    /// Single-occupancy room.
+    pub single: bool,
+    /// Private bathroom.
+    pub private_bath: bool,
+    /// Has a window.
+    pub window: bool,
+    /// Located in a quiet zone.
+    pub quiet: bool,
+    /// Close to the nurses' base.
+    pub near_nurses_base: bool,
+    /// Wheelchair accessible (door width, bathroom).
+    pub accessible: bool,
+    /// Bariatric capable.
+    pub bariatric: bool,
+    /// Isolation room.
+    pub isolation: bool,
+    /// Monitored (call system, vitals display at the base).
+    pub monitored: bool,
+}
+
+impl RoomAttributes {
+    /// Attributes that make a room suitable to share with anyone.
+    pub fn is_single(&self) -> bool {
+        self.single
+    }
+}
+
+/// Weights applied to [`RoomAttributes`] when computing a grade.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GradeWeights {
+    pub base: i16,
+    pub single: i16,
+    pub private_bath: i16,
+    pub window: i16,
+    pub quiet: i16,
+    pub near_nurses_base: i16,
+    pub accessible: i16,
+    pub bariatric: i16,
+    pub isolation: i16,
+    pub monitored: i16,
+}
+
+impl Default for GradeWeights {
+    fn default() -> Self {
+        Self {
+            base: 1,
+            single: 2,
+            private_bath: 1,
+            window: 1,
+            quiet: 1,
+            near_nurses_base: 0,
+            accessible: 1,
+            bariatric: 0,
+            isolation: 1,
+            monitored: 1,
+        }
+    }
+}
+
+impl GradeWeights {
+    /// Raw (unclamped) score for a room.
+    pub fn raw_score(&self, attrs: &RoomAttributes) -> i16 {
+        let mut score = self.base;
+        if attrs.single {
+            score += self.single;
+        }
+        if attrs.private_bath {
+            score += self.private_bath;
+        }
+        if attrs.window {
+            score += self.window;
+        }
+        if attrs.quiet {
+            score += self.quiet;
+        }
+        if attrs.near_nurses_base {
+            score += self.near_nurses_base;
+        }
+        if attrs.accessible {
+            score += self.accessible;
+        }
+        if attrs.bariatric {
+            score += self.bariatric;
+        }
+        if attrs.isolation {
+            score += self.isolation;
+        }
+        if attrs.monitored {
+            score += self.monitored;
+        }
+        score
+    }
+}
+
+/// Resolve the effective grade of a bed.
+///
+/// `override_grade` wins outright. Otherwise the computed score — room attributes
+/// plus the per-bed adjustment — is clamped into [`MIN_GRADE`]..=[`MAX_GRADE`].
+pub fn effective_grade(
+    attrs: &RoomAttributes,
+    weights: &GradeWeights,
+    bed_adjust: i16,
+    override_grade: Option<u8>,
+) -> u8 {
+    if let Some(g) = override_grade {
+        return g.clamp(MIN_GRADE, MAX_GRADE);
+    }
+    let score = weights.raw_score(attrs) + bed_adjust;
+    score.clamp(MIN_GRADE as i16, MAX_GRADE as i16) as u8
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn attrs(single: bool, bath: bool, window: bool, quiet: bool) -> RoomAttributes {
+        RoomAttributes {
+            single,
+            private_bath: bath,
+            window,
+            quiet,
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn bare_two_bed_room_scores_lowest() {
+        let w = GradeWeights::default();
+        let g = effective_grade(&RoomAttributes::default(), &w, 0, None);
+        assert_eq!(g, MIN_GRADE);
+    }
+
+    #[test]
+    fn single_with_bath_window_quiet_scores_max() {
+        let w = GradeWeights::default();
+        let a = attrs(true, true, true, true);
+        let g = effective_grade(&a, &w, 0, None);
+        assert_eq!(g, MAX_GRADE);
+    }
+
+    #[test]
+    fn bed_adjust_moves_the_grade() {
+        let w = GradeWeights::default();
+        let a = attrs(true, true, true, false); // 1+2+1+1 = 5
+        assert_eq!(effective_grade(&a, &w, 0, None), 5);
+        assert_eq!(effective_grade(&a, &w, -2, None), 3);
+    }
+
+    #[test]
+    fn override_wins_and_is_clamped() {
+        let w = GradeWeights::default();
+        let a = attrs(true, true, true, true);
+        assert_eq!(effective_grade(&a, &w, 0, Some(2)), 2);
+        // Out-of-range overrides are clamped, never trusted.
+        assert_eq!(effective_grade(&RoomAttributes::default(), &w, 0, Some(99)), MAX_GRADE);
+    }
+
+    #[test]
+    fn score_is_clamped_at_both_ends() {
+        let w = GradeWeights {
+            base: -50,
+            ..Default::default()
+        };
+        assert_eq!(effective_grade(&RoomAttributes::default(), &w, 0, None), MIN_GRADE);
+
+        let w = GradeWeights {
+            base: 500,
+            ..Default::default()
+        };
+        assert_eq!(effective_grade(&RoomAttributes::default(), &w, 0, None), MAX_GRADE);
+    }
+
+    #[test]
+    fn custom_weights_change_the_ranking() {
+        // A hospital that cares only about isolation and monitoring.
+        let w = GradeWeights {
+            base: 1,
+            single: 0,
+            private_bath: 0,
+            window: 0,
+            quiet: 0,
+            near_nurses_base: 0,
+            accessible: 0,
+            bariatric: 0,
+            isolation: 2,
+            monitored: 2,
+        };
+        let isolation = RoomAttributes {
+            isolation: true,
+            monitored: true,
+            ..Default::default()
+        };
+        let fancy_single = attrs(true, true, true, true);
+        assert_eq!(effective_grade(&isolation, &w, 0, None), 5);
+        assert_eq!(effective_grade(&fancy_single, &w, 0, None), 1);
+    }
+}

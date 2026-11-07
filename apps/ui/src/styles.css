@@ -1,0 +1,3077 @@
+/*
+ * Bed-state colours are the single most important thing on the screen: a
+ * coordinator reads colour before text, from across the ward, on a shared
+ * terminal. They are defined once here and never inlined.
+ *
+ * Green free / red occupied is the mandated pairing. The other states are
+ * deliberately lower-saturation so they never compete with those two.
+ */
+
+:root {
+  --bed-free: #16a34a;
+  --bed-free-bg: #dcfce7;
+  --bed-occupied: #dc2626;
+  --bed-occupied-bg: #fee2e2;
+  --bed-reserved: #2563eb;
+  --bed-reserved-bg: #dbeafe;
+  --bed-cleaning: #d97706;
+  --bed-cleaning-bg: #fef3c7;
+  --bed-blocked: #64748b;
+  --bed-blocked-bg: #e2e8f0;
+  --bed-buffered: #7c3aed;
+  --bed-buffered-bg: #ede9fe;
+  --bed-out-of-service: #334155;
+  --bed-out-of-service-bg: #cbd5e1;
+
+  --severity-info: #0284c7;
+  --severity-warn: #d97706;
+  --severity-approval: #7c3aed;
+  --severity-block: #dc2626;
+
+  --bg: #f8fafc;
+  --surface: #ffffff;
+  --surface-2: #f1f5f9;
+  --border: #e2e8f0;
+  --text: #0f172a;
+  --text-muted: #64748b;
+  --accent: #0f766e;
+  --accent-contrast: #ffffff;
+
+  --radius: 8px;
+  --radius-sm: 4px;
+  --shadow: 0 1px 3px rgb(15 23 42 / 0.08), 0 1px 2px rgb(15 23 42 / 0.06);
+  --gap: 12px;
+
+  --font: system-ui, -apple-system, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#root {
+  height: 100%;
+  margin: 0;
+}
+
+body {
+  font-family: var(--font);
+  background: var(--bg);
+  color: var(--text);
+  font-size: 14px;
+  line-height: 1.45;
+}
+
+h1,
+h2,
+h3 {
+  margin: 0 0 0.5rem;
+  line-height: 1.2;
+}
+
+h1 {
+  font-size: 1.35rem;
+}
+h2 {
+  font-size: 1.1rem;
+}
+h3 {
+  font-size: 0.95rem;
+}
+
+button {
+  font: inherit;
+  cursor: pointer;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--text);
+  padding: 0.4rem 0.75rem;
+  transition: background 120ms ease, border-color 120ms ease;
+}
+
+button:hover:not(:disabled) {
+  background: var(--surface-2);
+}
+
+button:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+button.primary {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: var(--accent-contrast);
+}
+
+button.primary:hover:not(:disabled) {
+  filter: brightness(1.08);
+  background: var(--accent);
+}
+
+button.danger {
+  background: var(--severity-block);
+  border-color: var(--severity-block);
+  color: #fff;
+}
+
+button.ghost {
+  background: transparent;
+  border-color: transparent;
+}
+
+input,
+select,
+textarea {
+  font: inherit;
+  padding: 0.4rem 0.55rem;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+  color: var(--text);
+  width: 100%;
+}
+
+input:focus,
+select:focus,
+textarea:focus {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+label {
+  display: block;
+  font-size: 0.8rem;
+  color: var(--text-muted);
+  margin-bottom: 0.15rem;
+}
+
+a {
+  color: var(--accent);
+}
+
+/* ---- layout ---- */
+
+.app-shell {
+  display: grid;
+  grid-template-columns: 210px 1fr;
+  grid-template-rows: 56px 1fr;
+  grid-template-areas:
+    'brand topbar'
+    'nav main';
+  height: 100%;
+}
+
+.brand {
+  grid-area: brand;
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  padding: 0 1rem;
+  background: var(--accent);
+  color: var(--accent-contrast);
+  font-weight: 600;
+}
+
+.brand small {
+  display: block;
+  font-weight: 400;
+  opacity: 0.8;
+  font-size: 0.7rem;
+}
+
+.topbar {
+  grid-area: topbar;
+  display: flex;
+  align-items: center;
+  gap: var(--gap);
+  padding: 0 1rem;
+  background: var(--surface);
+  border-bottom: 1px solid var(--border);
+}
+
+.topbar .spacer {
+  flex: 1;
+}
+
+.sidenav {
+  grid-area: nav;
+  background: var(--surface);
+  border-right: 1px solid var(--border);
+  padding: 0.75rem 0.5rem;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  overflow-y: auto;
+}
+
+.sidenav a {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  padding: 0.5rem 0.6rem;
+  border-radius: var(--radius-sm);
+  text-decoration: none;
+  color: var(--text);
+  font-size: 0.9rem;
+}
+
+.sidenav a:hover {
+  background: var(--surface-2);
+}
+
+.sidenav a.active {
+  background: var(--accent);
+  color: var(--accent-contrast);
+}
+
+/* ---- module selector ----
+ *
+ * The rail is the top of the sidebar: which module you are in, and what state
+ * the others are in. A module you cannot open is dimmed rather than hidden —
+ * hiding the roadmap reads as a bug to the people who were promised it.
+ */
+
+.module-rail {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding-bottom: 0.6rem;
+  margin-bottom: 0.6rem;
+  border-bottom: 1px solid var(--border);
+}
+
+.module-item {
+  display: flex;
+  align-items: center;
+  gap: 0.55rem;
+  padding: 0.45rem 0.6rem;
+  border-radius: var(--radius-sm);
+  text-decoration: none;
+  color: var(--text);
+  font-size: 0.88rem;
+  font-weight: 500;
+}
+
+.module-item:hover {
+  background: var(--surface-2);
+}
+
+.module-item.active {
+  background: var(--accent);
+  color: var(--accent-contrast);
+}
+
+.module-label {
+  flex: 1;
+}
+
+.module-state {
+  font-size: 0.6rem;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  padding: 0.1rem 0.4rem;
+  border-radius: 999px;
+  background: var(--surface-2);
+  color: var(--text-muted);
+}
+
+.module-item.active .module-state {
+  background: rgb(255 255 255 / 0.22);
+  color: var(--accent-contrast);
+}
+
+.module-item.locked {
+  opacity: 0.55;
+}
+
+.module-item.soon {
+  opacity: 0.75;
+}
+
+.module-nav {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+/* ---- module notice (not built / no access / no screen) ---- */
+
+.module-notice {
+  max-width: 34rem;
+  margin: 3rem auto;
+  padding: 2rem 1.75rem;
+  text-align: center;
+  border: 1px dashed var(--border);
+  border-radius: var(--radius);
+  background: var(--surface);
+}
+
+.module-notice-icon {
+  color: var(--text-muted);
+  margin-bottom: 0.6rem;
+}
+
+.module-notice h2 {
+  margin: 0 0 0.5rem;
+}
+
+.module-notice-role {
+  margin-top: 0.9rem;
+  font-size: 0.85rem;
+  color: var(--text-muted);
+}
+
+.main {
+  grid-area: main;
+  overflow: auto;
+  padding: 1rem 1.25rem 3rem;
+}
+
+.page-head {
+  display: flex;
+  align-items: baseline;
+  gap: 1rem;
+  flex-wrap: wrap;
+  margin-bottom: 1rem;
+}
+
+.page-head .controls {
+  margin-left: auto;
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  flex-wrap: wrap;
+}
+
+/* ---- saved-view filter bar ---- */
+.filter-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 0.6rem 0.8rem;
+  padding: 0.75rem 1rem;
+  margin-bottom: 1rem;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  box-shadow: var(--shadow);
+}
+
+.filter-group {
+  display: flex;
+  flex-direction: column;
+  gap: 0.2rem;
+}
+
+.filter-group label {
+  font-size: 0.68rem;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
+  color: var(--text-muted);
+}
+
+/* Compact controls inside the bar rather than the full-width default. */
+.filter-group select,
+.filter-group input {
+  width: auto;
+  min-width: 8rem;
+  padding: 0.3rem 0.5rem;
+  font-size: 0.82rem;
+}
+
+.filter-bar button {
+  padding: 0.32rem 0.6rem;
+  font-size: 0.82rem;
+}
+
+.filter-group.search-group input {
+  min-width: 11rem;
+}
+
+/* The saved-view controls sit together and lead the bar. */
+.filter-group.views-group {
+  flex-direction: row;
+  align-items: center;
+  gap: 0.4rem;
+  padding-right: 0.8rem;
+  border-right: 1px solid var(--border);
+}
+
+.filter-group.views-group label {
+  text-transform: none;
+  font-size: 0.82rem;
+  font-weight: 600;
+  color: var(--text);
+}
+
+.filter-group.views-group select {
+  min-width: 10rem;
+}
+
+.clear-filters {
+  align-self: center;
+  color: var(--text-muted);
+}
+
+.card {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 1rem;
+  box-shadow: var(--shadow);
+}
+
+.card + .card {
+  margin-top: var(--gap);
+}
+
+.muted {
+  color: var(--text-muted);
+}
+
+.row {
+  display: flex;
+  gap: 0.5rem;
+  align-items: center;
+}
+
+.wrap {
+  flex-wrap: wrap;
+}
+
+.stack > * + * {
+  margin-top: 0.6rem;
+}
+
+.grid-controls {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(170px, 1fr));
+  gap: 0.6rem;
+}
+
+/* ---- bed tiles ---- */
+
+.unit-board {
+  margin-bottom: 1.5rem;
+}
+
+.unit-head {
+  display: flex;
+  align-items: baseline;
+  gap: 0.6rem;
+  padding-bottom: 0.35rem;
+  border-bottom: 2px solid var(--border);
+  margin-bottom: 0.6rem;
+}
+
+.unit-head .tally {
+  margin-left: auto;
+  font-size: 0.8rem;
+  color: var(--text-muted);
+}
+
+.rooms {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(190px, 1fr));
+  gap: 0.6rem;
+}
+
+.room {
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 0.5rem;
+  background: var(--surface);
+}
+
+.room-head {
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+  font-size: 0.78rem;
+  color: var(--text-muted);
+  margin-bottom: 0.4rem;
+}
+
+.room-head .policy {
+  margin-left: auto;
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
+  font-size: 0.65rem;
+  padding: 0.05rem 0.3rem;
+  border-radius: 999px;
+  background: var(--surface-2);
+}
+
+.beds {
+  display: flex;
+  flex-direction: column;
+  gap: 0.35rem;
+}
+
+.bed {
+  --bed-fg: var(--bed-free);
+  --bed-bg: var(--bed-free-bg);
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 0.15rem;
+  padding: 0.4rem 0.5rem;
+  border-radius: var(--radius-sm);
+  background: var(--bed-bg);
+  border-left: 4px solid var(--bed-fg);
+  cursor: pointer;
+  text-align: left;
+  width: 100%;
+  border-top: 1px solid var(--border);
+  border-right: 1px solid var(--border);
+  border-bottom: 1px solid var(--border);
+  /* Nothing inside a tile ever gets to escape its card. The advisories wrap now,
+     but a tile that spills over its neighbour makes the board unreadable at the
+     exact moment a warning appears, which is the worst possible trade. */
+  overflow: hidden;
+}
+
+.bed:hover {
+  filter: brightness(0.97);
+}
+
+.bed.free {
+  --bed-fg: var(--bed-free);
+  --bed-bg: var(--bed-free-bg);
+}
+.bed.occupied {
+  --bed-fg: var(--bed-occupied);
+  --bed-bg: var(--bed-occupied-bg);
+}
+.bed.reserved {
+  --bed-fg: var(--bed-reserved);
+  --bed-bg: var(--bed-reserved-bg);
+}
+.bed.cleaning {
+  --bed-fg: var(--bed-cleaning);
+  --bed-bg: var(--bed-cleaning-bg);
+}
+.bed.blocked {
+  --bed-fg: var(--bed-blocked);
+  --bed-bg: var(--bed-blocked-bg);
+}
+.bed.buffered {
+  --bed-fg: var(--bed-buffered);
+  --bed-bg: var(--bed-buffered-bg);
+}
+.bed.out_of_service {
+  --bed-fg: var(--bed-out-of-service);
+  --bed-bg: var(--bed-out-of-service-bg);
+}
+
+.bed .bed-top {
+  display: flex;
+  align-items: center;
+  gap: 0.35rem;
+}
+
+.bed .bed-label {
+  font-weight: 600;
+  font-size: 0.8rem;
+}
+
+.bed .bed-state {
+  margin-left: auto;
+  font-size: 0.68rem;
+  color: var(--bed-fg);
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
+}
+
+.bed .patient-name {
+  font-size: 0.85rem;
+  font-weight: 500;
+}
+
+.bed .patient-meta {
+  display: flex;
+  align-items: center;
+  gap: 0.3rem;
+  flex-wrap: wrap;
+  font-size: 0.7rem;
+  color: var(--text-muted);
+}
+
+/* The specialty accent is a separate channel from the bed state, so that
+   "occupied" and "cardiology" are readable at the same time. */
+.band-dot {
+  display: inline-block;
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  border: 1px solid rgb(15 23 42 / 0.15);
+  flex: none;
+}
+
+.specialty-bar {
+  position: absolute;
+  top: 0;
+  right: 0;
+  width: 4px;
+  height: 100%;
+}
+
+.chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.2rem;
+  font-size: 0.66rem;
+  padding: 0.05rem 0.32rem;
+  border-radius: 999px;
+  background: rgb(15 23 42 / 0.07);
+  white-space: nowrap;
+}
+
+.chip.overflow {
+  background: #fef3c7;
+  color: #92400e;
+  font-weight: 600;
+}
+
+.chip.grade {
+  background: rgb(15 23 42 / 0.06);
+}
+
+.chip.move-in {
+  background: #dbeafe;
+  color: #1e40af;
+}
+.chip.move-out {
+  background: #fee2e2;
+  color: #991b1b;
+}
+
+/* ---- companion tracking ---- */
+.chip.companion {
+  background: #ccfbf1;
+  color: #115e59;
+  font-weight: 600;
+}
+.chip.companion .companion-sex {
+  vertical-align: -1px;
+  opacity: 0.8;
+}
+.chip.companion-overnight {
+  background: #e0e7ff;
+  color: #3730a3;
+  font-weight: 600;
+}
+.chip.companion-warn {
+  background: #fef3c7;
+  color: #92400e;
+  font-weight: 600;
+  /* An advisory is a sentence, not a tag. The other chips are nowrap, which is
+     right for "VIP" and wrong here: a nowrap flex item cannot shrink below its
+     text width, so a long warning pushed straight out of the tile and over its
+     neighbour. Wrapping beats truncating — a half-read warning is worse than a
+     slow one, and the whole point of this chip is that it gets read. */
+  white-space: normal;
+  overflow-wrap: anywhere;
+  width: 100%;
+  line-height: 1.3;
+  align-items: flex-start;
+  padding: 0.12rem 0.4rem;
+}
+
+.chip.companion-warn .icon {
+  flex: none;
+  margin-top: 1px;
+}
+
+/* ---- fast-read patient glyphs ---- */
+
+/* The sex glyph sits inline with the name. It stays a neutral tone rather than
+   a pink/blue code so it reads on every tile state. */
+.bed .sex {
+  vertical-align: -2px;
+  margin-right: 0.15rem;
+  opacity: 0.85;
+}
+
+/* Age is the most-scanned number on a tile, so it is drawn large and tinted
+   with the band colour; the band icon rides beside it. The border and glyph
+   inherit `currentColor`, which the tile sets to the band colour inline. */
+.age-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.15rem;
+  padding: 0.02rem 0.32rem 0.02rem 0.18rem;
+  border: 1.5px solid currentColor;
+  border-radius: 999px;
+  line-height: 1;
+}
+.age-num {
+  font-size: 0.82rem;
+  font-weight: 700;
+  letter-spacing: -0.01em;
+}
+
+/* Profile tags read as a quiet row of icons; the tooltip carries the label. */
+.tag-ico {
+  opacity: 0.8;
+}
+
+/* Situation flags are the loud channel: a filled, bordered badge that pops
+   against the tile regardless of the green/red bed-state behind it. */
+.situation-row {
+  display: flex;
+  gap: 0.25rem;
+  flex-wrap: wrap;
+  margin-top: 0.12rem;
+}
+.sit-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 1.2rem;
+  height: 1.2rem;
+  border-radius: 6px;
+  border: 1.5px solid;
+}
+.sit-danger {
+  background: #fee2e2;
+  border-color: #dc2626;
+  color: #991b1b;
+}
+.sit-eol {
+  background: #ede9fe;
+  border-color: #a78bfa;
+  color: #5b21b6;
+}
+.sit-vip {
+  background: #fef9c3;
+  border-color: #ca8a04;
+  color: #854d0e;
+}
+.sit-secured {
+  background: #dbeafe;
+  border-color: #2563eb;
+  color: #1e40af;
+}
+.sit-guarded {
+  background: #e0e7ff;
+  border-color: #4f46e5;
+  color: #3730a3;
+}
+
+/* ---- legend ---- */
+
+.legend {
+  display: flex;
+  gap: 0.75rem;
+  flex-wrap: wrap;
+  font-size: 0.75rem;
+  color: var(--text-muted);
+}
+
+.legend .key {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3rem;
+}
+
+.legend .swatch {
+  width: 14px;
+  height: 14px;
+  border-radius: 3px;
+  border-left: 4px solid;
+}
+
+/* ---- checks / dialogs ---- */
+
+.modal-backdrop {
+  position: fixed;
+  inset: 0;
+  background: rgb(15 23 42 / 0.45);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 1.5rem;
+  z-index: 50;
+}
+
+.modal {
+  background: var(--surface);
+  border-radius: var(--radius);
+  box-shadow: 0 20px 40px rgb(15 23 42 / 0.25);
+  width: min(680px, 100%);
+  max-height: 88vh;
+  overflow: auto;
+}
+
+.modal-head {
+  padding: 0.9rem 1.1rem;
+  border-bottom: 1px solid var(--border);
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+}
+
+.modal-body {
+  padding: 1.1rem;
+}
+
+.modal-foot {
+  padding: 0.8rem 1.1rem;
+  border-top: 1px solid var(--border);
+  display: flex;
+  gap: 0.5rem;
+  justify-content: flex-end;
+  background: var(--surface-2);
+}
+
+.check {
+  display: flex;
+  gap: 0.6rem;
+  padding: 0.6rem 0.7rem;
+  border-radius: var(--radius-sm);
+  border-left: 4px solid var(--severity-info);
+  background: var(--surface-2);
+  margin-bottom: 0.5rem;
+}
+
+.check.info {
+  border-left-color: var(--severity-info);
+}
+.check.warn {
+  border-left-color: var(--severity-warn);
+  background: #fffbeb;
+}
+.check.approval {
+  border-left-color: var(--severity-approval);
+  background: #f5f3ff;
+}
+.check.block {
+  border-left-color: var(--severity-block);
+  background: #fef2f2;
+}
+
+.check .code {
+  font-size: 0.68rem;
+  color: var(--text-muted);
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+
+.badge {
+  display: inline-block;
+  font-size: 0.68rem;
+  font-weight: 700;
+  padding: 0.1rem 0.4rem;
+  border-radius: 999px;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+
+.badge.block {
+  background: var(--severity-block);
+  color: #fff;
+}
+.badge.approval {
+  background: var(--severity-approval);
+  color: #fff;
+}
+.badge.warn {
+  background: var(--severity-warn);
+  color: #fff;
+}
+.badge.info {
+  background: var(--severity-info);
+  color: #fff;
+}
+
+/* ---- tables ---- */
+
+table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 0.85rem;
+}
+
+th,
+td {
+  text-align: left;
+  padding: 0.45rem 0.5rem;
+  border-bottom: 1px solid var(--border);
+  vertical-align: middle;
+}
+
+th {
+  font-size: 0.72rem;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--text-muted);
+  background: var(--surface-2);
+  position: sticky;
+  top: 0;
+  z-index: 1;
+}
+
+tbody tr:hover {
+  background: var(--surface-2);
+}
+
+/* ---- gantt / planning ---- */
+
+.gantt-wrap {
+  overflow: auto;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--surface);
+}
+
+table.gantt {
+  border-collapse: separate;
+  border-spacing: 0;
+  min-width: 100%;
+}
+
+table.gantt th,
+table.gantt td {
+  border-bottom: 1px solid var(--border);
+  border-right: 1px solid var(--border);
+}
+
+table.gantt th.sticky,
+table.gantt td.sticky {
+  position: sticky;
+  left: 0;
+  background: var(--surface);
+  z-index: 2;
+  min-width: 150px;
+}
+
+table.gantt thead th.sticky {
+  z-index: 3;
+  background: var(--surface-2);
+}
+
+.cell {
+  min-width: 46px;
+  height: 34px;
+  text-align: center;
+  font-size: 0.68rem;
+  color: #fff;
+  padding: 0;
+  position: relative;
+}
+
+.cell.free {
+  background: var(--bed-free);
+}
+.cell.occupied {
+  background: var(--bed-occupied);
+}
+.cell.reserved {
+  background: var(--bed-reserved);
+}
+.cell.cleaning {
+  background: var(--bed-cleaning);
+}
+.cell.blocked {
+  background: var(--bed-blocked);
+}
+.cell.buffered {
+  background: var(--bed-buffered);
+}
+.cell.out_of_service {
+  background: var(--bed-out-of-service);
+}
+
+.cell span {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0 2px;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+/* ---- login ---- */
+
+.login-wrap {
+  min-height: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 2rem;
+  background: linear-gradient(160deg, #0f766e 0%, #134e4a 60%, #0f172a 100%);
+}
+
+.login-card {
+  background: var(--surface);
+  border-radius: var(--radius);
+  box-shadow: 0 24px 48px rgb(0 0 0 / 0.35);
+  width: min(420px, 100%);
+  padding: 1.75rem;
+}
+
+.login-card h1 {
+  font-size: 1.25rem;
+}
+
+.demo-accounts {
+  margin-top: 1.25rem;
+  padding-top: 1rem;
+  border-top: 1px dashed var(--border);
+  font-size: 0.75rem;
+  color: var(--text-muted);
+}
+
+/* ============================================================
+   WALL / TV MODE — dark, high-contrast, distance-readable.
+   A staff-only full-screen presentation. The bed-state foregrounds
+   are brightened and the backgrounds darkened so green/red still
+   read from across a ward; the whole scale is bumped up for a TV.
+   ============================================================ */
+.wall {
+  --bg: #0b1220;
+  --surface: #111a2e;
+  --surface-2: #16213a;
+  --border: #26324e;
+  --text: #f1f5f9;
+  --text-muted: #9fb0c8;
+
+  --bed-free: #4ade80;
+  --bed-free-bg: #052e16;
+  --bed-occupied: #f87171;
+  --bed-occupied-bg: #450a0a;
+  --bed-reserved: #60a5fa;
+  --bed-reserved-bg: #172554;
+  --bed-cleaning: #fbbf24;
+  --bed-cleaning-bg: #451a03;
+  --bed-blocked: #94a3b8;
+  --bed-blocked-bg: #1e293b;
+  --bed-buffered: #a78bfa;
+  --bed-buffered-bg: #2e1065;
+  --bed-out-of-service: #cbd5e1;
+  --bed-out-of-service-bg: #0f172a;
+
+  display: flex;
+  flex-direction: column;
+  height: 100vh;
+  background: var(--bg);
+  color: var(--text);
+  font-size: 18px;
+}
+
+.wall-header {
+  display: flex;
+  align-items: center;
+  gap: 1.5rem;
+  padding: 0.9rem 1.5rem;
+  background: var(--surface);
+  border-bottom: 1px solid var(--border);
+}
+
+.wall-brand .hospital {
+  display: block;
+  font-size: 1.4rem;
+  font-weight: 700;
+  line-height: 1.1;
+}
+.wall-brand small {
+  color: var(--text-muted);
+  font-size: 0.8rem;
+}
+
+.wall-totals {
+  display: flex;
+  gap: 1.2rem;
+  font-size: 1.05rem;
+}
+.wall-totals b {
+  font-size: 1.5rem;
+  font-variant-numeric: tabular-nums;
+}
+
+.wall-controls {
+  margin-left: auto;
+  display: flex;
+  gap: 0.5rem;
+  align-items: center;
+}
+.wall-controls button,
+.wall-controls select {
+  width: auto;
+  font-size: 0.95rem;
+  padding: 0.4rem 0.7rem;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  color: var(--text);
+  border-radius: var(--radius-sm);
+  cursor: pointer;
+}
+.wall-controls button:hover {
+  filter: brightness(1.15);
+}
+.wall-controls button.ghost {
+  background: transparent;
+}
+
+.wall-clock {
+  min-width: 8ch;
+  text-align: right;
+  font-size: 2rem;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0.02em;
+}
+
+.wall-body {
+  flex: 1;
+  padding: 1rem 1.5rem;
+  overflow: auto;
+}
+
+.wall-unit-head {
+  display: flex;
+  align-items: baseline;
+  gap: 0.8rem;
+  border-bottom: 2px solid var(--border);
+  padding-bottom: 0.5rem;
+  margin-bottom: 1rem;
+}
+.wall-unit-head h2 {
+  margin: 0;
+  font-size: 2.2rem;
+}
+.wall-unit-head .code {
+  color: var(--text-muted);
+  font-size: 1.1rem;
+}
+.wall-unit-head .tally {
+  margin-left: auto;
+  font-size: 1.2rem;
+  color: var(--text-muted);
+}
+
+/* Scale the room/bed grid up for a TV. */
+.wall .rooms {
+  grid-template-columns: repeat(auto-fill, minmax(280px, 1fr));
+  gap: 1rem;
+}
+.wall .room {
+  background: var(--surface);
+  border-color: var(--border);
+  padding: 0.8rem;
+}
+.wall .room-head {
+  font-size: 1.05rem;
+  color: var(--text-muted);
+  margin-bottom: 0.6rem;
+}
+.wall .room-head strong {
+  color: var(--text);
+  font-size: 1.15rem;
+}
+.wall .room-head .policy {
+  background: var(--surface-2);
+  color: var(--text-muted);
+  font-size: 0.8rem;
+}
+
+.wall .beds {
+  gap: 0.6rem;
+}
+.wall .bed {
+  padding: 0.7rem 0.9rem;
+  gap: 0.35rem;
+  border-left-width: 6px;
+}
+.wall .bed .bed-label {
+  font-size: 1.15rem;
+}
+.wall .bed .bed-state {
+  font-size: 0.95rem;
+}
+.wall .bed .patient-name {
+  font-size: 1.2rem;
+}
+.wall .bed .patient-meta {
+  font-size: 1rem;
+  gap: 0.45rem;
+}
+.wall .age-num {
+  font-size: 1.15rem;
+}
+.wall .sit-badge {
+  width: 1.7rem;
+  height: 1.7rem;
+}
+
+/* Chips and situation badges get dark treatments so they stay legible on
+   the dark tiles rather than vanishing into them. */
+.wall .chip {
+  background: rgb(255 255 255 / 0.12);
+  color: var(--text);
+  padding: 0.1rem 0.4rem;
+}
+.wall .chip.grade {
+  background: rgb(255 255 255 / 0.1);
+}
+.wall .chip.overflow {
+  background: #78350f;
+  color: #fde68a;
+}
+.wall .chip.move-in {
+  background: #1e3a8a;
+  color: #bfdbfe;
+}
+.wall .chip.move-out {
+  background: #7f1d1d;
+  color: #fecaca;
+}
+.wall .chip.companion {
+  background: #134e4a;
+  color: #99f6e4;
+}
+.wall .chip.companion-overnight {
+  background: #312e81;
+  color: #c7d2fe;
+}
+.wall .chip.companion-warn {
+  background: #78350f;
+  color: #fde68a;
+}
+.wall .sit-danger {
+  background: #7f1d1d;
+  border-color: #f87171;
+  color: #fecaca;
+}
+.wall .sit-eol {
+  background: #4c1d95;
+  border-color: #a78bfa;
+  color: #ddd6fe;
+}
+.wall .sit-vip {
+  background: #713f12;
+  border-color: #facc15;
+  color: #fef9c3;
+}
+.wall .sit-secured {
+  background: #1e3a8a;
+  border-color: #60a5fa;
+  color: #dbeafe;
+}
+.wall .sit-guarded {
+  background: #312e81;
+  border-color: #818cf8;
+  color: #e0e7ff;
+}
+
+.wall-footer {
+  display: flex;
+  align-items: center;
+  gap: 1rem;
+  padding: 0.7rem 1.5rem;
+  background: var(--surface);
+  border-top: 1px solid var(--border);
+}
+.wall-dots {
+  display: flex;
+  gap: 0.5rem;
+  flex-wrap: wrap;
+}
+.wall-dots .dot {
+  width: 14px;
+  height: 14px;
+  padding: 0;
+  border-radius: 50%;
+  border: 1px solid var(--border);
+  background: var(--surface-2);
+  cursor: pointer;
+}
+.wall-dots .dot.active {
+  background: var(--accent);
+  border-color: var(--accent);
+  transform: scale(1.25);
+}
+.wall-progress {
+  margin-left: auto;
+  color: var(--text-muted);
+  font-size: 1rem;
+  font-variant-numeric: tabular-nums;
+}
+
+.wall-empty,
+.wall-error {
+  padding: 3rem;
+  text-align: center;
+  color: var(--text-muted);
+  font-size: 1.2rem;
+}
+.wall-error {
+  color: var(--bed-occupied);
+}
+
+.demo-accounts code {
+  background: var(--surface-2);
+  padding: 0.1rem 0.3rem;
+  border-radius: 3px;
+  cursor: pointer;
+}
+
+.error-text {
+  color: var(--severity-block);
+  font-size: 0.85rem;
+}
+
+.ok-text {
+  color: var(--bed-free);
+  font-size: 0.85rem;
+}
+
+/* ---- compatibility matrix ---- */
+
+.matrix {
+  border-collapse: collapse;
+  font-size: 0.75rem;
+}
+
+.matrix th,
+.matrix td {
+  border: 1px solid var(--border);
+  padding: 0.25rem;
+  text-align: center;
+  white-space: nowrap;
+}
+
+.matrix td button {
+  width: 100%;
+  padding: 0.25rem 0.3rem;
+  font-size: 0.7rem;
+  font-weight: 600;
+  border-radius: 3px;
+}
+
+.matrix td button.ok {
+  background: var(--bed-free-bg);
+  border-color: var(--bed-free);
+  color: #14532d;
+}
+.matrix td button.warn {
+  background: #fef3c7;
+  border-color: var(--severity-warn);
+  color: #92400e;
+}
+.matrix td button.block {
+  background: #fee2e2;
+  border-color: var(--severity-block);
+  color: #991b1b;
+}
+
+.matrix thead th {
+  background: var(--surface-2);
+  position: static;
+}
+
+/* ---- misc ---- */
+
+.totals-bar {
+  display: flex;
+  gap: 0.9rem;
+  flex-wrap: wrap;
+  font-size: 0.8rem;
+}
+
+.totals-bar .t {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 0.25rem;
+}
+
+.totals-bar .t b {
+  font-size: 1.05rem;
+}
+
+.empty {
+  padding: 2rem;
+  text-align: center;
+  color: var(--text-muted);
+}
+
+.tabs {
+  display: flex;
+  gap: 0.25rem;
+  border-bottom: 1px solid var(--border);
+  margin-bottom: 1rem;
+  flex-wrap: wrap;
+}
+
+.tabs button {
+  border: none;
+  border-bottom: 2px solid transparent;
+  border-radius: 0;
+  background: transparent;
+  padding: 0.5rem 0.8rem;
+}
+
+.tabs button.active {
+  border-bottom-color: var(--accent);
+  color: var(--accent);
+  font-weight: 600;
+}
+
+.scrubber {
+  display: flex;
+  align-items: center;
+  gap: 0.35rem;
+}
+
+.tag-list {
+  display: flex;
+  gap: 0.25rem;
+  flex-wrap: wrap;
+  /* Without this the list reports its children's min-content width upward, and
+     one wide chip widens (or here, overflows) the whole tile. */
+  min-width: 0;
+}
+
+@media (max-width: 900px) {
+  .app-shell {
+    grid-template-columns: 1fr;
+    grid-template-areas:
+      'brand'
+      'topbar'
+      'main';
+  }
+  .sidenav {
+    display: none;
+  }
+}
+
+/* ---------------------------------------------------------------------------
+   Hygiène / housekeeping
+   --------------------------------------------------------------------------- */
+
+/* A job on the crew's worklist. The head row is the whole job at a glance;
+   the checklist only appears when expanded, so a screenful of collapsed jobs
+   still reads as a queue rather than a wall of checkboxes. */
+.hk-job {
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+}
+
+.hk-job-head {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.6rem;
+}
+
+.hk-expand {
+  width: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 0.45rem;
+  background: transparent;
+  border: none;
+  color: inherit;
+  font-size: 1.05rem;
+  padding: 0.1rem 0.2rem;
+  cursor: pointer;
+}
+.hk-expand:hover {
+  color: var(--accent);
+}
+
+/* The state pill carries the same colour language as a bed tile, because it is
+   describing the same thing: whether this bed can be used yet. */
+.hk-state {
+  padding: 0.15rem 0.55rem;
+  border-radius: 999px;
+  font-size: 0.82rem;
+  font-weight: 700;
+  border: 1px solid currentColor;
+}
+.hk-state.dirty {
+  color: var(--bed-blocked);
+  background: var(--bed-blocked-bg);
+}
+.hk-state.in_progress {
+  color: var(--accent);
+  background: var(--surface-2);
+}
+.hk-state.cleaned {
+  color: var(--bed-cleaning);
+  background: var(--bed-cleaning-bg);
+}
+.hk-state.inspected {
+  color: var(--bed-reserved);
+  background: var(--bed-reserved-bg);
+}
+.hk-state.released {
+  color: var(--bed-free);
+  background: var(--bed-free-bg);
+}
+.hk-state.aborted {
+  color: var(--text-muted);
+  background: var(--surface-2);
+}
+
+.hk-kind {
+  font-size: 0.85rem;
+  color: var(--text-muted);
+  border-left: 1px solid var(--border);
+  padding-left: 0.6rem;
+}
+
+.hk-outstanding {
+  margin-left: auto;
+  color: var(--severity-warn);
+  font-weight: 700;
+  font-size: 0.88rem;
+}
+
+.hk-departed {
+  margin: 0;
+  font-size: 0.9rem;
+}
+
+.hk-checklist {
+  list-style: none;
+  margin: 0;
+  padding: 0.6rem 0 0;
+  border-top: 1px solid var(--border);
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(280px, 1fr));
+  gap: 0.3rem 1.2rem;
+}
+.hk-checklist label {
+  display: flex;
+  align-items: baseline;
+  gap: 0.45rem;
+  cursor: pointer;
+  margin: 0;
+}
+.hk-checklist input[type='checkbox'] {
+  width: auto;
+  margin: 0;
+  flex: none;
+}
+.hk-item-label {
+  flex: 1;
+}
+.hk-checklist li.done .hk-item-label {
+  color: var(--text-muted);
+  text-decoration: line-through;
+}
+.hk-required {
+  font-size: 0.72rem;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--severity-block);
+  font-weight: 700;
+}
+.hk-by {
+  font-size: 0.78rem;
+  white-space: nowrap;
+}
+
+.hk-actions {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  flex-wrap: wrap;
+  border-top: 1px solid var(--border);
+  padding-top: 0.6rem;
+}
+.hk-actions button {
+  width: auto;
+  padding: 0.4rem 0.85rem;
+}
+
+/* Naming what is missing, next to the disabled button. The server refuses with
+   the same list; showing it first saves someone a wasted trip across the ward. */
+.hk-missing {
+  color: var(--severity-warn);
+  font-size: 0.88rem;
+  font-weight: 600;
+}
+
+/* The per-unit block, shared by the desk table view and the wall board. */
+.hk-unit {
+  margin-bottom: 1.5rem;
+}
+
+.hk-cols {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(160px, 1fr));
+  gap: 0.8rem;
+}
+
+.hk-cell {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 0.2rem;
+  padding: 0.8rem 0.5rem;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+}
+.hk-cell b {
+  font-size: 2.6rem;
+  line-height: 1;
+  font-variant-numeric: tabular-nums;
+}
+.hk-cell span {
+  font-size: 0.95rem;
+  color: var(--text-muted);
+  text-align: center;
+}
+
+/* On the wall the same cells get TV scale. */
+.wall .hk-cell {
+  padding: 1.4rem 0.8rem;
+}
+.wall .hk-cell b {
+  font-size: 5rem;
+}
+.wall .hk-cell span {
+  font-size: 1.25rem;
+}
+
+/* ---------------------------------------------------------------------------
+   Matériel & maintenance
+   --------------------------------------------------------------------------- */
+
+/* Anything past its due time gets the same treatment wherever it appears: the
+   colour has to survive being read quickly, so it goes on the text, not just a
+   background nobody notices on a projector. */
+.late {
+  color: var(--severity-block);
+  font-weight: 700;
+}
+
+.save-note {
+  color: var(--bed-free);
+  font-weight: 600;
+  margin: 0 0 0.5rem;
+}
+
+/* A work order card. The left border carries priority so the list reads by
+   colour first and text second, which is the order that matters at speed. */
+.wo-card {
+  border-left: 5px solid var(--border);
+}
+.wo-card.urgent {
+  border-left-color: var(--bed-blocked);
+}
+.wo-card.high {
+  border-left-color: var(--bed-occupied);
+}
+.wo-card.medium {
+  border-left-color: var(--bed-cleaning);
+}
+.wo-card.low {
+  border-left-color: var(--text-muted);
+}
+
+.wo-head {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.6rem;
+}
+
+.wo-title {
+  font-size: 1.1rem;
+}
+
+.wo-priority,
+.wo-status,
+.asset-status,
+.plan-state {
+  padding: 0.15rem 0.55rem;
+  border-radius: 999px;
+  font-size: 0.8rem;
+  font-weight: 700;
+  border: 1px solid currentColor;
+}
+
+.wo-priority.urgent {
+  color: var(--bed-blocked);
+  background: var(--bed-blocked-bg);
+}
+.wo-priority.high {
+  color: var(--bed-occupied);
+  background: var(--bed-occupied-bg);
+}
+.wo-priority.medium {
+  color: var(--bed-cleaning);
+  background: var(--bed-cleaning-bg);
+}
+.wo-priority.low {
+  color: var(--text-muted);
+  background: var(--surface-2);
+}
+
+.wo-status.open {
+  color: var(--accent);
+  background: var(--surface-2);
+}
+.wo-status.in_progress {
+  color: var(--bed-cleaning);
+  background: var(--bed-cleaning-bg);
+}
+.wo-status.blocked {
+  color: var(--bed-blocked);
+  background: var(--bed-blocked-bg);
+}
+.wo-status.done {
+  color: var(--bed-free);
+  background: var(--bed-free-bg);
+}
+.wo-status.cancelled {
+  color: var(--text-muted);
+  background: var(--surface-2);
+}
+
+.asset-status.in_service {
+  color: var(--bed-free);
+  background: var(--bed-free-bg);
+}
+.asset-status.maintenance {
+  color: var(--bed-cleaning);
+  background: var(--bed-cleaning-bg);
+}
+.asset-status.retired {
+  color: var(--text-muted);
+  background: var(--surface-2);
+}
+
+.wo-overdue {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3rem;
+  color: var(--severity-block);
+  font-weight: 700;
+  font-size: 0.85rem;
+}
+
+.wo-meta,
+.plan-meta {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.45rem;
+  margin-top: 0.4rem;
+}
+
+/* Nobody owns it yet — worth saying out loud rather than leaving a blank. */
+.chip.unassigned {
+  color: var(--severity-warn);
+  font-weight: 700;
+  border-style: dashed;
+}
+
+.chip.rentable {
+  color: var(--accent);
+}
+
+.wo-detail {
+  margin: 0.5rem 0 0;
+  color: var(--text-muted);
+}
+
+.wo-actions,
+.plan-actions {
+  display: flex;
+  gap: 0.5rem;
+  flex-wrap: wrap;
+  border-top: 1px solid var(--border);
+  margin-top: 0.6rem;
+  padding-top: 0.6rem;
+}
+.wo-actions button,
+.plan-actions button {
+  width: auto;
+  padding: 0.4rem 0.85rem;
+}
+
+/* A register row with live work against it. */
+tr.has-orders {
+  background: var(--surface-2);
+}
+
+/* Plans. A due, active plan is the one thing on this page that wants to be
+   pressed, so it gets the visual weight. */
+.plan-card {
+  border-left: 5px solid var(--border);
+}
+.plan-card.due {
+  border-left-color: var(--severity-warn);
+}
+.plan-card.paused {
+  opacity: 0.65;
+}
+
+.plan-head {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.6rem;
+}
+
+.plan-state.active {
+  color: var(--bed-free);
+  background: var(--bed-free-bg);
+}
+.plan-state.paused {
+  color: var(--text-muted);
+  background: var(--surface-2);
+}
+
+/* The maintenance wall: priority bands, each a list of jobs. */
+.wo-band {
+  margin-bottom: 1.6rem;
+}
+
+.wo-wall-list {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(340px, 1fr));
+  gap: 0.8rem;
+}
+
+.wo-wall-item {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 0.9rem 1rem;
+}
+.wo-wall-item.overdue {
+  border-color: var(--severity-block);
+  box-shadow: 0 0 0 1px var(--severity-block);
+}
+
+.wo-wall-title {
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+  font-size: 1.5rem;
+  font-weight: 700;
+  line-height: 1.2;
+}
+
+.wo-wall-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.4rem;
+  margin-top: 0.5rem;
+}
+.wo-wall-meta .chip {
+  font-size: 1rem;
+}
+
+/* The due-plans strip along the bottom of the maintenance wall. */
+.plan-strip {
+  border-top: 2px solid var(--border);
+  padding-top: 0.8rem;
+  margin-top: 0.4rem;
+}
+.plan-strip-head {
+  font-size: 1.15rem;
+  color: var(--text-muted);
+  margin-bottom: 0.5rem;
+}
+.plan-strip-items {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+}
+.plan-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  font-size: 1.05rem;
+}
+.plan-chip em {
+  color: var(--text-muted);
+  font-style: normal;
+  font-size: 0.9rem;
+}
+
+/* ---------------------------------------------------------------------------
+   Repas / catering
+   --------------------------------------------------------------------------- */
+
+.inline-check {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  width: auto;
+  font-size: 0.95rem;
+  white-space: nowrap;
+}
+
+/* The running total strip. A ward filling this in wants to see "3 left" without
+   counting rows, so the numbers are the loud part. */
+.meal-summary {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 1.2rem;
+  margin-bottom: 0.9rem;
+  padding: 0.6rem 0.9rem;
+  background: var(--surface-2);
+  border-radius: var(--radius);
+}
+
+.meal-stat {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 0.4rem;
+  font-size: 0.98rem;
+  color: var(--text-muted);
+}
+.meal-stat b {
+  font-size: 1.6rem;
+  line-height: 1;
+  font-variant-numeric: tabular-nums;
+  color: var(--text);
+}
+.meal-stat.warn b {
+  color: var(--severity-warn);
+}
+
+/* Rows that are already on the sheet read as settled; the ones that are not
+   still need doing, and that difference is the whole point of the screen. */
+table.meal-orders tbody tr.unordered {
+  background: var(--surface-2);
+}
+table.meal-orders tbody tr.unordered td:first-child {
+  border-left: 3px solid var(--severity-warn);
+}
+table.meal-orders tbody tr.ordered td:first-child {
+  border-left: 3px solid var(--bed-free);
+}
+table.meal-orders select,
+table.meal-orders input[type='text'] {
+  width: 100%;
+  min-width: 9rem;
+  padding: 0.35rem 0.5rem;
+}
+
+.chip.companion {
+  color: var(--accent);
+  display: inline-flex;
+  align-items: center;
+  gap: 0.25rem;
+  margin-left: 0.4rem;
+}
+
+/* Silence here would be the wrong answer: no menu means the standard is served,
+   and the ward should know that was decided for them. */
+.chip.no-menu {
+  color: var(--severity-warn);
+  font-weight: 700;
+  border-style: dashed;
+}
+
+.meal-status {
+  padding: 0.15rem 0.55rem;
+  border-radius: 999px;
+  font-size: 0.8rem;
+  font-weight: 700;
+  border: 1px solid currentColor;
+  white-space: nowrap;
+}
+.meal-status.pending {
+  color: var(--severity-warn);
+  background: var(--surface-2);
+}
+.meal-status.prepared {
+  color: var(--bed-reserved);
+  background: var(--bed-reserved-bg);
+}
+.meal-status.delivered {
+  color: var(--bed-free);
+  background: var(--bed-free-bg);
+}
+.meal-status.cancelled,
+.meal-status.none {
+  color: var(--text-muted);
+  background: var(--surface-2);
+}
+
+.meal-row-actions,
+.kitchen-row-actions {
+  white-space: nowrap;
+  text-align: right;
+}
+.meal-row-actions button,
+.kitchen-row-actions button {
+  width: auto;
+  padding: 0.3rem 0.7rem;
+  font-size: 0.9rem;
+  margin-left: 0.3rem;
+}
+
+/* Kitchen card: the tray count is the thing, so it is set at board scale even
+   on the desk screen — this number gets read by someone already walking. */
+.kitchen-unit {
+  border-left: 5px solid var(--bed-cleaning);
+}
+.kitchen-unit .kitchen-head {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.8rem;
+}
+.kitchen-unit .kitchen-head h2 {
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+  margin: 0;
+}
+.kitchen-counts {
+  margin-left: auto;
+  display: flex;
+  align-items: baseline;
+  gap: 1rem;
+}
+.kitchen-trays {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 0.4rem;
+}
+.kitchen-trays b {
+  font-size: 2.4rem;
+  line-height: 1;
+  font-variant-numeric: tabular-nums;
+}
+.kitchen-trays span {
+  color: var(--text-muted);
+}
+.kitchen-split {
+  color: var(--text-muted);
+  font-variant-numeric: tabular-nums;
+}
+.kitchen-split.warn {
+  color: var(--severity-warn);
+  font-weight: 700;
+}
+
+.kitchen-options {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.4rem;
+  margin: 0.6rem 0;
+}
+.kitchen-option {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 0.35rem;
+}
+.kitchen-option b {
+  font-variant-numeric: tabular-nums;
+}
+
+table.kitchen-rows {
+  margin-top: 0.4rem;
+}
+
+/* Menu board. */
+.menu-form {
+  border-left: 5px solid var(--accent);
+}
+.menu-form-row {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+  gap: 0.8rem;
+}
+.menu-title-group {
+  min-width: 14rem;
+}
+
+.menu-options {
+  margin-top: 0.8rem;
+  border-top: 1px solid var(--border);
+  padding-top: 0.6rem;
+}
+.menu-options-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.8rem;
+  font-weight: 700;
+  margin-bottom: 0.4rem;
+}
+.menu-options-head button {
+  width: auto;
+  padding: 0.25rem 0.7rem;
+  font-size: 0.9rem;
+}
+.menu-no-options {
+  margin: 0.2rem 0 0;
+  font-size: 0.92rem;
+}
+.menu-option-row {
+  display: grid;
+  grid-template-columns: minmax(8rem, 1fr) minmax(12rem, 2fr) auto;
+  gap: 0.5rem;
+  margin-bottom: 0.4rem;
+}
+.menu-option-row input {
+  padding: 0.35rem 0.5rem;
+}
+.menu-option-row button {
+  width: auto;
+  padding: 0.2rem 0.6rem;
+}
+.menu-form-actions {
+  display: flex;
+  justify-content: flex-end;
+  border-top: 1px solid var(--border);
+  margin-top: 0.7rem;
+  padding-top: 0.7rem;
+}
+.menu-form-actions button {
+  width: auto;
+  padding: 0.4rem 1rem;
+}
+
+.menu-unit {
+  margin-top: 1rem;
+}
+.menu-unit h3 {
+  margin: 0 0 0.5rem;
+  border-bottom: 1px solid var(--border);
+  padding-bottom: 0.25rem;
+}
+.menu-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
+  gap: 0.8rem;
+}
+.menu-card {
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 0.7rem 0.8rem;
+}
+.menu-card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.6rem;
+}
+.menu-meal {
+  font-weight: 700;
+  color: var(--accent);
+}
+/* The count of trays against this menu: zero is worth seeing, because a menu
+   nobody ordered from is information for the catering office. */
+.menu-ordered {
+  font-size: 1.4rem;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  color: var(--bed-free);
+}
+.menu-ordered.zero {
+  color: var(--text-muted);
+  opacity: 0.5;
+}
+.menu-card-title {
+  font-size: 1.05rem;
+  margin: 0.25rem 0 0.4rem;
+}
+.menu-card-options {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.35rem;
+}
+
+/* The catering wall: one meal per slide, units as big tray tiles. */
+.meal-slide {
+  margin-bottom: 1.4rem;
+}
+.meal-wall-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
+  gap: 1rem;
+  margin-top: 0.8rem;
+}
+.meal-wall-unit {
+  background: var(--surface);
+  border: 2px solid var(--border);
+  border-radius: var(--radius);
+  padding: 1.1rem 1rem;
+  text-align: center;
+}
+.meal-wall-unit.cooking {
+  border-color: var(--severity-warn);
+}
+.meal-wall-unit.ready {
+  border-color: var(--bed-free);
+}
+.meal-wall-name {
+  font-size: 1.25rem;
+  font-weight: 700;
+}
+.meal-wall-trays {
+  font-size: 4.5rem;
+  font-weight: 800;
+  line-height: 1;
+  font-variant-numeric: tabular-nums;
+  margin: 0.3rem 0;
+}
+.meal-wall-unit.cooking .meal-wall-trays {
+  color: var(--severity-warn);
+}
+.meal-wall-unit.ready .meal-wall-trays {
+  color: var(--bed-free);
+}
+.meal-wall-split {
+  color: var(--text-muted);
+  font-size: 1.05rem;
+  font-variant-numeric: tabular-nums;
+}
+.meal-wall-options {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 0.4rem;
+  margin-top: 0.6rem;
+}
+.meal-wall-options .chip {
+  font-size: 0.95rem;
+}
+
+/* ---------------------------------------------------------------------------
+   Transports
+   --------------------------------------------------------------------------- */
+
+/* The queue card. The countdown, not the clock, is what a dispatcher reads
+   first — "in 12 min" changes what you do right now in a way that "09:30"
+   does not, so it gets the weight. */
+.tp-card {
+  border-left: 5px solid var(--accent);
+}
+.tp-card.requested {
+  border-left-color: var(--severity-warn);
+}
+.tp-card.en_route {
+  border-left-color: var(--bed-cleaning);
+}
+.tp-card.done,
+.tp-card.cancelled,
+.tp-card.no_show {
+  border-left-color: var(--border);
+  opacity: 0.72;
+}
+/* A late transport gets the band rather than only a coloured number, because
+   the eye should catch it before the mind reads the digits. */
+.late-band {
+  border-left-color: var(--bed-blocked) !important;
+  box-shadow: inset 0 0 0 1px var(--bed-blocked);
+}
+
+.tp-head {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 0.7rem;
+}
+.tp-clock {
+  font-size: 1.7rem;
+  font-weight: 800;
+  line-height: 1;
+  font-variant-numeric: tabular-nums;
+}
+.tp-clock.late {
+  color: var(--bed-blocked);
+}
+.tp-countdown {
+  padding: 0.2rem 0.6rem;
+  border-radius: 999px;
+  font-size: 1rem;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  border: 1px solid currentColor;
+  color: var(--text-muted);
+  white-space: nowrap;
+}
+.tp-countdown.late {
+  color: var(--bed-blocked);
+  background: var(--surface-2);
+}
+.tp-patient {
+  font-size: 1.15rem;
+}
+
+.tp-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.4rem;
+  margin-top: 0.5rem;
+}
+.tp-route {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3rem;
+}
+.tp-detail {
+  margin: 0.5rem 0 0;
+  color: var(--text-muted);
+  font-size: 0.95rem;
+}
+
+.tp-assign {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  margin-top: 0.7rem;
+  padding-top: 0.6rem;
+  border-top: 1px solid var(--border);
+}
+.tp-assign select {
+  flex: 1;
+  min-width: 12rem;
+  padding: 0.35rem 0.5rem;
+}
+.tp-assign button {
+  width: auto;
+  padding: 0.35rem 0.9rem;
+}
+
+.tp-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.4rem;
+  margin-top: 0.7rem;
+  padding-top: 0.6rem;
+  border-top: 1px solid var(--border);
+}
+.tp-actions button {
+  width: auto;
+  padding: 0.3rem 0.8rem;
+  font-size: 0.9rem;
+}
+
+.tp-status {
+  margin-left: auto;
+  padding: 0.15rem 0.55rem;
+  border-radius: 999px;
+  font-size: 0.8rem;
+  font-weight: 700;
+  border: 1px solid currentColor;
+  white-space: nowrap;
+}
+.tp-status.requested {
+  color: var(--severity-warn);
+}
+.tp-status.scheduled {
+  color: var(--accent);
+}
+.tp-status.en_route {
+  color: var(--bed-cleaning);
+}
+.tp-status.done {
+  color: var(--bed-free);
+}
+.tp-status.cancelled,
+.tp-status.no_show {
+  color: var(--text-muted);
+}
+
+/* The day laid out by hour. The gaps between blocks are as much of the
+   picture as the blocks themselves. */
+.tp-hour {
+  margin-bottom: 1rem;
+}
+.tp-hour:last-child {
+  margin-bottom: 0;
+}
+.tp-hour-head {
+  display: flex;
+  align-items: baseline;
+  gap: 0.8rem;
+  border-bottom: 1px solid var(--border);
+  padding-bottom: 0.25rem;
+  margin-bottom: 0.4rem;
+}
+.tp-hour-label {
+  font-size: 1.3rem;
+  font-weight: 800;
+  font-variant-numeric: tabular-nums;
+  color: var(--accent);
+}
+.tp-hour-rows {
+  display: flex;
+  flex-direction: column;
+  gap: 0.3rem;
+}
+.tp-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.45rem;
+  padding: 0.35rem 0.5rem;
+  background: var(--surface-2);
+  border-left: 3px solid var(--border);
+  border-radius: var(--radius);
+}
+.tp-row.requested {
+  border-left-color: var(--severity-warn);
+}
+.tp-row.en_route {
+  border-left-color: var(--bed-cleaning);
+}
+.tp-row.late {
+  border-left-color: var(--bed-blocked);
+}
+.tp-row-time {
+  font-variant-numeric: tabular-nums;
+  font-weight: 700;
+  min-width: 3.2rem;
+}
+.tp-row-patient {
+  font-weight: 600;
+}
+.tp-vehicle {
+  color: var(--text-muted);
+}
+.tp-seats {
+  font-variant-numeric: tabular-nums;
+  font-weight: 700;
+}
+
+/* Fleet. */
+.fleet-form {
+  border-left: 5px solid var(--accent);
+}
+/* A vehicle that cannot be driven still belongs in the register, but it must
+   not read as available. */
+tr.inactive {
+  opacity: 0.55;
+}
+.fleet-add {
+  display: flex;
+  align-items: flex-end;
+}
+.fleet-add button {
+  width: auto;
+  padding: 0.4rem 1rem;
+}
+
+/* The transport wall: one lane per severity band, items as wide rows so a
+   whole run reads in one line from across the room. */
+.tp-lane {
+  margin-bottom: 1.4rem;
+}
+.tp-wall-list {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(340px, 1fr));
+  gap: 0.9rem;
+  margin-top: 0.8rem;
+}
+.tp-wall-item {
+  background: var(--surface);
+  border: 2px solid var(--border);
+  border-radius: var(--radius);
+  padding: 0.9rem 1rem;
+}
+.tp-wall-item.overdue {
+  border-color: var(--bed-blocked);
+}
+.tp-wall-top {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 0.8rem;
+}
+.tp-wall-time {
+  font-size: 2.2rem;
+  font-weight: 800;
+  line-height: 1;
+  font-variant-numeric: tabular-nums;
+}
+.tp-wall-late {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  font-size: 1.15rem;
+  font-weight: 800;
+  color: var(--bed-blocked);
+}
+.tp-wall-patient {
+  font-size: 1.5rem;
+  font-weight: 700;
+  margin: 0.35rem 0 0.4rem;
+}
+.tp-wall-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.4rem;
+}
+.tp-wall-meta .chip {
+  font-size: 0.95rem;
+}
+
+/* ---------------------------------------------------------------------------
+   Services
+   --------------------------------------------------------------------------- */
+
+/* Loan states reuse the meal-status pill, because "on loan / due / overdue /
+   returned" and "pending / prepared / delivered" are the same shape of
+   question — where is the thing — and two pill systems that mean the same
+   thing is two things to learn. */
+.meal-status.out {
+  color: var(--bed-reserved);
+  background: var(--bed-reserved-bg);
+}
+.meal-status.due {
+  color: var(--severity-warn);
+  background: var(--bed-cleaning-bg);
+}
+.meal-status.overdue {
+  color: var(--severity-block);
+  background: var(--bed-occupied-bg);
+}
+.meal-status.returned {
+  color: var(--bed-free);
+  background: var(--bed-free-bg);
+}
+.chip.overdue {
+  color: var(--severity-block);
+  border: 1px solid currentColor;
+  font-weight: 700;
+}
+
+.booking-form {
+  border-left: 5px solid var(--accent);
+}
+/* Action buttons sit inside the row rather than under it: a booking row is
+   one line, and the confirm/cancel pair belongs where the row is read. */
+.svc-actions {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: 0.35rem;
+  margin-left: auto;
+}
+.svc-actions button {
+  width: auto;
+  padding: 0.25rem 0.7rem;
+  font-size: 0.85rem;
+}
+.tp-row.booked {
+  border-left-color: var(--accent);
+}
+.tp-row.confirmed {
+  border-left-color: var(--bed-reserved);
+}
+.tp-row.done {
+  border-left-color: var(--bed-free);
+}
+.tp-row.cancelled,
+.tp-row.no_show {
+  border-left-color: var(--border);
+  opacity: 0.7;
+}
+
+/* The block that pays for the module, so it gets the colour the eye cannot
+   skip rather than the slate we spend on a blocked bed. */
+.discharge-card {
+  border: 2px solid var(--severity-block);
+  border-left-width: 8px;
+  background: var(--bed-occupied-bg);
+}
+.discharge-card h2 {
+  color: var(--severity-block);
+}
+.discharge-hint {
+  margin: 0 0 0.7rem;
+  font-size: 0.95rem;
+}
+
+.rental-form {
+  border-left: 5px solid var(--accent);
+}
+
+/* The pool: the number that matters is `free`, so it is the only thing at
+   display size and everything else is a footnote under it. */
+.pool-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+  gap: 0.7rem;
+}
+.pool-line {
+  border: 2px solid var(--border);
+  border-radius: var(--radius);
+  padding: 0.7rem 0.8rem;
+  background: var(--surface-2);
+}
+.pool-line.has-free {
+  border-color: var(--bed-free);
+  background: var(--bed-free-bg);
+}
+/* Sold out reads as unavailable rather than as zero, because "0 free" and
+   "not tracked" look identical otherwise. */
+.pool-line.sold-out {
+  border-color: var(--bed-blocked);
+  background: var(--surface-2);
+  opacity: 0.75;
+}
+.pool-kind {
+  font-size: 0.9rem;
+  font-weight: 700;
+  color: var(--text-muted);
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
+}
+.pool-free {
+  font-size: 2.4rem;
+  font-weight: 800;
+  line-height: 1.05;
+  font-variant-numeric: tabular-nums;
+}
+.pool-line.has-free .pool-free {
+  color: var(--bed-free);
+}
+.pool-line.sold-out .pool-free {
+  color: var(--text-muted);
+}
+.pool-split {
+  font-size: 0.85rem;
+  color: var(--text-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+/* Catalogue. An appointment line and a rentable line live in one table and
+   the difference is worth keeping visible on the card face. */
+.catalog-form {
+  border-left: 5px solid var(--accent);
+}
+.catalog-rentable {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.8rem;
+  margin-top: 0.6rem;
+  padding-top: 0.6rem;
+  border-top: 1px solid var(--border);
+}
+.catalog-save {
+  width: auto;
+  padding: 0.4rem 1.1rem;
+}
+.catalog-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(230px, 1fr));
+  gap: 0.6rem;
+  margin-top: 0.5rem;
+}
+.catalog-card {
+  border: 1px solid var(--border);
+  border-left: 4px solid var(--accent);
+  border-radius: var(--radius);
+  padding: 0.6rem 0.7rem;
+  background: var(--surface-2);
+}
+.catalog-card.inactive {
+  border-left-color: var(--border);
+  opacity: 0.55;
+}
+.catalog-card-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 0.5rem;
+}
+.catalog-label {
+  font-size: 1.05rem;
+  font-weight: 700;
+}
+.catalog-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.35rem;
+  margin-top: 0.4rem;
+}
+.catalog-cat-count {
+  font-size: 0.85rem;
+  font-weight: 400;
+}
+
+/* The appointment timeline on the wall: hours as columns, so the day's shape
+   — where the provider is at eleven — reads without scanning a list. */
+.svc-hour-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  gap: 0.9rem;
+  margin-top: 0.8rem;
+}
+.svc-hour {
+  background: var(--surface);
+  border: 2px solid var(--border);
+  border-radius: var(--radius);
+  padding: 0.7rem 0.8rem;
+}
+.svc-hour-label {
+  font-size: 1.6rem;
+  font-weight: 800;
+  line-height: 1;
+  font-variant-numeric: tabular-nums;
+  color: var(--accent);
+  border-bottom: 1px solid var(--border);
+  padding-bottom: 0.3rem;
+  margin-bottom: 0.5rem;
+}
+.svc-hour-item {
+  display: flex;
+  flex-direction: column;
+  gap: 0.2rem;
+  padding: 0.4rem 0;
+  border-bottom: 1px dashed var(--border);
+}
+.svc-hour-item:last-child {
+  border-bottom: none;
+}
+.svc-hour-item strong {
+  font-size: 1.15rem;
+}
+.svc-hour-item span {
+  font-size: 1rem;
+}
+
+/* The pool at wall scale: the free count is the whole reason the slide
+   exists, so it is the only thing at tray size. */
+.pool-wall-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+  gap: 1rem;
+  margin-top: 0.9rem;
+}
+.pool-wall-line {
+  border: 3px solid var(--border);
+  border-radius: var(--radius);
+  padding: 1rem 1.1rem;
+  background: var(--surface);
+}
+.pool-wall-line.has-free {
+  border-color: var(--bed-free);
+}
+.pool-wall-line.sold-out {
+  border-color: var(--bed-blocked);
+}
+.pool-wall-kind {
+  font-size: 1.1rem;
+  font-weight: 700;
+  color: var(--text-muted);
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+.pool-wall-free {
+  font-size: 4.5rem;
+  font-weight: 800;
+  line-height: 1;
+  font-variant-numeric: tabular-nums;
+}
+.pool-wall-line.has-free .pool-wall-free {
+  color: var(--bed-free);
+}
+.pool-wall-line.sold-out .pool-wall-free {
+  color: var(--text-muted);
+}
+.pool-wall-split {
+  font-size: 1.05rem;
+  color: var(--text-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+/* ---------------------------------------------------------------------------
+   Visites
+   --------------------------------------------------------------------------- */
+
+/* Closed visiting hours are a unit's *normal* state for most of the day, so
+   closed is slate rather than red. Red here would scream for eighteen hours
+   and stop meaning anything by the time a family is actually being turned
+   away at a door that should be open. */
+.door-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(160px, 1fr));
+  gap: 0.6rem;
+}
+.door-tile {
+  border: 2px solid var(--border);
+  border-left-width: 8px;
+  border-radius: var(--radius);
+  padding: 0.6rem 0.75rem;
+  background: var(--surface-2);
+}
+.door-tile.open {
+  border-color: var(--bed-free);
+  border-left-color: var(--bed-free);
+  background: var(--bed-free-bg);
+}
+.door-tile.closed {
+  border-left-color: var(--bed-blocked);
+}
+.door-name {
+  font-size: 1rem;
+  font-weight: 700;
+}
+.door-state {
+  font-size: 1.15rem;
+  font-weight: 800;
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
+  margin-top: 0.15rem;
+}
+.door-tile.open .door-state {
+  color: var(--bed-free);
+}
+.door-tile.closed .door-state {
+  color: var(--text-muted);
+}
+.door-count {
+  font-size: 0.9rem;
+  color: var(--text-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.visit-form {
+  border-left: 5px solid var(--accent);
+}
+.visit-section {
+  margin-top: 1rem;
+}
+.visit-section-head {
+  display: flex;
+  align-items: baseline;
+  gap: 0.7rem;
+  margin: 0 0 0.4rem;
+}
+.visit-section-head h2 {
+  margin: 0;
+}
+
+/* One row per party. The arrival time leads because "since when" is the
+   question the desk is answering while it clicks Sortie. */
+.visit-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.45rem;
+  padding: 0.5rem 0.15rem;
+  border-bottom: 1px solid var(--border);
+  border-left: 4px solid var(--border);
+  padding-left: 0.6rem;
+}
+.visit-row:last-child {
+  border-bottom: none;
+}
+.visit-row.present {
+  border-left-color: var(--bed-cleaning);
+}
+.visit-row.expected {
+  border-left-color: var(--bed-reserved);
+}
+.visit-row.departed,
+.visit-row.cancelled {
+  border-left-color: var(--border);
+  opacity: 0.7;
+}
+.visit-time {
+  font-size: 1.05rem;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  min-width: 3.6rem;
+}
+.visit-visitor {
+  font-size: 1.1rem;
+  font-weight: 700;
+}
+.visit-patient {
+  font-size: 1rem;
+}
+/* A long visit is a nudge to go and look, not an alarm. Amber, because the
+   likeliest reason is that nobody remembered to click Sortie. */
+.visit-duration {
+  font-size: 0.95rem;
+  color: var(--text-muted);
+  font-variant-numeric: tabular-nums;
+}
+.visit-duration.long {
+  color: var(--severity-warn);
+  font-weight: 700;
+}
+.visit-status {
+  padding: 0.15rem 0.55rem;
+  border-radius: 999px;
+  font-size: 0.8rem;
+  font-weight: 700;
+  border: 1px solid currentColor;
+  white-space: nowrap;
+}
+.visit-status.departed {
+  color: var(--bed-free);
+  background: var(--bed-free-bg);
+}
+.visit-status.cancelled {
+  color: var(--text-muted);
+  background: var(--surface-2);
+}
+
+/* The override is the one control on this page that breaks a rule, so it
+   sits right beside the button it unlocks rather than in a settings area
+   nobody is looking at when they click. */
+.override-check {
+  font-size: 0.85rem;
+  color: var(--severity-warn);
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+/* A badge code is read aloud over an intercom, so it is set in a mono face:
+   V0B1A2 must not come back as V0B1AZ. */
+.chip.badge {
+  font-family: ui-monospace, 'Cascadia Mono', Consolas, monospace;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  background: var(--bed-reserved-bg);
+  color: var(--bed-reserved);
+}
+
+.hours-form {
+  border-left: 5px solid var(--accent);
+}
+.hours-summary {
+  display: flex;
+  align-items: baseline;
+  gap: 0.7rem;
+  flex-wrap: wrap;
+  margin-bottom: 0.5rem;
+}
+.hours-summary h2 {
+  margin: 0;
+}
+
+/* The week grid. An unconfigured day renders a loud "closed" rather than a
+   blank, because a blank invites the reader to assume open — and the
+   permissive reading of silence is the one that gets someone hurt. */
+.week-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(140px, 1fr));
+  gap: 0.6rem;
+}
+.week-cell {
+  border: 2px solid var(--border);
+  border-radius: var(--radius);
+  padding: 0.6rem 0.7rem;
+  min-height: 7.5rem;
+  background: var(--surface-2);
+}
+.week-cell.configured {
+  border-color: var(--bed-free);
+  background: var(--bed-free-bg);
+}
+.week-cell.closed {
+  border-style: dashed;
+  border-left: 2px dashed var(--bed-blocked);
+}
+.week-day {
+  font-size: 0.9rem;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
+  color: var(--text-muted);
+}
+.week-hours {
+  font-size: 1.5rem;
+  font-weight: 800;
+  line-height: 1.1;
+  font-variant-numeric: tabular-nums;
+  color: var(--bed-free);
+  margin-top: 0.2rem;
+}
+.week-max {
+  font-size: 0.9rem;
+  color: var(--text-muted);
+  font-variant-numeric: tabular-nums;
+}
+.week-clear {
+  margin-top: 0.45rem;
+  width: auto;
+  padding: 0.2rem 0.6rem;
+  font-size: 0.8rem;
+}
+.week-closed-label {
+  font-size: 1.3rem;
+  font-weight: 800;
+  text-transform: uppercase;
+  color: var(--bed-blocked);
+  margin-top: 0.6rem;
+}
+
+/* Wall scale. The doors slide is read from across a waiting room, so the
+   state word is the biggest thing on the tile — a visitor is asking one
+   question and it is not the unit's name. */
+.door-wall-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(230px, 1fr));
+  gap: 1rem;
+  margin-top: 0.9rem;
+}
+.door-wall-tile {
+  border: 3px solid var(--border);
+  border-left-width: 12px;
+  border-radius: var(--radius);
+  padding: 1rem 1.1rem;
+  background: var(--surface);
+}
+.door-wall-tile.open {
+  border-color: var(--bed-free);
+  border-left-color: var(--bed-free);
+}
+.door-wall-tile.closed {
+  border-left-color: var(--bed-blocked);
+}
+.door-wall-name {
+  font-size: 1.2rem;
+  font-weight: 700;
+}
+.door-wall-state {
+  font-size: 2.6rem;
+  font-weight: 800;
+  line-height: 1.05;
+  text-transform: uppercase;
+  letter-spacing: 0.02em;
+  margin-top: 0.2rem;
+}
+.door-wall-tile.open .door-wall-state {
+  color: var(--bed-free);
+}
+.door-wall-tile.closed .door-wall-state {
+  color: var(--text-muted);
+}
+.door-wall-count {
+  font-size: 1.1rem;
+  color: var(--text-muted);
+  font-variant-numeric: tabular-nums;
+}
+.visit-wall-duration {
+  font-size: 1.15rem;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  margin-left: auto;
+}
+.visit-wall-duration.long {
+  color: var(--severity-warn);
+}

@@ -1,0 +1,38 @@
+# Rust build output — 458 MB of it, and the ward server never needs it.
+/target
+**/target/
+
+# Node
+node_modules/
+npm-debug.log*
+.pnpm-debug.log*
+
+# Frontend bundles. `apps/ui/dist` is baked into the server binary by
+# rust-embed at compile time, so committing it would mean the shipped UI
+# could silently disagree with the source that produced it.
+apps/ui/dist/
+apps/desktop/dist/
+*.tsbuildinfo
+
+# Built executables. `release/patient-management.exe` is an output, not a
+# source; it belongs on a file share or in a release, not in history.
+/release/
+*.exe
+*.pdb
+
+# Local secrets and session leftovers.
+.env
+.env.*
+*.pem
+*.key
+cookies.txt
+
+# Editor / OS
+.vscode/
+.idea/
+Thumbs.db
+Desktop.ini
+.DS_Store
+
+# Local overrides for the Docker/test wiring.
+docker-compose.override.yml

@@ -1,0 +1,615 @@
+//! Patient / bed flow manager — single executable.
+//!
+//! One binary holds the HTTP + WebSocket API, the embedded web interface and the
+//! migration runner. Point it at a Postgres database and it runs the whole
+//! hospital; the packaging scripts bundle Postgres inside the same folder.
+
+mod api;
+mod audit;
+mod auth;
+mod config;
+mod db;
+mod error;
+mod loader;
+mod modules;
+mod patterns;
+mod seed;
+mod state;
+mod tls;
+mod update;
+mod web;
+mod ws;
+
+use std::net::SocketAddr;
+use std::sync::Arc;
+
+use clap::{Parser, Subcommand};
+use sqlx::postgres::PgPoolOptions;
+use uuid::Uuid;
+
+use crate::config::Config;
+use crate::state::AppState;
+
+#[derive(Parser)]
+#[command(
+    name = "patient-management",
+    about = "Non-medical patient and bed flow manager",
+    version = pm_core::VERSION
+)]
+struct Cli {
+    /// Override the database connection string.
+    #[arg(long, env = "PM_DATABASE_URL", global = true)]
+    database_url: Option<String>,
+
+    /// Override the listen address, e.g. 0.0.0.0:8443.
+    #[arg(long, env = "PM_BIND", global = true)]
+    bind: Option<String>,
+
+    #[command(subcommand)]
+    command: Command,
+}
+
+#[derive(Subcommand)]
+enum Command {
+    /// Run the server.
+    Serve {
+        /// Skip the migration that normally runs at startup. Migrations are on
+        /// by default; this flag turns them off rather than the reverse, so the
+        /// common case needs no argument.
+        #[arg(
+            long = "no-migrate",
+            default_value_t = true,
+            action = clap::ArgAction::SetFalse
+        )]
+        migrate: bool,
+        /// Serve plain HTTP instead of HTTPS. For a trusted network or local
+        /// development only; the shipped default is TLS with the internal CA.
+        #[arg(long = "http")]
+        plain_http: bool,
+        /// Extra host names / IPs to put on the TLS certificate (repeatable).
+        #[arg(long = "host")]
+        hosts: Vec<String>,
+        /// Start and use the bundled PostgreSQL cluster instead of an external
+        /// database. Bootstraps the cluster on first run.
+        #[arg(long = "embedded")]
+        embedded: bool,
+    },
+    /// Create the schema.
+    Migrate,
+    /// Fill the database with the shipped configuration.
+    Seed {
+        /// Also create demo patients, stays and movements.
+        #[arg(long)]
+        demo: bool,
+        /// Erase existing data first.
+        #[arg(long)]
+        force: bool,
+    },
+    /// Dump the database to a file.
+    Backup {
+        /// Destination file.
+        #[arg(short, long)]
+        out: Option<std::path::PathBuf>,
+    },
+    /// Restore a dump written by `backup`.
+    Restore {
+        /// The dump file.
+        #[arg(short, long)]
+        file: std::path::PathBuf,
+        /// Skip the confirmation prompt.
+        #[arg(long)]
+        yes: bool,
+    },
+    /// Print the version and exit.
+    Version,
+    /// Manage the internal certificate authority and TLS material.
+    Ca {
+        #[command(subcommand)]
+        action: CaAction,
+    },
+    /// Manage the bundled PostgreSQL cluster.
+    Db {
+        #[command(subcommand)]
+        action: DbAction,
+    },
+    /// Apply an offline update staged in the `update/` folder.
+    Update {
+        #[command(subcommand)]
+        action: UpdateAction,
+    },
+}
+
+#[derive(Subcommand)]
+enum UpdateAction {
+    /// Report whether an update is staged and differs from the running build.
+    Check,
+    /// Swap the staged binary into place. Restart the service to run it.
+    Apply,
+}
+
+#[derive(Subcommand)]
+enum DbAction {
+    /// Create the cluster and its database (first run).
+    Init {
+        /// Recreate from scratch, discarding existing data.
+        #[arg(long)]
+        force: bool,
+    },
+    /// Start the cluster.
+    Start,
+    /// Stop the cluster.
+    Stop,
+    /// Report whether the cluster is running.
+    Status,
+    /// Print the connection URL for the cluster.
+    Url,
+}
+
+#[derive(Subcommand)]
+enum CaAction {
+    /// Generate the internal CA and a server certificate for the given names.
+    Generate {
+        /// Extra DNS names or IPs to put on the certificate (repeatable).
+        #[arg(long = "host")]
+        hosts: Vec<String>,
+    },
+    /// Print the CA certificate PEM (to hand to a client or a trust script).
+    Show,
+    /// Write a Windows script that installs the CA into the current user's trust store.
+    TrustScript {
+        /// Where to write the script. Defaults to <data_dir>/install-trust.ps1.
+        #[arg(short, long)]
+        out: Option<std::path::PathBuf>,
+    },
+}
+
+#[tokio::main]
+async fn main() -> Result<(), Box<dyn std::error::Error>> {
+    init_tracing();
+    let cli = Cli::parse();
+
+    let mut config = Config::load();
+    if let Some(url) = cli.database_url {
+        config.database_url = url;
+    }
+    if let Some(bind) = cli.bind {
+        config.bind_addr = bind;
+    }
+
+    match cli.command {
+        Command::Version => {
+            println!("patient-management {}", pm_core::VERSION);
+            Ok(())
+        }
+        Command::Ca { action } => {
+            let paths = tls::TlsPaths::new(&config.data_dir);
+            match action {
+                CaAction::Generate { hosts } => {
+                    let subjects = tls::default_subjects(&hosts);
+                    let material = tls::ensure_server_cert(&paths, &subjects)?;
+                    println!("CA      : {}", paths.ca_cert.display());
+                    println!("server  : {}", paths.server_cert.display());
+                    println!("subjects: {}", subjects.join(", "));
+                    let _ = material;
+                    Ok(())
+                }
+                CaAction::Show => {
+                    let pem = std::fs::read_to_string(&paths.ca_cert)
+                        .map_err(|_| "no CA found; run `ca generate` first")?;
+                    print!("{pem}");
+                    Ok(())
+                }
+                CaAction::TrustScript { out } => {
+                    let dest = out.unwrap_or_else(|| config.data_dir.join("install-trust.ps1"));
+                    write_trust_script(&paths, &dest)?;
+                    println!("trust script written to {}", dest.display());
+                    Ok(())
+                }
+            }
+        }
+        Command::Migrate => {
+            let pool = connect(&config).await?;
+            run_migrations(&pool).await?;
+            println!("migrations applied");
+            Ok(())
+        }
+        Command::Seed { demo, force } => {
+            let pool = connect(&config).await?;
+            run_migrations(&pool).await?;
+            let report = seed::seed(
+                &pool,
+                seed::SeedOptions {
+                    demo_data: demo,
+                    force,
+                },
+            )
+            .await?;
+            for line in report.lines {
+                println!("  · {line}");
+            }
+            if demo {
+                println!("\nDemo accounts (change these before any real use):");
+                for a in seed::demo_accounts() {
+                    match a.grant {
+                        Some((module, role)) => println!(
+                            "  {:<12} {:<22} {:<17} + {module} as {role}",
+                            a.username, a.password, a.base_role
+                        ),
+                        None => println!(
+                            "  {:<12} {:<22} {}",
+                            a.username, a.password, a.base_role
+                        ),
+                    }
+                }
+            }
+            Ok(())
+        }
+        Command::Backup { out } => {
+            let dest = out.unwrap_or_else(|| {
+                let stamp = chrono::Utc::now().format("%Y%m%d-%H%M%S");
+                config.backups_dir().join(format!("patientmgmt-{stamp}.sql"))
+            });
+            backup(&config, &dest).await?;
+            println!("backup written to {}", dest.display());
+            Ok(())
+        }
+        Command::Restore { file, yes } => {
+            if !yes && !confirm(&format!("restore {} over the live database? [y/N] ", file.display())) {
+                println!("aborted");
+                return Ok(());
+            }
+            restore(&config, &file).await?;
+            println!("restore complete");
+            Ok(())
+        }
+        Command::Db { action } => {
+            let layout = db::DbLayout::from_config(&config);
+            match action {
+                DbAction::Init { force } => {
+                    db::init(&layout, force).await?;
+                    println!("cluster initialized at {}", layout.data_dir.display());
+                    println!("database: {}", layout.database);
+                    println!("password file: {}", config.data_dir.join("db_password").display());
+                    Ok(())
+                }
+                DbAction::Start => {
+                    db::start(&layout).await?;
+                    println!("cluster started on 127.0.0.1:{}", layout.port);
+                    Ok(())
+                }
+                DbAction::Stop => {
+                    db::stop(&layout).await?;
+                    println!("cluster stopped");
+                    Ok(())
+                }
+                DbAction::Status => {
+                    if db::status(&layout).await {
+                        println!("running on 127.0.0.1:{}", layout.port);
+                    } else if layout.is_initialized() {
+                        println!("initialized but stopped ({})", layout.data_dir.display());
+                    } else {
+                        println!("not initialized ({})", layout.data_dir.display());
+                    }
+                    Ok(())
+                }
+                DbAction::Url => {
+                    println!("{}", layout.url());
+                    Ok(())
+                }
+            }
+        }
+        Command::Update { action } => match action {
+            UpdateAction::Check => {
+                let s = update::check(&config.data_dir);
+                if !s.staged {
+                    println!("no update staged (looked in {})", s.dir.display());
+                } else if !s.differs {
+                    println!("staged build is identical to the running one: nothing to do");
+                } else {
+                    println!("update staged: {}", s.staged_path.display());
+                    println!("run `update apply` then restart to install it");
+                }
+                Ok(())
+            }
+            UpdateAction::Apply => {
+                let backup = update::apply(&config.data_dir)?;
+                println!("update applied; previous binary kept at {}", backup.display());
+                println!("restart the service to run the new version");
+                Ok(())
+            }
+        },
+        Command::Serve {
+            migrate,
+            plain_http,
+            hosts,
+            embedded,
+        } => {
+            if embedded {
+                let layout = db::DbLayout::from_config(&config);
+                db::ensure_running(&layout).await?;
+                config.database_url = layout.url();
+                eprintln!(
+                    "  embedded database: 127.0.0.1:{} ({})",
+                    layout.port, layout.database
+                );
+            }
+            let pool = connect(&config).await?;
+            if migrate {
+                run_migrations(&pool).await?;
+            }
+
+            // Tell the operator, without interrupting anything, that a newer
+            // build is waiting in the update folder.
+            let upd = update::check(&config.data_dir);
+            if upd.staged && upd.differs {
+                eprintln!(
+                    "  NOTE: an update is staged ({}). Run `update apply` and restart when convenient.",
+                    upd.staged_path.display()
+                );
+            }
+
+            let state = AppState::new(pool, Arc::new(config.clone()), Arc::new(ws::Hub::new()));
+            let app = api::router(state.clone())
+                .layer(
+                    tower_http::trace::TraceLayer::new_for_http()
+                        .make_span_with(tower_http::trace::DefaultMakeSpan::new().level(tracing::Level::INFO)),
+                )
+                .layer(
+                    tower_http::cors::CorsLayer::new()
+                        // The dev server runs on another port and needs this; the
+                        // shipped build is same-origin and never uses it.
+                        .allow_origin(tower_http::cors::Any)
+                        .allow_methods(tower_http::cors::Any)
+                        .allow_headers(tower_http::cors::Any),
+                );
+
+            let addr: SocketAddr = config
+                .bind_addr
+                .parse()
+                .map_err(|_| format!("`{}` is not a valid listen address", config.bind_addr))?;
+
+            let use_tls = config.tls && !plain_http;
+            let local = local_address();
+
+            if use_tls {
+                let mut subjects = tls::default_subjects(&hosts);
+                // Include the LAN address we will actually be reached on, so a
+                // client that types the IP does not hit a name mismatch.
+                if !subjects.iter().any(|s| s == &local) {
+                    subjects.push(local.clone());
+                }
+                let paths = tls::TlsPaths::new(&config.data_dir);
+                let material = tls::ensure_server_cert(&paths, &subjects)?;
+                let tls_config = tls::server_config(&material)?;
+
+                eprintln!();
+                eprintln!("  Patient Management {version}", version = pm_core::VERSION);
+                eprintln!("  this machine : https://{local}");
+                eprintln!("  on the LAN   : https://<this host's address>:{}", addr.port());
+                eprintln!("  certificate  : {}", subjects.join(", "));
+                eprintln!("  trust once   : {}", paths.ca_cert.display());
+                eprintln!();
+
+                let handle = axum_server::Handle::new();
+                let shutdown = handle.clone();
+                tokio::spawn(async move {
+                    shutdown_signal().await;
+                    shutdown.graceful_shutdown(None);
+                });
+
+                axum_server::bind_rustls(addr, tls_config)
+                    .handle(handle)
+                    .serve(app.into_make_service())
+                    .await?;
+            } else {
+                let listener = tokio::net::TcpListener::bind(addr).await?;
+                tracing::info!(%addr, "listening (plain http)");
+                eprintln!();
+                eprintln!("  Patient Management {version}", version = pm_core::VERSION);
+                eprintln!("  this machine : http://{local}");
+                eprintln!("  on the LAN   : http://<this host's address>:{}", addr.port());
+                eprintln!("  WARNING: TLS is disabled for this run.");
+                eprintln!();
+                axum::serve(listener, app)
+                    .with_graceful_shutdown(shutdown_signal())
+                    .await?;
+            }
+
+            tracing::info!("stopped");
+            Ok(())
+        }
+    }
+}
+
+fn init_tracing() {
+    use tracing_subscriber::layer::SubscriberExt;
+    use tracing_subscriber::util::SubscriberInitExt;
+
+    let filter = tracing_subscriber::EnvFilter::try_from_default_env()
+        .unwrap_or_else(|_| "info,sqlx=warn,pm_server=info".into());
+
+    tracing_subscriber::registry()
+        .with(filter)
+        .with(tracing_subscriber::fmt::layer().with_target(false))
+        .init();
+}
+
+async fn connect(config: &Config) -> Result<sqlx::PgPool, Box<dyn std::error::Error>> {
+    // sqlx 0.9 defaults to verify-ca, which fails against a plain local or
+    // LAN Postgres without a public CA chain. Ask for nothing unless the
+    // operator already specified a mode.
+    let url = if config.database_url.contains("sslmode=") {
+        config.database_url.clone()
+    } else {
+        let sep = if config.database_url.contains('?') { '&' } else { '?' };
+        format!("{}{}sslmode=disable", config.database_url, sep)
+    };
+
+    let pool = PgPoolOptions::new()
+        .max_connections(12)
+        .min_connections(1)
+        .acquire_timeout(std::time::Duration::from_secs(15))
+        .test_before_acquire(true)
+        .connect(&url)
+        .await
+        .map_err(|e| format!("could not reach the database: {e}"))?;
+
+    Ok(pool)
+}
+
+async fn run_migrations(pool: &sqlx::PgPool) -> Result<(), Box<dyn std::error::Error>> {
+    // sqlx 0.9 does not re-export the `migrate!` macro at the crate root; it is
+    // reachable through the re-exported macro crate. This embeds the .sql files
+    // at compile time, which is what keeps the single-exe story intact.
+    sqlx::sqlx_macros::migrate!("./migrations")
+        .run(pool)
+        .await
+        .map_err(|e| format!("migration failed: {e}"))?;
+    Ok(())
+}
+
+/// `pg_dump` if it is available, otherwise a portable SQL dump we write ourselves.
+async fn backup(config: &Config, dest: &std::path::Path) -> Result<(), Box<dyn std::error::Error>> {
+    if let Some(parent) = dest.parent() {
+        tokio::fs::create_dir_all(parent).await.ok();
+    }
+
+    if let Some(pg_dump) = resolve_tool(config, "pg_dump") {
+        let status = tokio::process::Command::new(pg_dump)
+            .arg(&config.database_url)
+            .arg("-f")
+            .arg(dest)
+            .status()
+            .await?;
+        if status.success() {
+            return Ok(());
+        }
+        return Err(format!("pg_dump exited with {status}").into());
+    }
+
+    Err("pg_dump was not found (checked the bundled runtime and PATH); install the PostgreSQL client tools or set PM_PG_BIN".into())
+}
+
+async fn restore(config: &Config, file: &std::path::Path) -> Result<(), Box<dyn std::error::Error>> {
+    let psql = resolve_tool(config, "psql")
+        .ok_or("psql was not found (checked the bundled runtime and PATH); set PM_PG_BIN")?;
+    let status = tokio::process::Command::new(psql)
+        .arg(&config.database_url)
+        .arg("-f")
+        .arg(file)
+        .status()
+        .await?;
+    if status.success() {
+        Ok(())
+    } else {
+        Err(format!("psql exited with {status}").into())
+    }
+}
+
+/// Locate a PostgreSQL helper, preferring the bundled runtime over the system PATH.
+///
+/// The deployment ships its own `pg_dump`/`psql` under `pg_bin_dir`, so a backup
+/// never depends on the operator having installed matching client tools. Falls
+/// back to PATH for the external-database setup.
+fn resolve_tool(config: &Config, name: &str) -> Option<std::path::PathBuf> {
+    if let Some(bin) = &config.pg_bin_dir {
+        let candidate = bin.join(format!("{name}{}", std::env::consts::EXE_SUFFIX));
+        if candidate.exists() {
+            return Some(candidate);
+        }
+    }
+    which::which(name).ok()
+}
+
+/// Best-effort local address for the startup banner.
+fn local_address() -> String {
+    let socket = std::net::UdpSocket::bind("0.0.0.0:0");
+    if let Ok(sock) = socket {
+        // Connecting a UDP socket does not send anything; it just makes the OS
+        // pick the interface that would reach the internet.
+        if sock.connect("8.8.8.8:80").is_ok() {
+            if let Ok(addr) = sock.local_addr() {
+                return addr.ip().to_string();
+            }
+        }
+    }
+    "127.0.0.1".to_string()
+}
+
+fn confirm(prompt: &str) -> bool {
+    use std::io::Write;
+    print!("{prompt}");
+    std::io::stdout().flush().ok();
+    let mut line = String::new();
+    if std::io::stdin().read_line(&mut line).is_err() {
+        return false;
+    }
+    matches!(line.trim().to_lowercase().as_str(), "y" | "yes")
+}
+
+/// Emit a PowerShell script that installs our internal CA into the current user's
+/// trusted root store, so browsers on a ward PC stop warning about the cert.
+///
+/// It targets the *user* store, not the machine store, so it needs no elevation
+/// and does not touch other accounts. It is idempotent: an already-trusted CA is
+/// simply re-added harmlessly, and the script tells the operator what it did.
+fn write_trust_script(
+    paths: &tls::TlsPaths,
+    dest: &std::path::Path,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let ca_path = paths.ca_cert.display().to_string();
+    let script = format!(
+        r#"# Installs the Patient Management internal CA into the current user's trust store.
+# Run once per client machine. No administrator rights required.
+$ErrorActionPreference = 'Stop'
+$ca = '{ca_path}'
+if (-not (Test-Path $ca)) {{ Write-Error "CA certificate not found at $ca"; exit 1 }}
+
+$store = 'Cert:\CurrentUser\Root'
+$existing = Get-ChildItem $store | Where-Object {{ $_.Subject -like '*Patient Management Internal CA*' }}
+if ($existing) {{
+    Write-Host "Internal CA is already trusted (thumbprint $($existing.Thumbprint))."
+}} else {{
+    Import-Certificate -FilePath $ca -CertStoreLocation $store | Out-Null
+    Write-Host "Installed Patient Management Internal CA into $store."
+}}
+Write-Host "Restart your browser for the change to take effect."
+"#
+    );
+    if let Some(parent) = dest.parent() {
+        std::fs::create_dir_all(parent).ok();
+    }
+    std::fs::write(dest, script)?;
+    Ok(())
+}
+
+/// Kept so the `Uuid` import is meaningful in every build configuration.
+#[allow(dead_code)]
+fn new_id() -> Uuid {
+    Uuid::now_v7()
+}
+
+async fn shutdown_signal() {
+    let ctrl_c = async {
+        tokio::signal::ctrl_c().await.ok();
+    };
+
+    #[cfg(windows)]
+    let terminate = async {
+        // Windows has no SIGTERM in the Unix sense; Ctrl+C is the only signal we
+        // reliably get from a console, so this mirrors it.
+        tokio::signal::ctrl_c().await.ok();
+    };
+    #[cfg(not(windows))]
+    let terminate = async {
+        if let Ok(mut sig) = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()) {
+            sig.recv().await;
+        }
+    };
+
+    tokio::select! {
+        _ = ctrl_c => {},
+        _ = terminate => {},
+    }
+    tracing::info!("shutdown signal received");
+}

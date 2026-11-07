@@ -1,0 +1,739 @@
+/** Shapes returned by the API. Mirrors the Rust view models. */
+
+export type BedState =
+  | 'free'
+  | 'occupied'
+  | 'reserved'
+  | 'cleaning'
+  | 'blocked'
+  | 'buffered'
+  | 'out_of_service';
+
+export type Severity = 'info' | 'warn' | 'approval' | 'block';
+
+/** One row of the module axis: this user's role inside one module. */
+export interface ModuleGrant {
+  module_id: string;
+  role: string;
+  unit_scope: string[];
+}
+
+export interface CurrentUser {
+  id: string;
+  username: string;
+  display_name: string;
+  role: 'admin' | 'bed_manager' | 'unit_coordinator' | 'viewer';
+  locale: string;
+  unit_scope: string[];
+  /** The non-linear axis. Empty for someone who only has the base ladder. */
+  module_access: ModuleGrant[];
+}
+
+/** A module's declaration, as the backend registry ships it. */
+export interface ModuleDef {
+  id: string;
+  label_key: string;
+  icon: string;
+  default_path: string;
+  wall_path: string | null;
+  /** Event topic prefixes this module owns. */
+  event_topics: string[];
+  min_role: string;
+  grant_required: boolean;
+  available: boolean;
+  nav: ModuleNavItem[];
+}
+
+export interface ModuleNavItem {
+  path: string;
+  label_key: string;
+  icon: string;
+  min_role: string;
+}
+
+/** A module as one particular user sees it. */
+export interface ModuleView extends ModuleDef {
+  accessible: boolean;
+  granted_role: string | null;
+  /** Accessible *and* built — the only combination to link to. */
+  openable: boolean;
+}
+
+export interface Band {
+  id: string;
+  code: string;
+  min_age: number;
+  max_age: number | null;
+  color: string;
+  icon: string;
+  sort_order: number;
+  labels: Record<string, string>;
+}
+
+export interface Specialty {
+  id: string;
+  code: string;
+  color: string;
+  sort_order: number;
+  labels: Record<string, string>;
+}
+
+export interface ProfileTag {
+  code: string;
+  icon: string;
+  sort_order: number;
+  labels: Record<string, string>;
+}
+
+export interface CompatRule {
+  existing: string;
+  incoming: string;
+  verdict: 'ok' | 'warn' | 'block';
+}
+
+export interface Bootstrap {
+  hospital: { id: string; code: string; name: string; timezone: string } | null;
+  buildings: { id: string; code: string; name: string }[];
+  poles: { id: string; building_id: string; code: string; name: string; color: string | null }[];
+  units: Unit[];
+  specialties: Specialty[];
+  bands: Band[];
+  profile_tags: ProfileTag[];
+  compatibility: CompatRule[];
+  /** The module registry, annotated with this user's standing in each. */
+  modules: ModuleView[];
+  user: CurrentUser;
+}
+
+export interface Unit {
+  id: string;
+  pole_id: string;
+  code: string;
+  name: string;
+  primary_specialty_id: string | null;
+  allowed_overflow_specialty_ids: string[];
+  allowed_band_codes: string[] | null;
+}
+
+export interface PatientChip {
+  id: string;
+  display: string;
+  initials: string;
+  sex: 'female' | 'male' | 'other';
+  age: number;
+  band_code: string | null;
+  band_color: string | null;
+  specialty_id: string | null;
+  specialty_color: string | null;
+  specialty_code: string | null;
+  profile_tags: string[];
+  move_count: number;
+  is_overflow: boolean;
+  companion_relation: string | null;
+  companion_sex: 'female' | 'male' | 'other' | null;
+  companion_overnight: boolean;
+}
+
+export interface MovementBadge {
+  kind: string;
+  scheduled_at: string;
+  direction: 'in' | 'out';
+}
+
+export interface BedTile {
+  bed_id: string;
+  label: string;
+  state: BedState;
+  grade: number;
+  patient: PatientChip | null;
+  flags: string[];
+  movements: MovementBadge[];
+}
+
+export interface RoomBoard {
+  room_id: string;
+  label: string;
+  capacity: number;
+  gender_policy: 'same_sex' | 'any' | 'female_only' | 'male_only';
+  beds: BedTile[];
+}
+
+export interface Totals {
+  total: number;
+  free: number;
+  occupied: number;
+  reserved: number;
+  cleaning: number;
+  blocked: number;
+  buffer: number;
+  out_of_service: number;
+}
+
+export interface UnitBoard {
+  unit_id: string;
+  code: string;
+  name: string;
+  primary_specialty_id: string | null;
+  rooms: RoomBoard[];
+  totals: Totals;
+}
+
+export interface Cockpit {
+  at: string;
+  boards: UnitBoard[];
+  totals: Totals;
+  /** Computed server-side so every screen uses the same denominator. */
+  occupancy_rate: number;
+}
+
+export interface CheckView {
+  code: string;
+  severity: Severity;
+  i18n_key: string;
+  params: [string, string][];
+  override_role: string | null;
+}
+
+export interface Evaluation {
+  allowed: boolean;
+  needs_acknowledgement: string[];
+  forbidden: string[];
+  checks: CheckView[];
+}
+
+export interface PatientView {
+  id: string;
+  external_ref: string;
+  first_name: string;
+  last_name: string;
+  sex: 'female' | 'male' | 'other';
+  birth_date: string;
+  age: number;
+  band_code: string | null;
+  band_label: string | null;
+  specialty_id: string | null;
+  profile_tags: string[];
+  phone: string | null;
+  notes: string | null;
+  current_bed: string | null;
+}
+
+export interface StayView {
+  id: string;
+  patient_id: string;
+  patient_name: string;
+  bed_id: string;
+  unit_id: string;
+  status: 'planned' | 'active' | 'completed' | 'cancelled';
+  planned_start: string;
+  planned_end: string | null;
+  grade_required: number;
+  grade_current: number;
+  move_count: number;
+  is_overflow: boolean;
+  /**
+   * The Accompagnant pattern, read straight off the stay. Downstream modules
+   * (meals, transport seats) derive from this rather than asking again, so the
+   * ward and the kitchen cannot disagree about who is sleeping in the room.
+   */
+  companion_relation: string | null;
+  companion_overnight: boolean;
+}
+
+export interface AvailableBed {
+  bed_id: string;
+  bed_label: string;
+  room_id: string;
+  room_label: string;
+  room_capacity: number;
+  unit_id: string;
+  unit_name: string;
+  grade: number;
+  frees_at: string | null;
+}
+
+export interface PlanningRow {
+  bed_id: string;
+  bed_label: string;
+  room_label: string;
+  unit_id: string;
+  unit_name: string;
+  grade: number;
+  cells: { day: string; state: BedState; patient: string | null }[];
+}
+
+export interface PlanningResponse {
+  from: string;
+  days: number;
+  rows: PlanningRow[];
+}
+
+export interface UnitAvailability {
+  unit_id: string;
+  unit_name: string;
+  free_count: number;
+}
+
+export interface AvailabilityResponse {
+  from: string;
+  to: string;
+  results: AvailableBed[];
+  by_unit: UnitAvailability[];
+}
+
+export interface BedRequest {
+  id: string;
+  requester: string;
+  origin_unit_id: string;
+  patient_id: string;
+  patient_name: string;
+  required_grade: number;
+  needed_at: string;
+  needed_until: string | null;
+  reason: string | null;
+  status: string;
+  due_at: string | null;
+  overdue: boolean;
+  proposals: {
+    id: string;
+    bed_id: string;
+    bed_label: string;
+    unit_name: string;
+    grade: number;
+    score: number;
+  }[];
+}
+
+// ---------------------------------------------------------------------------
+// Hygiène / housekeeping
+// ---------------------------------------------------------------------------
+
+/** One line of a housekeeping checklist, as the crew sees it before a job. */
+export interface HkChecklistItem {
+  code: string;
+  label: string;
+  required: boolean;
+  sort_order: number;
+}
+
+export type HkTurnoverState =
+  | 'dirty'
+  | 'in_progress'
+  | 'cleaned'
+  | 'inspected'
+  | 'released'
+  | 'aborted';
+
+/** A checklist line against one actual turnover, with who ticked it and when. */
+export interface HkCheck {
+  code: string;
+  label: string;
+  required: boolean;
+  checked: boolean;
+  checked_by: string | null;
+  checked_at: string | null;
+}
+
+export interface HkTurnover {
+  id: string;
+  room_id: string;
+  room_label: string;
+  unit_id: string;
+  unit_name: string;
+  /** Null means the whole room is being turned over, not one bed. */
+  bed_id: string | null;
+  bed_label: string | null;
+  kind: 'standard' | 'terminal' | 'discharge' | 'scheduled';
+  state: HkTurnoverState;
+  departed_patient: string | null;
+  started_at: string | null;
+  cleaned_at: string | null;
+  inspected_at: string | null;
+  inspected_by: string | null;
+  released_at: string | null;
+  note: string | null;
+  checks: HkCheck[];
+  /**
+   * Required items still unticked. The server refuses sign-off and release while
+   * this is non-zero, so the badge and the refusal are the same number.
+   */
+  outstanding: number;
+}
+
+/** Per-unit counts by state — the whole payload of the housekeeping wall. */
+export interface HkUnitBoard {
+  unit_id: string;
+  name: string;
+  dirty: number;
+  in_progress: number;
+  cleaned: number;
+  awaiting_inspection: number;
+}
+
+// ---------------------------------------------------------------------------
+// Matériel & maintenance
+// ---------------------------------------------------------------------------
+
+/**
+ * A physical thing. Note `location` is computed server-side, resolved *through*
+ * the bed when there is one — the asset never stores a copy of where its bed is,
+ * so moving the bed cannot leave the register lying about where the kit sits.
+ */
+export interface Asset {
+  id: string;
+  kind: string;
+  label: string;
+  serial: string | null;
+  vendor: string | null;
+  model: string | null;
+  purchase_date: string | null;
+  status: 'in_service' | 'maintenance' | 'retired' | string;
+  bed_id: string | null;
+  unit_id: string | null;
+  room_id: string | null;
+  location: string;
+  rentable: boolean;
+  notes: string | null;
+  open_orders: number;
+}
+
+export type WorkOrderStatus = 'open' | 'in_progress' | 'blocked' | 'done' | 'cancelled';
+
+export interface WorkOrder {
+  id: string;
+  title: string;
+  detail: string | null;
+  kind: 'corrective' | 'preventive' | 'inspection';
+  priority: 'low' | 'medium' | 'high' | 'urgent';
+  status: WorkOrderStatus;
+  asset_id: string | null;
+  asset_label: string | null;
+  asset_kind: string | null;
+  /** Free-text target when the job is not against a registered asset. */
+  target_label: string | null;
+  unit_id: string | null;
+  unit_name: string | null;
+  bed_id: string | null;
+  bed_label: string | null;
+  reported_by: string | null;
+  assigned_to: string | null;
+  assigned_name: string | null;
+  due_at: string | null;
+  overdue: boolean;
+  started_at: string | null;
+  closed_at: string | null;
+  created_at: string;
+}
+
+/**
+ * A recurring maintenance plan. `covers` is how many live assets match it, so
+ * someone can see the blast radius of a plan before running it.
+ */
+export interface MaintenancePlan {
+  id: string;
+  title: string;
+  asset_kind: string;
+  asset_id: string | null;
+  interval_days: number;
+  last_done_at: string | null;
+  next_due_at: string;
+  assign_role: string | null;
+  is_active: boolean;
+  due_now: boolean;
+  covers: number;
+}
+
+// ---------------------------------------------------------------------------
+// Repas / catering
+// ---------------------------------------------------------------------------
+
+export type Meal = 'breakfast' | 'lunch' | 'dinner' | 'supper';
+
+/** One of the choices a menu offers, e.g. `{code:'vegetarian', label:'Végétarien'}`. */
+export interface MenuOption {
+  code: string;
+  label: string;
+}
+
+/** A menu is per unit, per day, per meal. */
+export interface MealMenu {
+  id: string;
+  menu_date: string;
+  meal: Meal;
+  unit_id: string;
+  unit_name: string;
+  title: string;
+  /**
+   * Shipped as JSONB because the number of choices varies by unit and day; a
+   * fixed set of option columns would be wrong for half the hospital.
+   */
+  options: MenuOption[];
+  ordered: number;
+}
+
+export interface MealOrder {
+  id: string;
+  stay_id: string;
+  patient_id: string;
+  patient_name: string;
+  unit_id: string | null;
+  unit_name: string | null;
+  room_label: string | null;
+  bed_label: string | null;
+  order_date: string;
+  meal: Meal;
+  option_code: string | null;
+  note: string | null;
+  /**
+   * Derived from the stay's companion flag, never asked again. A companion meal
+   * is a consequence of who is sleeping in the room, not a separate decision.
+   */
+  companion: boolean;
+  status: 'pending' | 'prepared' | 'delivered' | 'cancelled' | string;
+}
+
+/** One unit's line on the kitchen print-out. */
+export interface KitchenUnit {
+  unit_id: string | null;
+  name: string;
+  meal: string;
+  trays: number;
+  pending: number;
+  prepared: number;
+  options: { code: string; count: number }[];
+}
+
+// ---------------------------------------------------------------------------
+// Transports
+// ---------------------------------------------------------------------------
+
+export type TransportKind =
+  | 'internal'
+  | 'inter_hospital'
+  | 'imaging'
+  | 'dialysis'
+  | 'discharge';
+
+export type TransportStatus =
+  | 'requested'
+  | 'scheduled'
+  | 'en_route'
+  | 'done'
+  | 'cancelled'
+  | 'no_show';
+
+/**
+ * A transport request. `minutes_to_pickup` is computed server-side and is the
+ * field the whole module turns on: a dispatcher reads the sign before they
+ * read the number.
+ */
+export interface TransportRequest {
+  id: string;
+  stay_id: string | null;
+  patient_id: string;
+  patient_name: string;
+  kind: TransportKind;
+  reason: string | null;
+  scheduled_at: string;
+  from_unit_id: string | null;
+  from_unit: string | null;
+  to_unit_id: string | null;
+  to_unit: string | null;
+  /** For a destination that is not one of our units. */
+  destination: string | null;
+  needs_wheelchair: boolean;
+  /**
+   * Seats the companion party needs, derived from the Accompagnant pattern
+   * rather than typed in by the dispatcher.
+   */
+  companion_seats: number;
+  status: TransportStatus;
+  vehicle_id: string | null;
+  vehicle_label: string | null;
+  crew_user_id: string | null;
+  crew_name: string | null;
+  completed_at: string | null;
+  created_at: string;
+  minutes_to_pickup: number;
+  late: boolean;
+}
+
+export interface VehicleLoad {
+  id: string;
+  label: string;
+  kind: string;
+  seats: number;
+  /**
+   * Active runs still ahead (`scheduled` + `en_route`). Both `/vehicles` and
+   * `/board` compute it the same way on purpose — a word that means two
+   * things in one module is worse than a word nobody uses.
+   */
+  runs: number;
+  /** Absent on the board's fleet strip, present on the register. */
+  is_active?: boolean;
+}
+
+export interface TransportBoard {
+  unscheduled: TransportRequest[];
+  scheduled: TransportRequest[];
+  en_route: TransportRequest[];
+  late: TransportRequest[];
+  vehicles: VehicleLoad[];
+}
+
+// ---------------------------------------------------------------------------
+// Services
+// ---------------------------------------------------------------------------
+
+export type BookingStatus = 'booked' | 'confirmed' | 'done' | 'cancelled' | 'no_show';
+
+/** Loan states are custody states, not money states. */
+export type LoanState = 'out' | 'due' | 'overdue' | 'returned';
+
+/**
+ * A bookable service — the hairdresser, the podiatrist, the rented fridge.
+ * `booked_today` is what stops a ward being offered a slot that no longer
+ * exists.
+ */
+export interface CatalogItem {
+  id: string;
+  code: string;
+  label: string;
+  category: string;
+  provider: string;
+  duration_min: number;
+  is_active: boolean;
+  booked_today: number;
+}
+
+/** An appointment: somebody coming at a stated time. */
+export interface ServiceBooking {
+  id: string;
+  item_id: string;
+  item_label: string;
+  item_code: string;
+  category: string;
+  stay_id: string | null;
+  patient_id: string;
+  patient_name: string;
+  unit_id: string | null;
+  unit_name: string | null;
+  room_label: string | null;
+  bed_label: string | null;
+  scheduled_at: string;
+  status: BookingStatus;
+  note: string | null;
+}
+
+/**
+ * Custody of a physical item. Distinct from a booking: nobody arrives at ten
+ * o'clock with a fridge, and the question here is not "when" but "has it
+ * come back".
+ */
+export interface ServiceLoan {
+  id: string;
+  asset_id: string;
+  asset_label: string;
+  asset_kind: string;
+  stay_id: string | null;
+  patient_id: string;
+  patient_name: string;
+  unit_id: string | null;
+  unit_name: string | null;
+  room_label: string | null;
+  state: LoanState;
+  lent_at: string;
+  due_at: string | null;
+  returned_at: string | null;
+  lent_by: string | null;
+  returned_by: string | null;
+  note: string | null;
+  /** Days past due, zero when on time. */
+  days_overdue: number;
+}
+
+/** A single lendable unit inside a pool line. */
+export interface LendableUnit {
+  id: string;
+  label: string;
+}
+
+/**
+ * Rental pool, by kind: is there one left.
+ *
+ * `units` carries the lendable ones so the services desk can pick without a
+ * Matériel grant — the pool belongs to services even though the register
+ * behind it is shared.
+ */
+export interface PoolLine {
+  kind: string;
+  free: number;
+  out: number;
+  down: number;
+  units: LendableUnit[];
+}
+
+// ---------------------------------------------------------------------------
+// Visites
+// ---------------------------------------------------------------------------
+
+export type VisitStatus = 'expected' | 'present' | 'departed' | 'cancelled';
+
+/**
+ * A visit, logged against the **patient** rather than the bed. Visitors go to
+ * the person, and a patient moved mid-afternoon should not leave four people
+ * standing at an empty bed because the log recorded a location.
+ */
+export interface Visit {
+  id: string;
+  patient_id: string;
+  patient_name: string;
+  stay_id: string | null;
+  unit_id: string | null;
+  unit_name: string | null;
+  room_label: string | null;
+  visitor_name: string;
+  visitor_relation: string | null;
+  visitor_phone: string | null;
+  badge_code: string | null;
+  party_size: number;
+  scheduled_at: string | null;
+  arrived_at: string | null;
+  departed_at: string | null;
+  status: VisitStatus;
+  recorded_by: string | null;
+  note: string | null;
+  /** How long this party has been inside, in minutes. Zero until they arrive. */
+  minutes_present: number;
+}
+
+/**
+ * Visiting hours for one unit on one weekday.
+ *
+ * `day_of_week` is Monday = 0, the convention the API exposes.
+ */
+export interface VisitingHours {
+  id: string;
+  unit_id: string;
+  unit_name: string;
+  day_of_week: number;
+  starts: string;
+  ends: string;
+  max_visitors: number;
+}
+
+/** Whether a unit's doors are open right now, and how many are inside. */
+export interface UnitOpen {
+  unit_id: string;
+  name: string;
+  open: boolean;
+  visitors_inside: number;
+}
+
+/** The lobby board's whole answer. */
+export interface Lobby {
+  present: Visit[];
+  expected: Visit[];
+  units: UnitOpen[];
+  total_inside: number;
+}

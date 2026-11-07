@@ -1,0 +1,43 @@
+import { useTranslation } from 'react-i18next';
+import type { CurrentUser } from '../types';
+import { LANGUAGES, rememberLanguage } from '../i18n';
+
+interface Props {
+  user: CurrentUser;
+  onSignOut: () => void;
+}
+
+export function TopBar({ user, onSignOut }: Props) {
+  const { t, i18n } = useTranslation();
+
+  return (
+    <header className="topbar">
+      <strong>{t('app.title')}</strong>
+      <span className="muted">{t('app.subtitle')}</span>
+
+      <span className="spacer" />
+
+      <label style={{ marginBottom: 0, display: 'flex', alignItems: 'center', gap: '0.4rem' }}>
+        {t('auth.language')}
+        <select
+          value={i18n.language}
+          style={{ width: 'auto' }}
+          onChange={(e) => {
+            void i18n.changeLanguage(e.target.value);
+            rememberLanguage(e.target.value);
+          }}
+        >
+          {LANGUAGES.map((l) => (
+            <option key={l} value={l}>
+              {l.toUpperCase()}
+            </option>
+          ))}
+        </select>
+      </label>
+
+      <span className="chip">{t(`role.${user.role}`)}</span>
+      <span>{user.display_name}</span>
+      <button onClick={onSignOut}>{t('auth.signOut')}</button>
+    </header>
+  );
+}

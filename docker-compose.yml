@@ -1,0 +1,30 @@
+# Development database only.
+#
+# The shipped product is a single self-contained executable with an embedded
+# PostgreSQL; this file exists so developers can run a real Postgres locally
+# without touching the packaging path.
+#
+#   docker compose up -d
+#
+services:
+  db:
+    image: postgres:16-alpine
+    container_name: pm-dev-db
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: patientmgmt
+      POSTGRES_USER: pm
+      POSTGRES_PASSWORD: pm-dev
+    ports:
+      # Host port 5433: something else already owns 5432 on this machine.
+      - "5433:5432"
+    volumes:
+      - pm-pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U pm -d patientmgmt"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+volumes:
+  pm-pgdata:

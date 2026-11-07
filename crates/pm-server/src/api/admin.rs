@@ -1,0 +1,726 @@
+//! Administration: age bands, the compatibility matrix, users, blocks, audit.
+
+use axum::extract::{Path, Query, State};
+use axum::routing::{delete, get, post, put};
+use axum::{Json, Router};
+use serde::{Deserialize, Serialize};
+use uuid::Uuid;
+
+use pm_core::bands::{AgeBand, BandSet};
+use pm_core::rules::Role;
+
+use crate::auth::{self, AuthUser};
+use crate::error::{ApiError, ApiResult};
+use crate::state::AppState;
+
+pub fn routes() -> Router<AppState> {
+    Router::new()
+        .route("/bands", get(list_bands).post(create_band))
+        .route("/bands/{id}", put(update_band).delete(delete_band))
+        .route("/bands/validate", post(validate_bands))
+        .route("/compatibility", put(set_compatibility))
+        .route("/users", get(list_users).post(create_user))
+        .route("/blocks", post(create_block))
+        .route("/blocks/{id}", delete(delete_block))
+        .route("/audit", get(list_audit))
+}
+
+// ---------------------------------------------------------------------------
+// Age bands
+// ---------------------------------------------------------------------------
+
+#[derive(Serialize)]
+pub struct BandView {
+    pub id: Uuid,
+    pub code: String,
+    pub min_age: i32,
+    pub max_age: Option<i32>,
+    pub color: String,
+    pub icon: String,
+    pub sort_order: i32,
+    pub is_active: bool,
+    pub range: String,
+    pub includes_minors: bool,
+}
+
+impl From<&AgeBand> for BandView {
+    fn from(b: &AgeBand) -> Self {
+        Self {
+            id: b.id,
+            code: b.code.clone(),
+            min_age: b.min_age,
+            max_age: b.max_age,
+            color: b.color.clone(),
+            icon: b.icon.clone(),
+            sort_order: b.sort_order,
+            is_active: b.is_active,
+            range: b.range_label(),
+            includes_minors: b.includes_minors(),
+        }
+    }
+}
+
+async fn load_bands(pool: &sqlx::PgPool) -> Result<Vec<AgeBand>, ApiError> {
+    let rows: Vec<BandRow> = sqlx::query_as(
+        "SELECT id, code, min_age, max_age, color, icon, sort_order, is_active FROM age_bands ORDER BY min_age, sort_order",
+    )
+    .fetch_all(pool)
+    .await?;
+    Ok(rows.into_iter().map(Into::into).collect())
+}
+
+async fn list_bands(State(state): State<AppState>, user: AuthUser) -> ApiResult<Json<Vec<BandView>>> {
+    user.require(Role::Admin)?;
+    let bands = load_bands(&state.pool).await?;
+    Ok(Json(bands.iter().map(BandView::from).collect()))
+}
+
+#[derive(Deserialize)]
+pub struct BandInput {
+    pub code: String,
+    pub min_age: i32,
+    pub max_age: Option<i32>,
+    pub color: String,
+    pub icon: String,
+    pub sort_order: Option<i32>,
+    pub is_active: Option<bool>,
+}
+
+/// Validate a whole proposed ladder before writing it.
+///
+/// The set is rebuilt with the candidate row replacing (or adding) its code, so a
+/// change that would open a gap or an overlap is rejected here rather than
+/// corrupting the running configuration.
+async fn validate_bands(
+    State(state): State<AppState>,
+    user: AuthUser,
+    Json(body): Json<ValidateBands>,
+) -> ApiResult<Json<serde_json::Value>> {
+    user.require(Role::Admin)?;
+    let mut bands = load_bands(&state.pool).await?;
+    apply_candidate(&mut bands, &body.candidate, body.replacing_id);
+
+    match BandSet::new(bands.clone()) {
+        Ok(set) => {
+            let patients: Vec<(Uuid, chrono::NaiveDate)> =
+                sqlx::query_as("SELECT id, birth_date FROM patients WHERE is_active")
+                    .fetch_all(&state.pool)
+                    .await?;
+            let patients: Vec<(Uuid, pm_core::types::CalDate)> = patients
+                .into_iter()
+                .map(|(id, d)| {
+                    (
+                        id,
+                        pm_core::types::CalDate::from_ymd(d.year(), d.month(), d.day())
+                            .unwrap_or(pm_core::types::CalDate::from_ymd(1970, 1, 1).unwrap()),
+                    )
+                })
+                .collect();
+
+            let current = BandSet::new(bands.clone()).ok();
+            let today = pm_core::types::CalDate::from_ymd(
+                chrono::Utc::now().date_naive().year(),
+                chrono::Utc::now().date_naive().month(),
+                chrono::Utc::now().date_naive().day(),
+            )
+            .unwrap();
+
+            let impacts = match &current {
+                Some(cur) => BandSet::reband_report(cur, &set, &patients, today),
+                None => Vec::new(),
+            };
+
+            Ok(Json(serde_json::json!({
+                "valid": true,
+                "band_count": set.len(),
+                "reassigned_patients": impacts.len(),
+            })))
+        }
+        Err(err) => Ok(Json(serde_json::json!({
+            "valid": false,
+            "error": err.to_string(),
+        }))),
+    }
+}
+
+#[derive(Deserialize)]
+pub struct ValidateBands {
+    pub candidate: BandInput,
+    pub replacing_id: Option<Uuid>,
+}
+
+fn apply_candidate(bands: &mut Vec<AgeBand>, input: &BandInput, replacing: Option<Uuid>) {
+    let band = AgeBand {
+        id: replacing.unwrap_or_else(Uuid::now_v7),
+        code: input.code.trim().to_lowercase(),
+        min_age: input.min_age,
+        max_age: input.max_age,
+        color: input.color.clone(),
+        icon: input.icon.clone(),
+        sort_order: input.sort_order.unwrap_or(0),
+        is_active: input.is_active.unwrap_or(true),
+    };
+    if let Some(id) = replacing {
+        if let Some(existing) = bands.iter_mut().find(|b| b.id == id) {
+            *existing = band;
+            return;
+        }
+    }
+    bands.push(band);
+}
+
+async fn create_band(
+    State(state): State<AppState>,
+    user: AuthUser,
+    Json(body): Json<BandInput>,
+) -> ApiResult<Json<BandView>> {
+    user.require(Role::Admin)?;
+
+    let mut bands = load_bands(&state.pool).await?;
+    apply_candidate(&mut bands, &body, None);
+    let id = bands.last().unwrap().id;
+
+    // Reject before writing: the ladder must stay contiguous.
+    BandSet::new(bands.clone())
+        .map_err(|e| ApiError::BadRequest(format!("that change would break the age ladder: {e}")))?;
+
+    sqlx::query(
+        "INSERT INTO age_bands (id, code, min_age, max_age, color, icon, sort_order, is_active)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8)",
+    )
+    .bind(id)
+    .bind(body.code.trim().to_lowercase())
+    .bind(body.min_age)
+    .bind(body.max_age)
+    .bind(body.color.clone())
+    .bind(body.icon.clone())
+    .bind(body.sort_order.unwrap_or(0))
+    .bind(body.is_active.unwrap_or(true))
+    .execute(&state.pool)
+    .await
+    .map_err(|e| match e {
+        sqlx::Error::Database(db) if db.message().contains("unique") => {
+            ApiError::Conflict("a band with that code already exists".into())
+        }
+        other => ApiError::Internal(other.to_string()),
+    })?;
+
+    crate::audit::record(
+        &state.pool,
+        Some(&user),
+        "band.created",
+        "age_band",
+        Some(id),
+        serde_json::json!({ "code": body.code, "range": format!("{}-{}", body.min_age, body.max_age.map(|m| m.to_string()).unwrap_or_else(|| "∞".into())) }),
+    )
+    .await;
+
+    let bands = load_bands(&state.pool).await?;
+    let created = ApiError::required(bands.iter().find(|b| b.id == id), "band")?;
+    Ok(Json(BandView::from(created)))
+}
+
+async fn update_band(
+    State(state): State<AppState>,
+    user: AuthUser,
+    Path(id): Path<Uuid>,
+    Json(body): Json<BandInput>,
+) -> ApiResult<Json<BandView>> {
+    user.require(Role::Admin)?;
+
+    let mut bands = load_bands(&state.pool).await?;
+    ApiError::ensure(
+        bands.iter().any(|b| b.id == id),
+        ApiError::NotFound,
+        "band not found",
+    )?;
+    apply_candidate(&mut bands, &body, Some(id));
+
+    BandSet::new(bands.clone())
+        .map_err(|e| ApiError::BadRequest(format!("that change would break the age ladder: {e}")))?;
+
+    sqlx::query(
+        "UPDATE age_bands SET code=$1, min_age=$2, max_age=$3, color=$4, icon=$5, sort_order=$6, is_active=$7
+          WHERE id = $8",
+    )
+    .bind(body.code.trim().to_lowercase())
+    .bind(body.min_age)
+    .bind(body.max_age)
+    .bind(body.color.clone())
+    .bind(body.icon.clone())
+    .bind(body.sort_order.unwrap_or(0))
+    .bind(body.is_active.unwrap_or(true))
+    .bind(id)
+    .execute(&state.pool)
+    .await?;
+
+    crate::audit::record(
+        &state.pool,
+        Some(&user),
+        "band.updated",
+        "age_band",
+        Some(id),
+        serde_json::json!({ "code": body.code, "min": body.min_age, "max": body.max_age }),
+    )
+    .await;
+
+    let bands = load_bands(&state.pool).await?;
+    let updated = ApiError::required(bands.iter().find(|b| b.id == id), "band")?;
+    Ok(Json(BandView::from(updated)))
+}
+
+async fn delete_band(
+    State(state): State<AppState>,
+    user: AuthUser,
+    Path(id): Path<Uuid>,
+) -> ApiResult<Json<serde_json::Value>> {
+    user.require(Role::Admin)?;
+
+    let bands = load_bands(&state.pool).await?;
+    let target = ApiError::required(bands.iter().find(|b| b.id == id), "band")?;
+
+    // Removing a band must leave a valid ladder; otherwise the caller has to
+    // extend a neighbour first.
+    let remaining: Vec<AgeBand> = bands.iter().filter(|b| b.id != id).cloned().collect();
+    BandSet::new(remaining)
+        .map_err(|e| ApiError::Conflict(format!("cannot remove {}: {e}", target.code)))?;
+
+    sqlx::query("DELETE FROM age_bands WHERE id = $1")
+        .bind(id)
+        .execute(&state.pool)
+        .await?;
+
+    crate::audit::record(
+        &state.pool,
+        Some(&user),
+        "band.deleted",
+        "age_band",
+        Some(id),
+        serde_json::json!({ "code": target.code }),
+    )
+    .await;
+
+    Ok(Json(serde_json::json!({ "ok": true })))
+}
+
+// ---------------------------------------------------------------------------
+// Compatibility matrix
+// ---------------------------------------------------------------------------
+
+#[derive(Deserialize)]
+pub struct CompatInput {
+    pub existing_tag: String,
+    pub incoming_tag: String,
+    /// `ok`, `warn` or `block`
+    pub verdict: String,
+    /// Apply the same verdict in both directions.
+    #[serde(default)]
+    pub symmetric: bool,
+}
+
+async fn set_compatibility(
+    State(state): State<AppState>,
+    user: AuthUser,
+    Json(body): Json<CompatInput>,
+) -> ApiResult<Json<serde_json::Value>> {
+    user.require(Role::Admin)?;
+    ApiError::ensure(
+        matches!(body.verdict.as_str(), "ok" | "warn" | "block"),
+        ApiError::BadRequest,
+        "verdict must be ok, warn or block",
+    )?;
+
+    let mut tx = state.pool.begin().await?;
+    let pairs = if body.symmetric {
+        vec![
+            (body.existing_tag.clone(), body.incoming_tag.clone()),
+            (body.incoming_tag.clone(), body.existing_tag.clone()),
+        ]
+    } else {
+        vec![(body.existing_tag.clone(), body.incoming_tag.clone())]
+    };
+
+    for (existing, incoming) in pairs {
+        if body.verdict == "ok" {
+            sqlx::query(
+                "DELETE FROM profile_compatibility WHERE existing_tag = $1 AND incoming_tag = $2",
+            )
+            .bind(&existing)
+            .bind(&incoming)
+            .execute(&mut *tx)
+            .await?;
+        } else {
+            sqlx::query(
+                "INSERT INTO profile_compatibility (existing_tag, incoming_tag, verdict)
+                 VALUES ($1,$2,$3)
+                 ON CONFLICT (existing_tag, incoming_tag) DO UPDATE SET verdict = EXCLUDED.verdict",
+            )
+            .bind(&existing)
+            .bind(&incoming)
+            .bind(&body.verdict)
+            .execute(&mut *tx)
+            .await?;
+        }
+    }
+    tx.commit().await?;
+
+    crate::audit::record(
+        &state.pool,
+        Some(&user),
+        "compatibility.updated",
+        "profile_compatibility",
+        None,
+        serde_json::json!({
+            "existing": body.existing_tag,
+            "incoming": body.incoming_tag,
+            "verdict": body.verdict,
+            "symmetric": body.symmetric,
+        }),
+    )
+    .await;
+    state
+        .hub
+        .publish(crate::ws::WsEvent::new(
+            crate::modules::topics::CONFIG_CHANGED,
+            serde_json::json!({}),
+        ));
+
+    Ok(Json(serde_json::json!({ "ok": true })))
+}
+
+// ---------------------------------------------------------------------------
+// Users
+// ---------------------------------------------------------------------------
+
+#[derive(Serialize)]
+pub struct UserView {
+    pub id: Uuid,
+    pub username: String,
+    pub display_name: String,
+    pub role: String,
+    pub locale: String,
+    pub unit_scope: Vec<Uuid>,
+    pub is_active: bool,
+    pub last_login_at: Option<String>,
+}
+
+async fn list_users(State(state): State<AppState>, user: AuthUser) -> ApiResult<Json<Vec<UserView>>> {
+    user.require(Role::Admin)?;
+    let rows: Vec<UserRow> = sqlx::query_as(
+        "SELECT id, username, display_name, role, locale, unit_scope, is_active, last_login_at
+           FROM users ORDER BY display_name",
+    )
+    .fetch_all(&state.pool)
+    .await?;
+
+    Ok(Json(
+        rows.into_iter()
+            .map(|r| UserView {
+                id: r.id,
+                username: r.username,
+                display_name: r.display_name,
+                role: r.role,
+                locale: r.locale,
+                unit_scope: r.unit_scope,
+                is_active: r.is_active,
+                last_login_at: r.last_login_at.map(|d| d.to_rfc3339()),
+            })
+            .collect(),
+    ))
+}
+
+#[derive(Deserialize)]
+pub struct CreateUser {
+    pub username: String,
+    pub display_name: String,
+    pub password: String,
+    /// `admin`, `bed_manager`, `unit_coordinator` or `viewer`
+    pub role: String,
+    pub locale: Option<String>,
+    #[serde(default)]
+    pub unit_scope: Vec<Uuid>,
+}
+
+async fn create_user(
+    State(state): State<AppState>,
+    user: AuthUser,
+    Json(body): Json<CreateUser>,
+) -> ApiResult<Json<UserView>> {
+    user.require(Role::Admin)?;
+    ApiError::ensure(
+        body.password.len() >= 10,
+        ApiError::BadRequest,
+        "the password must be at least 10 characters",
+    )?;
+    ApiError::ensure(
+        matches!(
+            body.role.as_str(),
+            "admin" | "bed_manager" | "unit_coordinator" | "viewer"
+        ),
+        ApiError::BadRequest,
+        "unknown role",
+    )?;
+
+    let hash = auth::hash_password(&body.password)?;
+    let id = Uuid::now_v7();
+
+    sqlx::query(
+        "INSERT INTO users (id, username, display_name, password_hash, role, locale, unit_scope)
+         VALUES ($1,$2,$3,$4,$5,$6,$7)",
+    )
+    .bind(id)
+    .bind(body.username.trim().to_lowercase())
+    .bind(body.display_name.trim())
+    .bind(&hash)
+    .bind(&body.role)
+    .bind(body.locale.clone().unwrap_or_else(|| "fr".into()))
+    .bind(&body.unit_scope)
+    .execute(&state.pool)
+    .await
+    .map_err(|e| match e {
+        sqlx::Error::Database(db) if db.message().contains("unique") => {
+            ApiError::Conflict("that username is taken".into())
+        }
+        other => ApiError::Internal(other.to_string()),
+    })?;
+
+    crate::audit::record(
+        &state.pool,
+        Some(&user),
+        "user.created",
+        "user",
+        Some(id),
+        serde_json::json!({ "username": body.username, "role": body.role }),
+    )
+    .await;
+
+    Ok(Json(UserView {
+        id,
+        username: body.username.trim().to_lowercase(),
+        display_name: body.display_name.trim().to_owned(),
+        role: body.role,
+        locale: body.locale.unwrap_or_else(|| "fr".into()),
+        unit_scope: body.unit_scope,
+        is_active: true,
+        last_login_at: None,
+    }))
+}
+
+// ---------------------------------------------------------------------------
+// Blocks
+// ---------------------------------------------------------------------------
+
+#[derive(Deserialize)]
+pub struct BlockInput {
+    pub bed_id: Uuid,
+    /// `maintenance`, `cleaning`, `out_of_service` or `buffer`
+    pub kind: String,
+    pub starts_at: String,
+    pub ends_at: Option<String>,
+    pub reason: Option<String>,
+}
+
+async fn create_block(
+    State(state): State<AppState>,
+    user: AuthUser,
+    Json(body): Json<BlockInput>,
+) -> ApiResult<Json<serde_json::Value>> {
+    user.require(Role::UnitCoordinator)?;
+    ApiError::ensure(
+        matches!(
+            body.kind.as_str(),
+            "maintenance" | "cleaning" | "out_of_service" | "buffer"
+        ),
+        ApiError::BadRequest,
+        "unknown block kind",
+    )?;
+
+    let starts = crate::api::parse_time(&body.starts_at)?;
+    let ends = body.ends_at.as_ref().map(|s| crate::api::parse_time(s)).transpose()?;
+
+    let id = Uuid::now_v7();
+    sqlx::query(
+        "INSERT INTO bed_blocks (id, bed_id, kind, starts_at, ends_at, reason, created_by)
+         VALUES ($1,$2,$3,$4,$5,$6,$7)",
+    )
+    .bind(id)
+    .bind(body.bed_id)
+    .bind(&body.kind)
+    .bind(starts)
+    .bind(ends)
+    .bind(body.reason.clone())
+    .bind(user.id)
+    .execute(&state.pool)
+    .await?;
+
+    crate::audit::record(
+        &state.pool,
+        Some(&user),
+        "block.created",
+        "bed_block",
+        Some(id),
+        serde_json::json!({ "bed_id": body.bed_id, "kind": body.kind }),
+    )
+    .await;
+    state
+        .hub
+        .publish(crate::ws::WsEvent::new(crate::modules::topics::BED_CHANGED, serde_json::json!({ "bed_id": body.bed_id })));
+
+    Ok(Json(serde_json::json!({ "id": id })))
+}
+
+/// Lift a block. Only the person who placed it, or an admin, may remove it:
+/// a maintenance hold should not be quietly released by whoever is short of beds.
+async fn delete_block(
+    State(state): State<AppState>,
+    user: AuthUser,
+    Path(id): Path<Uuid>,
+) -> ApiResult<Json<serde_json::Value>> {
+    let row: Option<(Uuid, Uuid, String, Option<Uuid>)> = sqlx::query_as(
+        "SELECT id, bed_id, kind, created_by FROM bed_blocks WHERE id = $1",
+    )
+    .bind(id)
+    .fetch_optional(&state.pool)
+    .await?;
+
+    let Some((_, bed_id, kind, created_by)) = row else {
+        return Err(ApiError::NotFound("block not found".into()));
+    };
+
+    if !user.is_admin() && created_by != Some(user.id) {
+        return Err(ApiError::Forbidden(
+            "only the person who placed this block, or an administrator, can lift it".into(),
+        ));
+    }
+
+    sqlx::query("DELETE FROM bed_blocks WHERE id = $1")
+        .bind(id)
+        .execute(&state.pool)
+        .await?;
+
+    crate::audit::record(
+        &state.pool,
+        Some(&user),
+        "block.lifted",
+        "bed_block",
+        Some(id),
+        serde_json::json!({ "bed_id": bed_id, "kind": kind }),
+    )
+    .await;
+    state
+        .hub
+        .publish(crate::ws::WsEvent::new(
+            crate::modules::topics::BED_CHANGED,
+            serde_json::json!({ "bed_id": bed_id }),
+        ));
+
+    Ok(Json(serde_json::json!({ "deleted": id })))
+}
+
+#[derive(Debug, Deserialize)]
+pub struct AuditQuery {
+    pub limit: Option<i64>,
+    pub entity_type: Option<String>,
+}
+
+#[derive(Serialize)]
+pub struct AuditView {
+    pub id: Uuid,
+    pub actor: Option<String>,
+    pub action: String,
+    pub entity_type: String,
+    pub entity_id: Option<Uuid>,
+    pub detail: serde_json::Value,
+    pub at: String,
+}
+
+async fn list_audit(
+    State(state): State<AppState>,
+    user: AuthUser,
+    Query(q): Query<AuditQuery>,
+) -> ApiResult<Json<Vec<AuditView>>> {
+    user.require(Role::Admin)?;
+    let limit = q.limit.unwrap_or(200).clamp(1, 1000);
+
+    let rows: Vec<AuditRow> = sqlx::query_as(
+        "SELECT id, actor_name, action, entity_type, entity_id, detail, created_at
+           FROM audit_log
+          WHERE ($1::text IS NULL OR entity_type = $1)
+          ORDER BY created_at DESC
+          LIMIT $2",
+    )
+    .bind(q.entity_type.clone())
+    .bind(limit)
+    .fetch_all(&state.pool)
+    .await?;
+
+    Ok(Json(
+        rows.into_iter()
+            .map(|r| AuditView {
+                id: r.id,
+                actor: r.actor_name,
+                action: r.action,
+                entity_type: r.entity_type,
+                entity_id: r.entity_id,
+                detail: r.detail,
+                at: r.created_at.to_rfc3339(),
+            })
+            .collect(),
+    ))
+}
+
+// ---------------------------------------------------------------------------
+// Rows
+// ---------------------------------------------------------------------------
+
+#[derive(sqlx::FromRow)]
+struct BandRow {
+    id: Uuid,
+    code: String,
+    min_age: i32,
+    max_age: Option<i32>,
+    color: String,
+    icon: String,
+    sort_order: i32,
+    is_active: bool,
+}
+
+impl From<BandRow> for AgeBand {
+    fn from(r: BandRow) -> Self {
+        Self {
+            id: r.id,
+            code: r.code,
+            min_age: r.min_age,
+            max_age: r.max_age,
+            color: r.color,
+            icon: r.icon,
+            sort_order: r.sort_order,
+            is_active: r.is_active,
+        }
+    }
+}
+
+#[derive(sqlx::FromRow)]
+struct UserRow {
+    id: Uuid,
+    username: String,
+    display_name: String,
+    role: String,
+    locale: String,
+    unit_scope: Vec<Uuid>,
+    is_active: bool,
+    last_login_at: Option<chrono::DateTime<chrono::Utc>>,
+}
+
+#[derive(sqlx::FromRow)]
+struct AuditRow {
+    id: Uuid,
+    actor_name: Option<String>,
+    action: String,
+    entity_type: String,
+    entity_id: Option<Uuid>,
+    detail: serde_json::Value,
+    created_at: chrono::DateTime<chrono::Utc>,
+}
+
+use chrono::Datelike;

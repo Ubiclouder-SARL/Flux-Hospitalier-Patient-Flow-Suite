@@ -1,0 +1,126 @@
+//! HTTP routes.
+
+pub mod admin;
+pub mod auth_routes;
+pub mod board;
+pub mod hygiene;
+pub mod materiel;
+pub mod patients;
+pub mod repas;
+pub mod requests;
+pub mod rounds;
+pub mod services;
+pub mod stays;
+pub mod transports;
+pub mod visites;
+
+use axum::routing::get;
+use axum::Router;
+use serde::{Deserialize, Serialize};
+
+use crate::state::AppState;
+
+/// Parse an RFC-3339 timestamp query parameter into UTC.
+pub fn parse_time(raw: &str) -> Result<chrono::DateTime<chrono::Utc>, crate::error::ApiError> {
+    chrono::DateTime::parse_from_rfc3339(raw)
+        .map(|dt| dt.with_timezone(&chrono::Utc))
+        .or_else(|_| {
+            // Also accept a bare date, read as midnight UTC.
+            chrono::NaiveDate::parse_from_str(raw, "%Y-%m-%d")
+                .map(|d| d.and_hms_opt(0, 0, 0).unwrap().and_utc())
+        })
+        .map_err(|_| crate::error::ApiError::BadRequest(format!("`{raw}` is not a valid timestamp")))
+}
+
+/// Parse the upper bound of a time range.
+///
+/// A bare date means *through that day*, not up to its first instant. Reading
+/// `to=2026-11-07` as midnight UTC makes a same-day query return nothing —
+/// and that is exactly the query a day-screen makes. Worse than an error,
+/// because an empty day screen looks identical to a quiet ward, so the bug
+/// hides until somebody's 22:34 appointment is missing from the board.
+///
+/// An explicit RFC-3339 timestamp is still honoured exactly.
+pub fn parse_time_end(raw: &str) -> Result<chrono::DateTime<chrono::Utc>, crate::error::ApiError> {
+    if let Ok(d) = chrono::NaiveDate::parse_from_str(raw, "%Y-%m-%d") {
+        return Ok(d
+            .and_hms_nano_opt(23, 59, 59, 999_999_999)
+            .unwrap()
+            .and_utc());
+    }
+    parse_time(raw)
+}
+
+/// Optional time filter used by several endpoints.
+#[derive(Debug, Deserialize)]
+pub struct AtParam {
+    pub at: Option<String>,
+}
+
+impl AtParam {
+    pub fn time(&self) -> Result<chrono::DateTime<chrono::Utc>, crate::error::ApiError> {
+        match &self.at {
+            Some(s) => parse_time(s),
+            None => Ok(chrono::Utc::now()),
+        }
+    }
+}
+
+#[derive(Serialize)]
+pub struct Health {
+    pub status: &'static str,
+    pub version: &'static str,
+    pub connected_clients: usize,
+}
+
+async fn health(axum::extract::State(state): axum::extract::State<AppState>) -> axum::Json<Health> {
+    axum::Json(Health {
+        status: "ok",
+        version: pm_core::VERSION,
+        connected_clients: state.hub.sender_count(),
+    })
+}
+
+/// A mistyped API path must not answer 200 with the SPA shell.
+///
+/// Without this, `/api/materiel/work_orders` — a plural nobody wrote — returns
+/// `index.html` and a 200, and the client's JSON parse fails somewhere far from
+/// the actual typo. Registered after every real API route and before the SPA
+/// fallback, so it only ever sees what nothing else claimed.
+async fn api_not_found(
+    axum::extract::Path(rest): axum::extract::Path<String>,
+    method: axum::http::Method,
+) -> (
+    axum::http::StatusCode,
+    axum::Json<serde_json::Value>,
+) {
+    (
+        axum::http::StatusCode::NOT_FOUND,
+        axum::Json(serde_json::json!({
+            "code": "not_found",
+            "message": format!("no API route for {method} /api/{rest}"),
+        })),
+    )
+}
+
+pub fn router(state: AppState) -> Router {
+    Router::new()
+        .route("/health", get(health))
+        .route("/ws", get(crate::ws::upgrade_handler))
+        .nest("/api/auth", auth_routes::routes())
+        .nest("/api", board::routes())
+        .nest("/api/patients", patients::routes())
+        .nest("/api/stays", stays::routes())
+        .nest("/api/requests", requests::routes())
+        .nest("/api/rounds", rounds::routes())
+        .nest("/api/hygiene", hygiene::routes())
+        .nest("/api/materiel", materiel::routes())
+        .nest("/api/repas", repas::routes())
+        .nest("/api/transports", transports::routes())
+        .nest("/api/services", services::routes())
+        .nest("/api/visites", visites::routes())
+        .nest("/api/admin", admin::routes())
+        .route("/api/{*rest}", axum::routing::any(api_not_found))
+        .fallback(crate::web::serve_frontend)
+        .with_state(state)
+}

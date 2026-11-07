@@ -1,0 +1,10 @@
+# Cargo cross-compilation config for the Docker builder image.
+#
+# Copied to $CARGO_HOME/config.toml inside the image rather than checked into the
+# repository's own .cargo/config.toml: the developer's host toolchain is also
+# x86_64-pc-windows-gnu, and a linker override in the repo would point host
+# `cargo test` at a mingw binary that does not exist there.
+
+[target.x86_64-pc-windows-gnu]
+linker = "x86_64-w64-mingw32-gcc-posix"
+ar = "x86_64-w64-mingw32-ar"

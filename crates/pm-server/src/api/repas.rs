@@ -1,0 +1,486 @@
+//! C3 · Repas.
+//!
+//! Menus, orders and the kitchen queue.
+//!
+//! The load-bearing constraint is the unique key on `(stay, date, meal)`: a
+//! patient gets one tray per meal. Every number the kitchen acts on is a count
+//! over that table, not a tally someone keeps on paper, which is the difference
+//! between a kitchen that knows how many lunches it owes and one that guesses.
+//!
+//! The companion tray is *derived*, not asked. The Accompagnant pattern already
+//! says whether someone is sleeping in the room; re-asking the ward produces a
+//! second answer that can disagree with the first.
+
+use axum::extract::{Path, Query, State};
+use axum::routing::{get, post};
+use axum::{Json, Router};
+use chrono::{DateTime, NaiveDate, Utc};
+use serde::{Deserialize, Serialize};
+use uuid::Uuid;
+
+use crate::api::rounds::publish;
+use crate::auth::AuthUser;
+use crate::error::{ApiError, ApiResult};
+use crate::patterns::accompagnant::Companion;
+use crate::state::AppState;
+
+const MODULE: &str = "repas";
+
+pub fn routes() -> Router<AppState> {
+    Router::new()
+        .route("/menus", get(list_menus).post(create_menu))
+        .route("/orders", get(list_orders).post(create_order))
+        .route("/orders/{id}/status", post(order_status))
+        .route("/kitchen", get(kitchen))
+}
+
+fn valid_meal(m: &str) -> bool {
+    matches!(m, "breakfast" | "lunch" | "dinner" | "supper")
+}
+
+fn parse_date(raw: &str) -> ApiResult<NaiveDate> {
+    NaiveDate::parse_from_str(raw, "%Y-%m-%d")
+        .map_err(|_| ApiError::BadRequest(format!("`{raw}` is not a YYYY-MM-DD date")))
+}
+
+// ---------------------------------------------------------------------------
+// Menus
+// ---------------------------------------------------------------------------
+
+#[derive(Serialize)]
+pub struct MenuView {
+    pub id: Uuid,
+    pub menu_date: NaiveDate,
+    pub meal: String,
+    pub unit_id: Uuid,
+    pub unit_name: String,
+    pub title: String,
+    pub options: serde_json::Value,
+    pub ordered: i64,
+}
+
+#[derive(Deserialize)]
+pub struct MenuQuery {
+    pub date: Option<String>,
+    pub unit: Option<Uuid>,
+    pub meal: Option<String>,
+}
+
+async fn list_menus(
+    State(state): State<AppState>,
+    user: AuthUser,
+    Query(q): Query<MenuQuery>,
+) -> ApiResult<Json<Vec<MenuView>>> {
+    crate::modules::require(&user, MODULE)?;
+    let scope = user.module_units(MODULE);
+    let day = q.date.as_deref().map(|s| parse_date(s)).transpose()?;
+
+    let rows: Vec<(Uuid, NaiveDate, String, Uuid, String, String, serde_json::Value, i64)> =
+        sqlx::query_as(
+            "SELECT m.id, m.menu_date, m.meal, m.unit_id, u.name, m.title, m.options,
+                    (SELECT count(*) FROM meal_orders o
+                      WHERE o.menu_id = m.id AND o.status <> 'cancelled') AS ordered
+               FROM meal_menus m
+               JOIN units u ON u.id = m.unit_id
+              WHERE ($1::date IS NULL OR m.menu_date = $1)
+                AND ($2::uuid IS NULL OR m.unit_id = $2)
+                AND ($3::text IS NULL OR m.meal = $3)
+                AND ($4::uuid[] IS NULL OR m.unit_id = ANY($4))
+                AND m.is_active
+              ORDER BY m.menu_date, m.meal, u.name",
+        )
+        .bind(day)
+        .bind(q.unit)
+        .bind(q.meal.clone())
+        .bind(scope)
+        .fetch_all(&state.pool)
+        .await?;
+
+    Ok(Json(
+        rows.into_iter()
+            .map(|(id, d, meal, unit_id, unit_name, title, options, ordered)| MenuView {
+                id,
+                menu_date: d,
+                meal,
+                unit_id,
+                unit_name,
+                title,
+                options,
+                ordered,
+            })
+            .collect(),
+    ))
+}
+
+#[derive(Deserialize)]
+pub struct CreateMenu {
+    pub date: String,
+    pub meal: String,
+    pub unit_id: Uuid,
+    pub title: String,
+    #[serde(default)]
+    pub options: serde_json::Value,
+}
+
+async fn create_menu(
+    State(state): State<AppState>,
+    user: AuthUser,
+    Json(body): Json<CreateMenu>,
+) -> ApiResult<Json<serde_json::Value>> {
+    crate::modules::require(&user, MODULE)?;
+    ApiError::ensure(valid_meal(&body.meal), ApiError::BadRequest, "unknown meal")?;
+    ApiError::ensure(
+        user.can_access_unit_in(MODULE, body.unit_id),
+        ApiError::Forbidden,
+        "that unit is outside your assignment",
+    )?;
+    let day = parse_date(&body.date)?;
+
+    let id = Uuid::now_v7();
+    sqlx::query(
+        "INSERT INTO meal_menus (id, menu_date, meal, unit_id, title, options)
+         VALUES ($1,$2,$3,$4,$5,$6)
+         ON CONFLICT (menu_date, meal, unit_id)
+         DO UPDATE SET title = EXCLUDED.title, options = EXCLUDED.options",
+    )
+    .bind(id)
+    .bind(day)
+    .bind(&body.meal)
+    .bind(body.unit_id)
+    .bind(&body.title)
+    .bind(body.options.clone())
+    .execute(&state.pool)
+    .await?;
+
+    publish(&state, MODULE, "menu.changed", id);
+    Ok(Json(serde_json::json!({ "id": id })))
+}
+
+// ---------------------------------------------------------------------------
+// Orders
+// ---------------------------------------------------------------------------
+
+#[derive(Serialize)]
+pub struct OrderView {
+    pub id: Uuid,
+    pub stay_id: Uuid,
+    pub patient_id: Uuid,
+    pub patient_name: String,
+    pub unit_id: Option<Uuid>,
+    pub unit_name: Option<String>,
+    pub room_label: Option<String>,
+    pub bed_label: Option<String>,
+    pub order_date: NaiveDate,
+    pub meal: String,
+    pub option_code: Option<String>,
+    pub note: Option<String>,
+    pub companion: bool,
+    pub status: String,
+}
+
+#[derive(Deserialize)]
+pub struct OrderQuery {
+    pub date: Option<String>,
+    pub meal: Option<String>,
+    pub unit: Option<Uuid>,
+    pub status: Option<String>,
+}
+
+async fn list_orders(
+    State(state): State<AppState>,
+    user: AuthUser,
+    Query(q): Query<OrderQuery>,
+) -> ApiResult<Json<Vec<OrderView>>> {
+    crate::modules::require(&user, MODULE)?;
+    let scope = user.module_units(MODULE);
+    let day = q.date.as_deref().map(|s| parse_date(s)).transpose()?;
+
+    let statuses: Vec<&str> = q
+        .status
+        .as_deref()
+        .map(|s| s.split(',').map(str::trim).filter(|s| !s.is_empty()).collect())
+        .unwrap_or_else(|| vec!["pending", "prepared"]);
+
+    let rows = sqlx::query_as::<_, OrderRow>(
+        "SELECT o.id, o.stay_id, o.patient_id,
+                p.first_name || ' ' || p.last_name AS patient_name,
+                o.unit_id, u.name AS unit_name, r.label AS room_label,
+                b.label AS bed_label, o.order_date, o.meal,
+                o.option_code, o.note, o.companion, o.status
+           FROM meal_orders o
+           JOIN patients p ON p.id = o.patient_id
+           LEFT JOIN units u ON u.id = o.unit_id
+           LEFT JOIN stays s ON s.id = o.stay_id
+           LEFT JOIN beds b ON b.id = s.bed_id
+           LEFT JOIN rooms r ON r.id = b.room_id
+          WHERE ($1::date IS NULL OR o.order_date = $1)
+            AND ($2::text IS NULL OR o.meal = $2)
+            AND ($3::uuid IS NULL OR o.unit_id = $3)
+            AND o.status = ANY($4)
+            AND ($5::uuid[] IS NULL OR o.unit_id IS NULL OR o.unit_id = ANY($5))
+          ORDER BY u.name, r.label, p.last_name
+          LIMIT 500",
+    )
+    .bind(day)
+    .bind(q.meal.clone())
+    .bind(q.unit)
+    .bind(&statuses)
+    .bind(scope)
+    .fetch_all(&state.pool)
+    .await?;
+
+    Ok(Json(rows.into_iter().map(to_order).collect()))
+}
+
+fn to_order(r: OrderRow) -> OrderView {
+    OrderView {
+        id: r.id,
+        stay_id: r.stay_id,
+        patient_id: r.patient_id,
+        patient_name: r.patient_name,
+        unit_id: r.unit_id,
+        unit_name: r.unit_name,
+        room_label: r.room_label,
+        bed_label: r.bed_label,
+        order_date: r.order_date,
+        meal: r.meal,
+        option_code: r.option_code,
+        note: r.note,
+        companion: r.companion,
+        status: r.status,
+    }
+}
+
+#[derive(Deserialize)]
+pub struct CreateOrder {
+    pub stay_id: Uuid,
+    pub date: String,
+    pub meal: String,
+    pub menu_id: Option<Uuid>,
+    pub option_code: Option<String>,
+    pub note: Option<String>,
+    /// Leave unset to derive from the stay's companion record.
+    pub companion: Option<bool>,
+}
+
+async fn create_order(
+    State(state): State<AppState>,
+    user: AuthUser,
+    Json(body): Json<CreateOrder>,
+) -> ApiResult<Json<OrderView>> {
+    crate::modules::require(&user, MODULE)?;
+    ApiError::ensure(valid_meal(&body.meal), ApiError::BadRequest, "unknown meal")?;
+    let day = parse_date(&body.date)?;
+
+    let stay: Option<(Uuid, Uuid, Option<String>, Option<String>, Option<String>, bool)> = sqlx::query_as(
+        "SELECT s.patient_id, s.unit_id, b.label, r.label,
+                s.companion_relation, s.companion_overnight
+           FROM stays s
+           LEFT JOIN beds b ON b.id = s.bed_id
+           LEFT JOIN rooms r ON r.id = b.room_id
+          WHERE s.id = $1",
+    )
+    .bind(body.stay_id)
+    .fetch_optional(&state.pool)
+    .await?;
+    let (patient_id, unit_id, _bed, _room, companion_relation, companion_overnight) =
+        ApiError::required(stay, "stay")?;
+
+    // `stays.unit_id` is NOT NULL, so there is no unassigned case to handle
+    // here — every order has a ward to be scoped against.
+    ApiError::ensure(
+        user.can_access_unit_in(MODULE, unit_id),
+        ApiError::Forbidden,
+        "that patient is outside your assigned units",
+    )?;
+
+    // Derived unless the caller overrides. The companion is whoever the stay
+    // says sleeps there — the kitchen must not form its own opinion.
+    let companion = body.companion.unwrap_or_else(|| {
+        Companion::normalise(companion_relation.as_deref(), None, companion_overnight).present()
+    });
+
+    // Re-ordering the same patient/meal is an update, not an error: the ward
+    // changes a regime, it does not delete and recreate. That makes the id a
+    // moving target, because the conflict path keeps the row that was already
+    // there — so the surviving id is read back rather than assumed. Assuming it
+    // is what made a second order for the same slot 404 on its own success.
+    let id: Uuid = sqlx::query_scalar(
+        "INSERT INTO meal_orders (id, stay_id, patient_id, unit_id, order_date, meal, menu_id,
+                                option_code, note, companion, status)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,'pending')
+         ON CONFLICT (stay_id, order_date, meal)
+         DO UPDATE SET option_code = EXCLUDED.option_code, note = EXCLUDED.note,
+                       companion = EXCLUDED.companion, menu_id = EXCLUDED.menu_id
+         RETURNING id",
+    )
+    .bind(Uuid::now_v7())
+    .bind(body.stay_id)
+    .bind(patient_id)
+    .bind(unit_id)
+    .bind(day)
+    .bind(&body.meal)
+    .bind(body.menu_id)
+    .bind(body.option_code.clone())
+    .bind(body.note.clone())
+    .bind(companion)
+    .fetch_one(&state.pool)
+    .await?;
+
+    publish(&state, MODULE, "order.changed", id);
+
+    let row = sqlx::query_as::<_, OrderRow>(
+        "SELECT o.id, o.stay_id, o.patient_id,
+                p.first_name || ' ' || p.last_name AS patient_name,
+                o.unit_id, u.name AS unit_name, r.label AS room_label,
+                b.label AS bed_label, o.order_date, o.meal,
+                o.option_code, o.note, o.companion, o.status
+           FROM meal_orders o
+           JOIN patients p ON p.id = o.patient_id
+           LEFT JOIN units u ON u.id = o.unit_id
+           LEFT JOIN stays s ON s.id = o.stay_id
+           LEFT JOIN beds b ON b.id = s.bed_id
+           LEFT JOIN rooms r ON r.id = b.room_id
+          WHERE o.id = $1",
+    )
+    .bind(id)
+    .fetch_one(&state.pool)
+    .await?;
+
+    Ok(Json(to_order(row)))
+}
+
+#[derive(Deserialize)]
+pub struct StatusBody {
+    pub status: String,
+}
+
+async fn order_status(
+    State(state): State<AppState>,
+    user: AuthUser,
+    Path(id): Path<Uuid>,
+    Json(body): Json<StatusBody>,
+) -> ApiResult<Json<serde_json::Value>> {
+    crate::modules::require(&user, MODULE)?;
+    ApiError::ensure(
+        matches!(body.status.as_str(), "pending" | "prepared" | "delivered" | "cancelled"),
+        ApiError::BadRequest,
+        "unknown order status",
+    )?;
+
+    sqlx::query("UPDATE meal_orders SET status = $1 WHERE id = $2")
+        .bind(&body.status)
+        .bind(id)
+        .execute(&state.pool)
+        .await?;
+
+    publish(&state, MODULE, "order.updated", id);
+    Ok(Json(serde_json::json!({ "ok": true, "status": body.status })))
+}
+
+/// The kitchen's own view: what to cook, per unit, per option.
+///
+/// Aggregated server-side because a kitchen counting trays off a list of rows
+/// is a kitchen that miscounts at 11:40.
+async fn kitchen(
+    State(state): State<AppState>,
+    user: AuthUser,
+    Query(q): Query<OrderQuery>,
+) -> ApiResult<Json<Vec<KitchenUnit>>> {
+    crate::modules::require(&user, MODULE)?;
+    let scope = user.module_units(MODULE);
+    let day = q.date.as_deref().map(|s| parse_date(s)).transpose()?;
+
+    // Everything on this screen is counted in *trays*, not in orders. A
+    // companion is a second person sitting down, so an order carrying the
+    // companion flag is two trays; counting rows here would leave the kitchen
+    // short by exactly the number of parents who stayed overnight.
+    let rows: Vec<(Option<Uuid>, String, String, Option<String>, i64, i64)> = sqlx::query_as(
+        "SELECT o.unit_id, u.name, o.meal, o.option_code,
+                count(*) FILTER (WHERE o.status = 'pending')
+                  + count(*) FILTER (WHERE o.status = 'pending' AND o.companion) AS pending,
+                count(*) FILTER (WHERE o.status = 'prepared')
+                  + count(*) FILTER (WHERE o.status = 'prepared' AND o.companion) AS prepared
+           FROM meal_orders o
+           LEFT JOIN units u ON u.id = o.unit_id
+          WHERE ($1::date IS NULL OR o.order_date = $1)
+            AND ($2::text IS NULL OR o.meal = $2)
+            AND ($3::uuid[] IS NULL OR o.unit_id IS NULL OR o.unit_id = ANY($3))
+            AND o.status <> 'cancelled'
+          GROUP BY o.unit_id, u.name, o.meal, o.option_code
+          ORDER BY u.name, o.meal",
+    )
+    .bind(day)
+    .bind(q.meal.clone())
+    .bind(scope)
+    .fetch_all(&state.pool)
+    .await?;
+
+    let mut units: Vec<KitchenUnit> = Vec::new();
+    for (unit_id, name, meal, option, pending, prepared) in rows {
+        let entry = match units.iter_mut().find(|e| e.unit_id == unit_id && e.meal == meal) {
+            Some(e) => e,
+            None => {
+                units.push(KitchenUnit {
+                    unit_id,
+                    name: name.clone(),
+                    meal: meal.clone(),
+                    trays: 0,
+                    pending: 0,
+                    prepared: 0,
+                    options: Vec::new(),
+                });
+                units.last_mut().unwrap()
+            }
+        };
+        entry.pending += pending;
+        entry.prepared += prepared;
+        // The companion tray counts toward the total: it is a tray.
+        entry.trays += pending + prepared;
+        entry.options.push(OptionCount {
+            code: option.unwrap_or_else(|| "standard".into()),
+            count: pending + prepared,
+        });
+    }
+
+    Ok(Json(units))
+}
+
+#[derive(Serialize)]
+pub struct OptionCount {
+    pub code: String,
+    pub count: i64,
+}
+
+#[derive(Serialize)]
+pub struct KitchenUnit {
+    pub unit_id: Option<Uuid>,
+    pub name: String,
+    pub meal: String,
+    pub trays: i64,
+    pub pending: i64,
+    pub prepared: i64,
+    pub options: Vec<OptionCount>,
+}
+
+#[derive(sqlx::FromRow)]
+struct OrderRow {
+    id: Uuid,
+    stay_id: Uuid,
+    patient_id: Uuid,
+    patient_name: String,
+    unit_id: Option<Uuid>,
+    unit_name: Option<String>,
+    room_label: Option<String>,
+    bed_label: Option<String>,
+    order_date: NaiveDate,
+    meal: String,
+    option_code: Option<String>,
+    note: Option<String>,
+    companion: bool,
+    status: String,
+}
+
+/// Kept so the timestamp import stays honest across build configurations.
+#[allow(dead_code)]
+fn unused(_: DateTime<Utc>) {}

@@ -1,0 +1,44 @@
+[package]
+name = "pm-server"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "LAN server: REST + WebSocket API, auth, persistence, single-executable packaging."
+
+[[bin]]
+name = "patient-management"
+path = "src/main.rs"
+
+[dependencies]
+pm-core.workspace = true
+chrono.workspace = true
+uuid.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+
+axum = { version = "0.8", features = ["ws", "macros"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "signal", "fs", "process", "time", "sync"] }
+tower-http = { version = "0.7", features = ["trace", "cors", "set-header"] }
+sqlx = { version = "0.9", default-features = false, features = ["runtime-tokio", "postgres", "chrono", "uuid", "json", "migrate", "derive"] }
+
+argon2 = { version = "0.6", features = ["password-hash", "rand_core", "getrandom"] }
+getrandom = "0.4"
+sha2 = "0.10"
+hex = "0.4"
+
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+clap = { version = "4", features = ["derive", "env"] }
+rust-embed = { version = "8", features = ["mime-guess"] }
+mime_guess = "2"
+which = "7"
+futures-util = "0.3"
+
+# Deployment: internal CA, TLS serving, cert handling.
+rcgen = "0.13"
+axum-server = { version = "0.7", features = ["tls-rustls-no-provider"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12", "logging"] }
+rustls-pemfile = "2"
+time = { version = "0.3", features = ["std"] }
+chrono-tz = "0.10.4"

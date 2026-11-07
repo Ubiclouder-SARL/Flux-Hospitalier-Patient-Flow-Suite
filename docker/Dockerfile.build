@@ -1,0 +1,40 @@
+# Build environment for the Windows executable.
+#
+# Why a container: Smart App Control on the developer's Windows machine blocks
+# freshly compiled, unsigned binaries whose hash has no Microsoft reputation.
+# Cargo build scripts are exactly that, so some of them cannot run locally.
+# Building inside a Linux container means those scripts run as Linux binaries and
+# the host policy never sees them, while the output is still a real Windows .exe.
+#
+# The source tree is bind-mounted at run time rather than copied, so the image is
+# built once and reused across every rebuild.
+#
+#   docker build -t pm-builder -f docker/Dockerfile.build .
+#
+FROM rust:1-bookworm
+
+# POSIX threads are mandatory: the Rust runtime cannot use the win32 threading
+# model of MinGW, so the -posix variants of the mingw-w64 toolchain are required.
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends \
+      gcc-mingw-w64-x86-64-posix \
+      g++-mingw-w64-x86-64-posix \
+      binutils-mingw-w64-x86-64 \
+      mingw-w64-x86-64-dev \
+      pkg-config \
+      ca-certificates \
+ && rm -rf /var/lib/apt/lists/*
+
+RUN rustup target add x86_64-pc-windows-gnu
+
+# Kept out of the repository on purpose: the developer's host toolchain is also
+# windows-gnu, and a linker override checked into .cargo/config.toml would break
+# `cargo test` on the host. Note that the official image uses CARGO_HOME
+# =/usr/local/cargo; there is no /root/.cargo to write to.
+COPY docker/cargo.cross.toml /usr/local/cargo/config.toml
+
+WORKDIR /src
+ENV CARGO_TARGET_DIR=/target
+ENV CARGO_TERM_COLOR=never
+
+CMD ["cargo", "build", "--release", "--target", "x86_64-pc-windows-gnu"]

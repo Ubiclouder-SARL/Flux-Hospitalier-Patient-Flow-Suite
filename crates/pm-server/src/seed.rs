@@ -1,0 +1,1271 @@
+//! Seeds a fresh database with the shipped configuration and a demo hospital.
+//!
+//! Every identifier is derived from the row's name through UUIDv5, so running
+//! the seeder twice is a no-op rather than a duplicate. That matters: the setup
+//! wizard may be re-run after a failed install.
+
+use chrono::{Duration, NaiveDate, Utc};
+use sqlx::PgPool;
+use uuid::Uuid;
+
+use pm_core::defaults::{default_bands, default_compatibility, default_profile_tags};
+
+/// Namespace for deriving deterministic ids from names.
+///
+/// Fixed on purpose: running the seeder twice is then a no-op rather than a
+/// duplicate, and two machines seeding the same demo hospital agree on every id.
+const SEED_NAMESPACE: &str = "6ba7b812-5dad-11eb-bcbc-0242ac130003";
+
+fn id(name: &str) -> Uuid {
+    let ns = Uuid::parse_str(SEED_NAMESPACE).expect("the seed namespace is a valid uuid");
+    Uuid::new_v5(&ns, name.as_bytes())
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct SeedOptions {
+    /// Also create patients, stays and movements. Without this only the
+    /// configuration is written, which is what a real hospital wants.
+    pub demo_data: bool,
+    /// Wipe existing rows first.
+    pub force: bool,
+}
+
+pub async fn seed(pool: &PgPool, opts: SeedOptions) -> Result<SeedReport, String> {
+    if opts.force {
+        wipe(pool).await.map_err(|e| e.to_string())?;
+    }
+
+    let mut report = SeedReport::default();
+
+    seed_hospital(pool, &mut report).await?;
+    seed_specialties(pool, &mut report).await?;
+    seed_bands(pool, &mut report).await?;
+    seed_profile_tags(pool, &mut report).await?;
+    seed_compatibility(pool, &mut report).await?;
+    seed_reason_codes(pool, &mut report).await?;
+    seed_settings(pool, &mut report).await?;
+    seed_structure(pool, &mut report).await?;
+    seed_users(pool, &mut report).await?;
+    seed_module_access(pool, &mut report).await?;
+    seed_module_reference(pool, &mut report).await?;
+
+    if opts.demo_data {
+        seed_patients(pool, &mut report).await?;
+        seed_stays(pool, &mut report).await?;
+    }
+
+    Ok(report)
+}
+
+#[derive(Debug, Default)]
+pub struct SeedReport {
+    pub lines: Vec<String>,
+}
+
+impl SeedReport {
+    fn note(&mut self, line: impl Into<String>) {
+        self.lines.push(line.into());
+    }
+}
+
+async fn wipe(pool: &PgPool) -> Result<(), sqlx::Error> {
+    // Children first; the FK graph is a tree rooted at `hospitals` except for the
+    // user/session pair, which we clear explicitly. The configuration tables are
+    // included so `--force` really does return the database to a blank slate
+    // rather than only clearing the operational data.
+    sqlx::query(
+        "TRUNCATE stays, movements, bed_blocks, bed_requests, bed_request_proposals,
+                bed_request_events, patient_profile_tags, patients, beds, rooms, units,
+                poles, buildings, hospitals, users, sessions, audit_log,
+                user_module_access, rounds, round_stops,
+                hk_turnovers, hk_checklist_items, hk_turnover_checks,
+                assets, work_orders, maintenance_plans, inspections,
+                meal_menus, meal_orders,
+                vehicles, transport_requests,
+                service_items, service_bookings, rental_loans,
+                visiting_hours, visits,
+                age_bands, age_band_translations,
+                specialties, specialty_translations,
+                profile_tags, profile_tag_translations, profile_compatibility,
+                move_reason_codes, move_reason_translations,
+                settings
+         RESTART IDENTITY CASCADE",
+    )
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// Configuration
+// ---------------------------------------------------------------------------
+
+async fn seed_hospital(pool: &PgPool, report: &mut SeedReport) -> Result<(), String> {
+    let hid = id("hospital:centre-hospitalier");
+    sqlx::query(
+        "INSERT INTO hospitals (id, code, name, timezone) VALUES ($1,$2,$3,$4)
+         ON CONFLICT (id) DO NOTHING",
+    )
+    .bind(hid)
+    .bind("CHU")
+    .bind("Centre Hospitalier")
+    .bind("Europe/Paris")
+    .execute(pool)
+    .await
+    .map_err(|e| e.to_string())?;
+
+    let bid = id("building:a");
+    sqlx::query(
+        "INSERT INTO buildings (id, hospital_id, code, name, sort_order) VALUES ($1,$2,$3,$4,$5)
+         ON CONFLICT (id) DO NOTHING",
+    )
+    .bind(bid)
+    .bind(hid)
+    .bind("A")
+    .bind("Bâtiment A / Building A / Gebäude A")
+    .bind(0)
+    .execute(pool)
+    .await
+    .map_err(|e| e.to_string())?;
+
+    report.note("hospital + building");
+    Ok(())
+}
+
+/// (code, fr, en, de, colour)
+const SPECIALTIES: [(&str, &str, &str, &str, &str); 8] = [
+    ("cardio", "Cardiologie", "Cardiology", "Kardiologie", "#E11D48"),
+    ("chir", "Chirurgie", "Surgery", "Chirurgie", "#F97316"),
+    ("med_int", "Médecine interne", "Internal medicine", "Innere Medizin", "#0EA5E9"),
+    ("pedia", "Pédiatrie", "Pediatrics", "Pädiatrie", "#22C55E"),
+    ("gereo", "Gériatrie", "Geriatrics", "Geriatrie", "#8B5CF6"),
+    ("mat", "Maternité", "Maternity", "Geburtshilfe", "#EC4899"),
+    ("onc", "Oncologie", "Oncology", "Onkologie", "#6366F1"),
+    ("urg", "Urgences", "Emergency", "Notaufnahme", "#F59E0B"),
+];
+
+async fn seed_specialties(pool: &PgPool, report: &mut SeedReport) -> Result<(), String> {
+    for (idx, (code, fr, en, de, color)) in SPECIALTIES.iter().enumerate() {
+        let sid = id(&format!("specialty:{code}"));
+        sqlx::query(
+            "INSERT INTO specialties (id, code, color, sort_order, is_active)
+             VALUES ($1,$2,$3,$4,true) ON CONFLICT (id) DO NOTHING",
+        )
+        .bind(sid)
+        .bind(code)
+        .bind(color)
+        .bind(idx as i32)
+        .execute(pool)
+        .await
+        .map_err(|e| e.to_string())?;
+
+        for (locale, name) in [("fr", fr), ("en", en), ("de", de)] {
+            sqlx::query(
+                "INSERT INTO specialty_translations (specialty_id, locale, name) VALUES ($1,$2,$3)
+                 ON CONFLICT DO NOTHING",
+            )
+            .bind(sid)
+            .bind(locale)
+            .bind(name)
+            .execute(pool)
+            .await
+            .map_err(|e| e.to_string())?;
+        }
+    }
+    report.note(format!("{} specialties", SPECIALTIES.len()));
+    Ok(())
+}
+
+/// Band labels in the three languages, keyed by the shipped codes.
+const BAND_LABELS: [(&str, &str, &str, &str); 6] = [
+    ("enfant", "Enfant", "Child", "Kind"),
+    ("pre_adulte", "Pré-adulte", "Pre-adult", "Jugendlicher"),
+    ("jeune", "Jeune adulte", "Young adult", "Junger Erwachsener"),
+    ("adulte", "Adulte", "Adult", "Erwachsener"),
+    ("senior", "Senior", "Senior", "Senior"),
+    ("aine", "Aîné", "Elderly", "Hochbetagt"),
+];
+
+async fn seed_bands(pool: &PgPool, report: &mut SeedReport) -> Result<(), String> {
+    let bands = default_bands();
+    for band in &bands {
+        // The shipped bands carry random v4 ids, so seeding them verbatim would
+        // produce a fresh id on every run and collide on the unique `code`
+        // instead. Derive the id from the code so re-seeding is a no-op.
+        let band_id = id(&format!("band:{}", band.code));
+
+        sqlx::query(
+            "INSERT INTO age_bands (id, code, min_age, max_age, color, icon, sort_order, is_active)
+             VALUES ($1,$2,$3,$4,$5,$6,$7,$8) ON CONFLICT (id) DO NOTHING",
+        )
+        .bind(band_id)
+        .bind(&band.code)
+        .bind(band.min_age)
+        .bind(band.max_age)
+        .bind(&band.color)
+        .bind(&band.icon)
+        .bind(band.sort_order)
+        .bind(band.is_active)
+        .execute(pool)
+        .await
+        .map_err(|e| e.to_string())?;
+
+        if let Some((_, fr, en, de)) = BAND_LABELS.iter().find(|(code, ..)| *code == band.code) {
+            for (locale, label) in [("fr", fr), ("en", en), ("de", de)] {
+                sqlx::query(
+                    "INSERT INTO age_band_translations (band_id, locale, label) VALUES ($1,$2,$3)
+                     ON CONFLICT DO NOTHING",
+                )
+                .bind(band_id)
+                .bind(locale)
+                .bind(label)
+                .execute(pool)
+                .await
+                .map_err(|e| e.to_string())?;
+            }
+        }
+    }
+    report.note(format!("{} age bands", bands.len()));
+    Ok(())
+}
+
+const TAG_LABELS: [(&str, &str, &str, &str); 12] = [
+    ("court_sejour", "Séjour court", "Short stay", "Kurzaufenthalt"),
+    ("long_sejour", "Séjour long", "Long stay", "Langzeit"),
+    ("fin_de_vie", "Fin de vie", "End of life", "Sterbephase"),
+    ("isolement", "Isolement", "Isolation", "Isolation"),
+    ("comportement_sensitive", "Comportement sensible", "Behaviourally sensitive", "Verhaltensauffällig"),
+    ("enfant_accompagne", "Enfant accompagné", "Accompanied child", "Begleitetes Kind"),
+    ("accompagnant_requis", "Accompagnant requis", "Carer required", "Begleitung nötig"),
+    ("autonome", "Autonome", "Independent", "Selbstständig"),
+    ("dependant", "Dépendant", "Dependent", "Pflegebedürftig"),
+    ("vip", "VIP / discrétion", "VIP / discretion", "VIP / Diskretion"),
+    ("secured", "Chambre sécurisée", "Secured room required", "Gesichertes Zimmer nötig"),
+    ("guarded", "Sous surveillance", "Under escort / custody", "Unter Bewachung"),
+];
+
+async fn seed_profile_tags(pool: &PgPool, report: &mut SeedReport) -> Result<(), String> {
+    for (idx, tag) in default_profile_tags().iter().enumerate() {
+        let tid = id(&format!("tag:{}", tag.code));
+        sqlx::query(
+            "INSERT INTO profile_tags (id, code, icon, sort_order, is_active)
+             VALUES ($1,$2,$3,$4,true) ON CONFLICT (id) DO NOTHING",
+        )
+        .bind(tid)
+        .bind(&tag.code)
+        .bind(&tag.icon)
+        .bind(idx as i32)
+        .execute(pool)
+        .await
+        .map_err(|e| e.to_string())?;
+
+        if let Some((_, fr, en, de)) = TAG_LABELS.iter().find(|(code, ..)| *code == tag.code) {
+            for (locale, label) in [("fr", fr), ("en", en), ("de", de)] {
+                sqlx::query(
+                    "INSERT INTO profile_tag_translations (tag_id, locale, label) VALUES ($1,$2,$3)
+                     ON CONFLICT DO NOTHING",
+                )
+                .bind(tid)
+                .bind(locale)
+                .bind(label)
+                .execute(pool)
+                .await
+                .map_err(|e| e.to_string())?;
+            }
+        }
+    }
+    report.note("profile tags");
+    Ok(())
+}
+
+async fn seed_compatibility(pool: &PgPool, report: &mut SeedReport) -> Result<(), String> {
+    let matrix = default_compatibility();
+    for ((existing, incoming), verdict) in matrix.entries() {
+        sqlx::query(
+            "INSERT INTO profile_compatibility (existing_tag, incoming_tag, verdict)
+             VALUES ($1,$2,$3)
+             ON CONFLICT (existing_tag, incoming_tag) DO UPDATE SET verdict = EXCLUDED.verdict",
+        )
+        .bind(existing)
+        .bind(incoming)
+        .bind(format!("{verdict:?}").to_lowercase())
+        .execute(pool)
+        .await
+        .map_err(|e| e.to_string())?;
+    }
+    report.note(format!("{} compatibility rules", matrix.len()));
+    Ok(())
+}
+
+const REASONS: [(&str, &str, &str, &str); 8] = [
+    ("bed_full", "Unité complète", "Unit full", "Station voll"),
+    ("upgrade", "Chambre meilleure", "Better room", "Besseres Zimmer"),
+    ("downgrade", "Chambre moins bonne", "Lower grade room", "Einfacheres Zimmer"),
+    ("medical_device", "Équipement requis", "Equipment required", "Gerät erforderlich"),
+    ("isolation", "Isolement requis", "Isolation required", "Isolation erforderlich"),
+    ("conflict", "Conflit de cohabitation", "Cohabitation conflict", "Konflikt in der Belegung"),
+    ("maintenance", "Maintenance", "Maintenance", "Wartung"),
+    ("discharge", "Sortie", "Discharge", "Entlassung"),
+];
+
+async fn seed_reason_codes(pool: &PgPool, report: &mut SeedReport) -> Result<(), String> {
+    for (idx, (code, fr, en, de)) in REASONS.iter().enumerate() {
+        sqlx::query(
+            "INSERT INTO move_reason_codes (code, sort_order) VALUES ($1,$2)
+             ON CONFLICT (code) DO NOTHING",
+        )
+        .bind(code)
+        .bind(idx as i32)
+        .execute(pool)
+        .await
+        .map_err(|e| e.to_string())?;
+
+        for (locale, label) in [("fr", fr), ("en", en), ("de", de)] {
+            sqlx::query(
+                "INSERT INTO move_reason_translations (reason_code, locale, label) VALUES ($1,$2,$3)
+                 ON CONFLICT DO NOTHING",
+            )
+            .bind(code)
+            .bind(locale)
+            .bind(label)
+            .execute(pool)
+            .await
+            .map_err(|e| e.to_string())?;
+        }
+    }
+    report.note("move reason codes");
+    Ok(())
+}
+
+async fn seed_settings(pool: &PgPool, report: &mut SeedReport) -> Result<(), String> {
+    let weights = pm_core::grade::GradeWeights::default();
+    sqlx::query(
+        "INSERT INTO settings (key, value) VALUES ('grade_weights', $1)
+         ON CONFLICT (key) DO NOTHING",
+    )
+    .bind(serde_json::to_value(&weights).unwrap())
+    .execute(pool)
+    .await
+    .map_err(|e| e.to_string())?;
+    report.note("settings");
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// Physical structure
+// ---------------------------------------------------------------------------
+
+/// (unit code, fr name, specialty code, overflow codes, allowed bands)
+const UNITS: [(&str, &str, &str, &[&str], Option<&[&str]>); 8] = [
+    ("CAR", "Cardiologie", "cardio", &["med_int"], None),
+    ("CHIR", "Chirurgie", "chir", &["trauma_placeholder"], None),
+    ("MED", "Médecine interne", "med_int", &["cardio", "onc"], None),
+    ("PED", "Pédiatrie", "pedia", &[], Some(&["enfant", "pre_adulte"])),
+    ("GER", "Gériatrie", "gereo", &["med_int"], Some(&["senior", "aine"])),
+    ("OBST", "Maternité", "mat", &[], None),
+    ("ONCO", "Oncologie", "onc", &["med_int"], None),
+    ("URG", "Urgences", "urg", &[], None),
+];
+
+/// Room templates: (capacity, gender policy, attributes, grade override)
+///
+/// Deliberately varied so the grade spread and the shared-room rules are both
+/// visible on the board.
+fn room_template(index: usize) -> (u8, &'static str, Vec<&'static str>) {
+    use pm_core::grade::RoomAttributes;
+    let attrs = match index % 6 {
+        0 => (1, "any", vec!["single", "private_bath", "window", "quiet", "monitored"]),
+        1 => (1, "any", vec!["single", "private_bath", "window"]),
+        2 => (2, "same_sex", vec!["window", "accessible"]),
+        3 => (2, "same_sex", vec!["window", "quiet"]),
+        4 => (2, "same_sex", vec![]),
+        _ => (2, "any", vec!["isolation", "monitored", "accessible"]),
+    };
+    // Touch the attributes type so the import stays used if templates change.
+    let _ = RoomAttributes::default();
+    attrs
+}
+
+/// Is this specialty code one of the shipped ones?
+///
+/// A tiny helper because the seed data crosses `&&str` / `&&&str` layers and
+/// comparing those directly is a type error that reads like a logic bug.
+fn is_known_specialty(code: &str) -> bool {
+    SPECIALTIES.iter().any(|(c, ..)| *c == code)
+}
+
+async fn seed_structure(pool: &PgPool, report: &mut SeedReport) -> Result<(), String> {
+    let building = id("building:a");
+
+    for (unit_idx, (code, name, specialty, overflow, bands)) in UNITS.iter().enumerate() {
+        let pole = id(&format!("pole:{}", pole_for(code)));
+        sqlx::query(
+            "INSERT INTO poles (id, building_id, code, name, color, sort_order)
+             VALUES ($1,$2,$3,$4,$5,$6) ON CONFLICT (id) DO NOTHING",
+        )
+        .bind(pole)
+        .bind(building)
+        .bind(pole_for(code))
+        .bind(pole_name(pole_for(code)))
+        .bind(Option::<String>::None)
+        .bind(unit_idx as i32)
+        .execute(pool)
+        .await
+        .map_err(|e| e.to_string())?;
+
+        let overflow_ids: Vec<Uuid> = overflow
+            .iter()
+            .filter(|s| s.starts_with(|c: char| c.is_alphabetic()))
+            .filter(|s| is_known_specialty(s))
+            .map(|s| id(&format!("specialty:{s}")))
+            .collect();
+
+        let band_codes: Option<Vec<String>> =
+            bands.map(|list| list.iter().map(|s| s.to_string()).collect());
+
+        let unit_id = id(&format!("unit:{code}"));
+        sqlx::query(
+            "INSERT INTO units (id, pole_id, code, name, primary_specialty_id,
+                              allowed_overflow_specialty_ids, allowed_band_codes, is_active, sort_order)
+             VALUES ($1,$2,$3,$4,$5,$6,$7,true,$8) ON CONFLICT (id) DO NOTHING",
+        )
+        .bind(unit_id)
+        .bind(pole)
+        .bind(code)
+        .bind(name)
+        .bind(Some(id(&format!("specialty:{specialty}"))))
+        .bind(&overflow_ids)
+        .bind(&band_codes)
+        .bind(unit_idx as i32)
+        .execute(pool)
+        .await
+        .map_err(|e| e.to_string())?;
+
+        let room_count = if *code == "URG" { 8 } else { 10 };
+        for r in 0..room_count {
+            let (capacity, policy, attrs) = room_template(r + unit_idx);
+            let room_num = 100 + unit_idx * 20 + r;
+            let room_id = id(&format!("room:{code}:{room_num}"));
+
+            sqlx::query(
+                "INSERT INTO rooms (id, unit_id, label, capacity, gender_policy,
+                                  attr_single, attr_private_bath, attr_window, attr_quiet,
+                                  attr_near_nurses_base, attr_accessible, attr_bariatric,
+                                  attr_isolation, attr_monitored, is_active)
+                 VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,true)
+                 ON CONFLICT (id) DO NOTHING",
+            )
+            .bind(room_id)
+            .bind(unit_id)
+            .bind(format!("{code}{room_num}"))
+            .bind(capacity as i16)
+            .bind(policy)
+            .bind(attrs.contains(&"single"))
+            .bind(attrs.contains(&"private_bath"))
+            .bind(attrs.contains(&"window"))
+            .bind(attrs.contains(&"quiet"))
+            .bind(attrs.contains(&"near_nurses_base"))
+            .bind(attrs.contains(&"accessible"))
+            .bind(attrs.contains(&"bariatric"))
+            .bind(attrs.contains(&"isolation"))
+            .bind(attrs.contains(&"monitored"))
+            .execute(pool)
+            .await
+            .map_err(|e| e.to_string())?;
+
+            for b in 0..capacity {
+                let bed_id = id(&format!("bed:{code}:{room_num}:{}", b + 1));
+                let suffix = if capacity == 1 {
+                    String::new()
+                } else {
+                    format!("{}", (b as u8 + b'A') as char)
+                };
+                sqlx::query(
+                    "INSERT INTO beds (id, room_id, label, grade_adjust, is_active)
+                     VALUES ($1,$2,$3,0,true) ON CONFLICT (id) DO NOTHING",
+                )
+                .bind(bed_id)
+                .bind(room_id)
+                .bind(format!("{code}{room_num}{}", suffix))
+                .execute(pool)
+                .await
+                .map_err(|e| e.to_string())?;
+            }
+        }
+    }
+
+    let beds: (i64,) = sqlx::query_as("SELECT count(*) FROM beds")
+        .fetch_one(pool)
+        .await
+        .map_err(|e| e.to_string())?;
+    report.note(format!("{} beds across {} units", beds.0, UNITS.len()));
+    Ok(())
+}
+
+fn pole_for(unit_code: &str) -> &'static str {
+    match unit_code {
+        "CAR" | "CHIR" | "URG" => "AIGU",
+        "MED" | "ONCO" => "MEDICAL",
+        "PED" | "OBST" => "FEMME-ENFANT",
+        "GER" => "GERIATRIE",
+        _ => "OTHER",
+    }
+}
+
+fn pole_name(pole: &str) -> &'static str {
+    match pole {
+        "AIGU" => "Pôle aigu / Acute pole / Akutbereich",
+        "MEDICAL" => "Pôle médical / Medical pole / Medizinischer Bereich",
+        "FEMME-ENFANT" => "Femme-enfant / Women and children / Frau und Kind",
+        "GERIATRIE" => "Gériatrie / Geriatrics / Geriatrie",
+        _ => "Autre / Other / Sonstige",
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Users
+// ---------------------------------------------------------------------------
+
+/// (username, display name, password, role, unit scope codes)
+///
+/// The last four are the trades. They sit at the bottom of the base ladder on
+/// purpose: a cook should read the ward board to know where the beds are, and
+/// nothing more. What opens their own module is the grant below, not the ladder.
+const USERS: [(&str, &str, &str, &str, &[&str]); 12] = [
+    ("admin", "Admin", "admin-libre-2026", "admin", &[]),
+    ("lit-manager", "Lit Manager", "beds-libre-2026", "bed_manager", &[]),
+    ("car-coord", "Carla (Cardio)", "coordinator-libre-2026", "unit_coordinator", &["CAR", "MED"]),
+    ("ped-coord", "Petra (Pédiatrie)", "coordinator-libre-2026", "unit_coordinator", &["PED"]),
+    ("ger-coord", "Gerry (Gériatrie)", "coordinator-libre-2026", "unit_coordinator", &["GER"]),
+    ("viewer", "Vue seule / View only", "viewer-libre-2026", "viewer", &[]),
+    ("catering", "Cuisine / Catering", "cuisine-libre-2026", "viewer", &[]),
+    ("cleaning", "Équipe Ménage", "menage-libre-2026", "viewer", &[]),
+    ("driver", "Transport Sanitaire", "transport-libre-2026", "viewer", &[]),
+    ("reception", "Accueil / Reception", "accueil-libre-2026", "viewer", &[]),
+    ("tech", "Atelier Technique", "technique-libre-2026", "viewer", &[]),
+    ("svc", "Services Hospitaliers", "services-libre-2026", "viewer", &[]),
+];
+
+/// (username, module id, module role, unit scope codes)
+///
+/// The other axis: which trade opens which module, and how far inside it.
+/// Every module these point at is now built, so a grant is the difference
+/// between a cook seeing the kitchen and a cook seeing a locked door — the
+/// base ladder no longer decides it.
+const MODULE_GRANTS: [(&str, &str, &str, &[&str]); 6] = [
+    ("catering", "repas", "catering", &[]),
+    ("cleaning", "hygiene", "housekeeping", &["PED", "GER"]),
+    ("driver", "transports", "crew", &[]),
+    ("reception", "visites", "reception", &[]),
+    ("tech", "materiel", "technician", &[]),
+    ("svc", "services", "service_provider", &[]),
+];
+
+/// One line of the demo-account printout.
+///
+/// Derived from the same constants that are actually seeded. The printout used
+/// to be its own hardcoded list of four accounts, which quietly kept saying
+/// "four" after the trades were added — and the trades are precisely the
+/// accounts worth showing, because they are the ones that demonstrate the
+/// grant axis doing work the base ladder cannot.
+#[derive(Debug)]
+pub struct DemoAccount {
+    pub username: &'static str,
+    pub password: &'static str,
+    pub base_role: &'static str,
+    /// `(module, role)` when this account opens a module through a grant.
+    pub grant: Option<(&'static str, &'static str)>,
+}
+
+pub fn demo_accounts() -> Vec<DemoAccount> {
+    USERS
+        .iter()
+        .map(|row| {
+            let (username, _display, password, role, _scope) = row;
+            let grant = MODULE_GRANTS
+                .iter()
+                .find(|(granted_to, ..)| granted_to == username)
+                .map(|(_, module, module_role, _)| (*module, *module_role));
+            DemoAccount {
+                username,
+                password,
+                base_role: role,
+                grant,
+            }
+        })
+        .collect()
+}
+
+async fn seed_users(pool: &PgPool, report: &mut SeedReport) -> Result<(), String> {
+    for (username, display, password, role, scope) in USERS.iter() {
+        let uid = id(&format!("user:{username}"));
+        let hash = crate::auth::hash_password(password)
+            .map_err(|e| format!("could not hash the seed password: {}", e.message()))?;
+
+        let scope_ids: Vec<Uuid> = scope.iter().map(|c| id(&format!("unit:{c}"))).collect();
+
+        sqlx::query(
+            "INSERT INTO users (id, username, display_name, password_hash, role, locale, unit_scope, is_active)
+             VALUES ($1,$2,$3,$4,$5,'fr',$6,true) ON CONFLICT (id) DO NOTHING",
+        )
+        .bind(uid)
+        .bind(username)
+        .bind(display)
+        .bind(&hash)
+        .bind(role)
+        .bind(&scope_ids)
+        .execute(pool)
+        .await
+        .map_err(|e| e.to_string())?;
+    }
+    report.note(format!("{} accounts", USERS.len()));
+    Ok(())
+}
+
+/// The module axis. Re-running refreshes the grants rather than leaving stale
+/// ones behind, because a seed is how a site is brought up to date.
+async fn seed_module_access(pool: &PgPool, report: &mut SeedReport) -> Result<(), String> {
+    let admin = id("user:admin");
+    for (username, module, role, scope) in MODULE_GRANTS.iter() {
+        let scope_ids: Vec<Uuid> = scope.iter().map(|c| id(&format!("unit:{c}"))).collect();
+        sqlx::query(
+            "INSERT INTO user_module_access (user_id, module_id, role, unit_scope, granted_by)
+             VALUES ($1,$2,$3,$4,$5)
+             ON CONFLICT (user_id, module_id)
+             DO UPDATE SET role = EXCLUDED.role, unit_scope = EXCLUDED.unit_scope",
+        )
+        .bind(id(&format!("user:{username}")))
+        .bind(module)
+        .bind(role)
+        .bind(&scope_ids)
+        .bind(admin)
+        .execute(pool)
+        .await
+        .map_err(|e| e.to_string())?;
+    }
+    report.note(format!("{} module grants", MODULE_GRANTS.len()));
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// Phase C reference data
+// ---------------------------------------------------------------------------
+
+/// Everything the six modules need to be usable the day they are switched on.
+///
+/// Without this the modules open onto empty tables and read as broken: a cleaning
+/// crew with no checklist to tick, a kitchen with nothing to cook against, a
+/// front desk with no visiting hours to quote. All of it is idempotent — a
+/// re-run refreshes the reference rows instead of duplicating them, because a
+/// seed is how a live site is brought up to date.
+async fn seed_module_reference(pool: &PgPool, report: &mut SeedReport) -> Result<(), String> {
+    seed_bed_assets(pool, report).await?;
+    seed_checklists(pool, report).await?;
+    seed_rental_pool(pool, report).await?;
+    seed_service_catalog(pool, report).await?;
+    seed_fleet(pool, report).await?;
+    seed_visiting_hours(pool, report).await?;
+    seed_menus(pool, report).await?;
+    seed_maintenance_plans(pool, report).await?;
+    Ok(())
+}
+
+/// A week of menus, one row per unit/meal/day.
+///
+/// The kitchen queue aggregates against `meal_menus`, so without rows here the
+/// catering module opens onto an empty board and looks broken rather than
+/// unused. Titles rotate through a small set so the aggregation is visible:
+/// two wards serving the same dish collapse into one line the cook can pick up.
+///
+/// (title, options) — options are the regime codes a patient can be ordered on.
+const MENU_TEMPLATES: &[(&str, &[&str])] = &[
+    ("Potage, poulet riz, compote", &["standard", "vegetarian", "low_salt"]),
+    ("Quiche et salade, yaourt", &["standard", "vegetarian"]),
+    ("Poisson légumes, fromage", &["standard", "low_salt", "diabetic"]),
+    ("Potage, omelette, pommes de terre", &["standard", "vegetarian", "pureed"]),
+    ("Boeuf carottes, riz", &["standard", "low_salt", "diabetic"]),
+    ("Potage, pâtes sauce tomate", &["standard", "vegetarian", "pureed"]),
+];
+
+/// (code, label) for the regime options above.
+const MEAL_OPTIONS: &[(&str, &str)] = &[
+    ("standard", "Standard"),
+    ("vegetarian", "Végétarien / Vegetarian"),
+    ("low_salt", "Sans sel / Low salt"),
+    ("diabetic", "Pour diabétique / Diabetic"),
+    ("pureed", "Mixé / Pureed"),
+];
+
+const MEALS: [&str; 3] = ["breakfast", "lunch", "dinner"];
+
+async fn seed_menus(pool: &PgPool, report: &mut SeedReport) -> Result<(), String> {
+    let units: Vec<(Uuid, String)> = sqlx::query_as("SELECT id, code FROM units ORDER BY code")
+        .fetch_all(pool)
+        .await
+        .map_err(|e| e.to_string())?;
+
+    let today = chrono::Utc::now().date_naive();
+    let mut n = 0;
+    for day_offset in 0..7i64 {
+        let Some(day) = today.checked_add_days(chrono::Days::new(day_offset as u64)) else {
+            continue;
+        };
+        for (unit_id, _code) in &units {
+            for (meal_idx, meal) in MEALS.iter().enumerate() {
+                // Rotating on the day keeps a ward's three meals distinct while
+                // still lining the same dish up across wards for aggregation.
+                let ti = (day_offset as usize + meal_idx) % MENU_TEMPLATES.len();
+                let (title, option_codes) = MENU_TEMPLATES[ti];
+                let options: Vec<serde_json::Value> = option_codes
+                    .iter()
+                    .filter_map(|code| {
+                        MEAL_OPTIONS
+                            .iter()
+                            .find(|(c, _)| c == code)
+                            .map(|(_, label)| {
+                                serde_json::json!({ "code": code, "label": label })
+                            })
+                    })
+                    .collect();
+
+                sqlx::query(
+                    "INSERT INTO meal_menus (id, menu_date, meal, unit_id, title, options, is_active)
+                     VALUES ($1,$2,$3,$4,$5,$6,true)
+                     ON CONFLICT (menu_date, meal, unit_id)
+                     DO UPDATE SET title = EXCLUDED.title, options = EXCLUDED.options",
+                )
+                .bind(id(&format!("menu:{day}:{meal}:{unit_id}")))
+                .bind(day)
+                .bind(meal)
+                .bind(unit_id)
+                .bind(title)
+                .bind(serde_json::Value::Array(options))
+                .execute(pool)
+                .await
+                .map_err(|e| e.to_string())?;
+                n += 1;
+            }
+        }
+    }
+    report.note(format!("{} menus (7 days)", n));
+    Ok(())
+}
+
+/// One asset per bed, matching the migration's convention exactly.
+///
+/// The migration backfills beds that already exist when it runs, which on a
+/// fresh database is none of them — the beds are created later, by this same
+/// seed. So the seed has to do the same insert. Both derive the asset id from
+/// the bed id with the same `md5` expression, so whichever runs second finds the
+/// row already there and does nothing.
+async fn seed_bed_assets(pool: &PgPool, report: &mut SeedReport) -> Result<(), String> {
+    let res = sqlx::query(
+        "INSERT INTO assets (id, kind, label, bed_id, unit_id, room_id, status)
+         SELECT md5('pm.asset.bed:' || b.id)::uuid, 'bed', b.label, b.id, r.unit_id, r.id,
+                'in_service'
+           FROM beds b
+           JOIN rooms r ON r.id = b.room_id
+         ON CONFLICT (id) DO NOTHING",
+    )
+    .execute(pool)
+    .await
+    .map_err(|e| e.to_string())?;
+
+    report.note(format!("{} bed assets", res.rows_affected()));
+    Ok(())
+}
+
+/// (kind, code, label, required, sort)
+///
+/// Bilingual labels because the crew and the audit trail are read by both, and a
+/// checklist that only one of them can read is a checklist that gets skipped.
+const CHECKLISTS: &[(&str, &str, &str, bool, i32)] = &[
+    ("standard", "surfaces", "Surfaces désinfectées / Surfaces disinfected", true, 10),
+    ("standard", "bed_make", "Lit refait / Bed remade", true, 20),
+    ("standard", "bathroom", "Salle de bain nettoyée / Bathroom cleaned", true, 30),
+    ("standard", "floors", "Sols lavés / Floors mopped", true, 40),
+    ("standard", "waste", "Déchets évacués / Waste emptied", true, 50),
+    ("standard", "supplies", "Consommables réapprovisionnés / Supplies restocked", false, 60),
+    ("terminal", "strip", "Tout retiré / Everything stripped", true, 10),
+    ("terminal", "disinfect", "Désinfection complète / Full disinfection", true, 20),
+    ("terminal", "mattress", "Matelas traité / Mattress treated", true, 30),
+    ("terminal", "equipment", "Matériel désinfecté / Equipment disinfected", true, 40),
+    ("terminal", "bathroom", "Salle de bain désinfectée / Bathroom disinfected", true, 50),
+    ("terminal", "ventilate", "Aération / Ventilated", false, 60),
+    ("terminal", "control_line", "Ligne de contrôle vérifiée / Control line checked", true, 70),
+];
+
+async fn seed_checklists(pool: &PgPool, report: &mut SeedReport) -> Result<(), String> {
+    let mut n = 0;
+    for (kind, code, label, required, sort) in CHECKLISTS.iter() {
+        sqlx::query(
+            "INSERT INTO hk_checklist_items (id, kind, code, label, required, sort_order)
+             VALUES ($1,$2,$3,$4,$5,$6)
+             ON CONFLICT (kind, code)
+             DO UPDATE SET label = EXCLUDED.label, required = EXCLUDED.required,
+                         sort_order = EXCLUDED.sort_order",
+        )
+        .bind(id(&format!("hkcheck:{kind}:{code}")))
+        .bind(kind)
+        .bind(code)
+        .bind(label)
+        .bind(required)
+        .bind(sort)
+        .execute(pool)
+        .await
+        .map_err(|e| e.to_string())?;
+        n += 1;
+    }
+    report.note(format!("{} checklist items", n));
+    Ok(())
+}
+
+/// The rentable pool: real things that can be lent out.
+///
+/// Deliberately unlocated (`unit_id` null) — they are in storage until somebody
+/// takes one to a room. A rentable asset with a stored location would be a
+/// fridge that is simultaneously in the storeroom and in room 214.
+///
+/// (kind, label, rentable)
+const RENTAL_POOL: &[(&str, &str)] = &[
+    ("tv", "TV-101"),
+    ("tv", "TV-102"),
+    ("tv", "TV-103"),
+    ("fridge", "FRG-01"),
+    ("fridge", "FRG-02"),
+    ("microwave", "MIC-01"),
+    ("wheelchair", "WR-01"),
+    ("wheelchair", "WR-02"),
+    ("bz_companion", "BZ-01"),
+    ("bz_companion", "BZ-02"),
+];
+
+async fn seed_rental_pool(pool: &PgPool, report: &mut SeedReport) -> Result<(), String> {
+    let mut n = 0;
+    for (kind, label) in RENTAL_POOL.iter() {
+        sqlx::query(
+            "INSERT INTO assets (id, kind, label, status, rentable)
+             VALUES ($1,$2,$3,'in_service',true)
+             ON CONFLICT (id) DO UPDATE SET kind = EXCLUDED.kind, rentable = true",
+        )
+        .bind(id(&format!("asset:{label}")))
+        .bind(kind)
+        .bind(label)
+        .execute(pool)
+        .await
+        .map_err(|e| e.to_string())?;
+        n += 1;
+    }
+    report.note(format!("{} rentable assets", n));
+    Ok(())
+}
+
+/// (code, label, category, provider, duration_min)
+const SERVICES: &[(&str, &str, &str, &str, i32)] = &[
+    ("hairdresser", "Coiffeur / Hairdresser", "grooming", "external", 45),
+    ("podiatrist", "Pédicure-podologue / Podiatrist", "grooming", "external", 30),
+    ("manicure", "Manucure / Manicure", "grooming", "external", 30),
+    ("chaplain", "Aumônerie / Chaplain", "wellness", "internal", 30),
+    ("volunteer", "Visite de bénévole / Volunteer visit", "wellness", "external", 60),
+    ("tv", "Télévision (location) / TV rental", "rental", "internal", 0),
+    ("fridge", "Réfrigérateur (location) / Fridge rental", "rental", "internal", 0),
+    ("microwave", "Micro-ondes (prêt) / Microwave loan", "rental", "internal", 0),
+    ("wheelchair", "Fauteuil roulant (prêt) / Wheelchair loan", "rental", "internal", 0),
+    ("companion_bed", "Lit d'accompagnant (prêt) / Companion bed", "rental", "internal", 0),
+];
+
+async fn seed_service_catalog(pool: &PgPool, report: &mut SeedReport) -> Result<(), String> {
+    let mut n = 0;
+    for (code, label, category, provider, duration) in SERVICES.iter() {
+        sqlx::query(
+            "INSERT INTO service_items (id, code, label, category, provider, duration_min, is_active)
+             VALUES ($1,$2,$3,$4,$5,$6,true)
+             ON CONFLICT (code)
+             DO UPDATE SET label = EXCLUDED.label, category = EXCLUDED.category,
+                         provider = EXCLUDED.provider, duration_min = EXCLUDED.duration_min,
+                         is_active = true",
+        )
+        .bind(id(&format!("svc:{code}")))
+        .bind(code)
+        .bind(label)
+        .bind(category)
+        .bind(provider)
+        .bind(duration)
+        .execute(pool)
+        .await
+        .map_err(|e| e.to_string())?;
+        n += 1;
+    }
+    report.note(format!("{} service items", n));
+    Ok(())
+}
+
+/// (label, kind, seats)
+const VEHICLES: &[(&str, &str, i32)] = &[
+    ("Van 1", "van", 4),
+    ("Van 2", "van", 6),
+    ("Bus fauteuils / Wheelchair bus", "wheelchair_bus", 8),
+    ("Ambulance A", "ambulance", 3),
+];
+
+async fn seed_fleet(pool: &PgPool, report: &mut SeedReport) -> Result<(), String> {
+    let mut n = 0;
+    for (label, kind, seats) in VEHICLES.iter() {
+        sqlx::query(
+            "INSERT INTO vehicles (id, label, kind, seats, is_active)
+             VALUES ($1,$2,$3,$4,true)
+             ON CONFLICT (label)
+             DO UPDATE SET kind = EXCLUDED.kind, seats = EXCLUDED.seats, is_active = true",
+        )
+        .bind(id(&format!("vehicle:{label}")))
+        .bind(label)
+        .bind(kind)
+        .bind(seats)
+        .execute(pool)
+        .await
+        .map_err(|e| e.to_string())?;
+        n += 1;
+    }
+    report.note(format!("{} vehicles", n));
+    Ok(())
+}
+
+/// Opening hours for every unit: weekday afternoons, longer at the weekend.
+///
+/// Seeded for all units rather than a sample because the lobby board groups by
+/// unit and a unit with no rows reads as *closed*, which is the one wrong answer
+/// that gets a visitor turned away from a parent on paediatrics.
+///
+/// (day_of_week, starts, ends, max_visitors) — Monday = 0
+const HOUR_PATTERN: [(i16, &str, &str, i32); 7] = [
+    (0, "14:00", "19:00", 2),
+    (1, "14:00", "19:00", 2),
+    (2, "14:00", "19:00", 2),
+    (3, "14:00", "19:00", 2),
+    (4, "14:00", "20:00", 3),
+    (5, "10:00", "19:00", 3),
+    (6, "10:00", "18:00", 2),
+];
+
+async fn seed_visiting_hours(pool: &PgPool, report: &mut SeedReport) -> Result<(), String> {
+    let units: Vec<Uuid> =
+        sqlx::query_scalar("SELECT id FROM units ORDER BY code")
+            .fetch_all(pool)
+            .await
+            .map_err(|e| e.to_string())?;
+
+    let mut n = 0;
+    for unit in &units {
+        for (dow, starts, ends, max) in HOUR_PATTERN.iter() {
+            sqlx::query(
+                "INSERT INTO visiting_hours (id, unit_id, day_of_week, starts, ends, max_visitors)
+                 VALUES ($1,$2,$3,$4,$5,$6)
+                 ON CONFLICT (unit_id, day_of_week)
+                 DO UPDATE SET starts = EXCLUDED.starts, ends = EXCLUDED.ends,
+                             max_visitors = EXCLUDED.max_visitors",
+            )
+            .bind(id(&format!("vh:{unit}:{dow}")))
+            .bind(unit)
+            .bind(dow)
+            .bind(starts)
+            .bind(ends)
+            .bind(max)
+            .execute(pool)
+            .await
+            .map_err(|e| e.to_string())?;
+            n += 1;
+        }
+    }
+    report.note(format!("{} visiting-hour rows", n));
+    Ok(())
+}
+
+/// (title, asset_kind, interval_days, assign_role)
+const PLANS: &[(&str, &str, i32, &str)] = &[
+    ("Révision annuelle des lits / Annual bed service", "bed", 365, "technician"),
+    ("Contrôle fauteuils roulants / Wheelchair check", "wheelchair", 180, "technician"),
+    ("Test électrique TV/frigo / Electrical test", "tv", 730, "technician"),
+];
+
+async fn seed_maintenance_plans(pool: &PgPool, report: &mut SeedReport) -> Result<(), String> {
+    let mut n = 0;
+    for (title, kind, interval, role) in PLANS.iter() {
+        sqlx::query(
+            "INSERT INTO maintenance_plans (id, title, asset_kind, interval_days, next_due_at,
+                                          assign_role, is_active)
+             VALUES ($1,$2,$3,$4, now() + ($5 || ' days')::interval, $6, true)
+             ON CONFLICT (id)
+             DO UPDATE SET title = EXCLUDED.title, interval_days = EXCLUDED.interval_days",
+        )
+        .bind(id(&format!("plan:{kind}")))
+        .bind(title)
+        .bind(kind)
+        .bind(interval)
+        .bind(interval.to_string())
+        .bind(role)
+        .execute(pool)
+        .await
+        .map_err(|e| e.to_string())?;
+        n += 1;
+    }
+    report.note(format!("{} maintenance plans", n));
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// Demo patients and stays
+// ---------------------------------------------------------------------------
+
+/// (ref, first, last, sex, birth year, birth month, birth day, specialty, tags)
+const PATIENTS: &[(&str, &str, &str, &str, i32, u32, u32, &str, &[&str])] = &[
+    ("P-1001", "Marie", "Dubois", "female", 1948, 2, 14, "cardio", &["long_sejour", "dependant"]),
+    ("P-1002", "Jean", "Martin", "male", 1955, 7, 30, "cardio", &["court_sejour", "autonome"]),
+    ("P-1003", "Lucie", "Bernard", "female", 1992, 5, 9, "cardio", &["court_sejour"]),
+    ("P-1004", "Hugo", "Petit", "male", 2011, 11, 2, "pedia", &["enfant_accompagne"]),
+    ("P-1005", "Chloé", "Robert", "female", 2014, 3, 21, "pedia", &["enfant_accompagne", "autonome"]),
+    ("P-1006", "Nathan", "Richard", "male", 2009, 9, 17, "pedia", &[]),
+    ("P-1007", "Alice", "Durand", "female", 1939, 1, 5, "gereo", &["long_sejour", "dependant"]),
+    ("P-1008", "Marcel", "Moreau", "male", 1943, 12, 12, "gereo", &["fin_de_vie"]),
+    ("P-1009", "Yvonne", "Laurent", "female", 1936, 6, 28, "gereo", &["long_sejour"]),
+    ("P-1010", "Sophie", "Simon", "female", 1988, 4, 2, "mat", &["court_sejour", "autonome"]),
+    ("P-1011", "Laura", "Michel", "female", 1991, 8, 19, "mat", &["court_sejour"]),
+    ("P-1012", "Emma", "Garcia", "female", 1995, 10, 31, "mat", &["accompagnant_requis"]),
+    ("P-1013", "Karim", "Haddad", "male", 1970, 2, 25, "chir", &["court_sejour"]),
+    ("P-1014", "Paul", "Lopez", "male", 1965, 3, 8, "chir", &["isolement"]),
+    ("P-1015", "Ines", "Roux", "female", 1983, 7, 14, "chir", &["court_sejour", "autonome"]),
+    ("P-1016", "Clara", "Fournier", "female", 1979, 11, 27, "onc", &["long_sejour"]),
+    ("P-1017", "Antoine", "Girard", "male", 1961, 5, 3, "onc", &["isolement", "long_sejour"]),
+    ("P-1018", "Manon", "Bonnet", "female", 1997, 1, 20, "onc", &["court_sejour"]),
+    ("P-1019", "Nicolas", "Franco", "male", 1958, 9, 11, "med_int", &["comportement_sensitive"]),
+    ("P-1020", "Julie", "Mercier", "female", 1986, 12, 6, "med_int", &["court_sejour"]),
+    ("P-1021", "Pierre", "Blanc", "male", 1947, 4, 16, "med_int", &["long_sejour", "dependant"]),
+    ("P-1022", "Camille", "Guerin", "female", 2001, 8, 8, "med_int", &["autonome"]),
+    ("P-1023", "Sara", "Faure", "female", 2016, 2, 3, "pedia", &["enfant_accompagne"]),
+    ("P-1024", "Louis", "Rousseau", "male", 2013, 6, 24, "pedia", &[]),
+    ("P-1025", "Elise", "Vidal", "female", 1972, 10, 12, "cardio", &["court_sejour"]),
+    ("P-1026", "Marc", "Delaunay", "male", 1953, 1, 30, "cardio", &["long_sejour"]),
+    ("P-1027", "Nadia", "Chevalier", "female", 1968, 3, 18, "med_int", &["isolement"]),
+    ("P-1028", "Thomas", "Lefevre", "male", 1990, 7, 7, "chir", &["court_sejour", "autonome"]),
+    ("P-1029", "Julien", "Perrin", "male", 1975, 11, 15, "urg", &["court_sejour"]),
+    ("P-1030", "Awa", "Diallo", "female", 1984, 5, 5, "urg", &["court_sejour"]),
+    ("P-1031", "Rosa", "Mendez", "female", 1945, 8, 23, "gereo", &["fin_de_vie", "dependant"]),
+    ("P-1032", "Andreas", "Weber", "male", 1962, 4, 9, "onc", &["long_sejour"]),
+    ("P-1033", "Lena", "Schmidt", "female", 2005, 12, 1, "ped", &["autonome"]),
+    ("P-1034", "Jonas", "Fischer", "male", 2008, 2, 17, "pedia", &[]),
+    ("P-1035", "Mia", "Bauer", "female", 2018, 9, 9, "pedia", &["enfant_accompagne"]),
+];
+
+async fn seed_patients(pool: &PgPool, report: &mut SeedReport) -> Result<(), String> {
+    for (reference, first, last, sex, by, bm, bd, specialty, tags) in PATIENTS.iter() {
+        let pid = id(&format!("patient:{reference}"));
+        let birth = NaiveDate::from_ymd_opt(*by, *bm, *bd)
+            .ok_or_else(|| format!("bad birth date for {reference}"))?;
+
+        let specialty_id = if SPECIALTIES.iter().any(|(c, ..)| c == specialty) {
+            Some(id(&format!("specialty:{specialty}")))
+        } else {
+            None
+        };
+
+        sqlx::query(
+            "INSERT INTO patients (id, external_ref, first_name, last_name, sex, birth_date, specialty_id)
+             VALUES ($1,$2,$3,$4,$5,$6,$7) ON CONFLICT (id) DO NOTHING",
+        )
+        .bind(pid)
+        .bind(reference)
+        .bind(first)
+        .bind(last)
+        .bind(sex)
+        .bind(birth)
+        .bind(specialty_id)
+        .execute(pool)
+        .await
+        .map_err(|e| e.to_string())?;
+
+        for tag in tags.iter() {
+            sqlx::query(
+                "INSERT INTO patient_profile_tags (patient_id, tag_code) VALUES ($1,$2)
+                 ON CONFLICT DO NOTHING",
+            )
+            .bind(pid)
+            .bind(tag)
+            .execute(pool)
+            .await
+            .map_err(|e| e.to_string())?;
+        }
+    }
+    report.note(format!("{} patients", PATIENTS.len()));
+    Ok(())
+}
+
+/// Lay patients onto beds: half occupied now, half arriving tomorrow.
+async fn seed_stays(pool: &PgPool, report: &mut SeedReport) -> Result<(), String> {
+    let snap = crate::loader::Snapshot::load(pool)
+        .await
+        .map_err(|e| e.to_string())?;
+
+    let now = Utc::now();
+    let today = now.date_naive();
+
+    // Beds grouped by the specialty of the unit, so the demo looks plausible.
+    let mut cursor: std::collections::HashMap<Uuid, usize> = std::collections::HashMap::new();
+    let mut placed = 0usize;
+
+    for (idx, entry) in PATIENTS.iter().enumerate() {
+        let (reference, _, _, _, by, bm, bd, specialty_code, tags) = entry;
+        let pid = id(&format!("patient:{reference}"));
+        let specialty_id = if is_known_specialty(specialty_code) {
+            id(&format!("specialty:{specialty_code}"))
+        } else {
+            continue;
+        };
+
+        // Prefer the patient's own unit; fall back to an overflow unit that takes it.
+        let Some(unit) = snap
+            .units
+            .values()
+            .find(|u| u.primary_specialty_id == Some(specialty_id))
+            .or_else(|| {
+                snap.units
+                    .values()
+                    .find(|u| u.allowed_overflow_specialty_ids.contains(&specialty_id))
+            })
+        else {
+            continue;
+        };
+
+        let beds = beds_in_unit(&snap, unit.id);
+        if beds.is_empty() {
+            continue;
+        }
+
+        let next = cursor.entry(unit.id).or_insert(0);
+        if *next >= beds.len() {
+            continue;
+        }
+        let bed_id = beds[*next];
+        *next += 1;
+
+        let room_id = snap.beds[&bed_id].room_id;
+        let grade = snap.grade_of_bed(bed_id);
+        let birth = pm_core::types::CalDate::from_ymd(*by, *bm, *bd).unwrap();
+        let band = snap
+            .bands
+            .band_for_birthdate(birth, crate::loader::Snapshot::caldate_of(now))
+            .map(|b| b.code.clone());
+
+        // Every third patient is a planned arrival rather than an occupant.
+        let planned = idx % 3 == 2;
+
+        let (start, end, status) = if planned {
+            let start = today
+                .succ_opt()
+                .unwrap_or(today)
+                .and_hms_opt(9, 0, 0)
+                .unwrap()
+                .and_utc();
+            let end = start + Duration::days(3);
+            (start, Some(end), "planned")
+        } else {
+            let start = today
+                .pred_opt()
+                .unwrap_or(today)
+                .and_hms_opt(10, 0, 0)
+                .unwrap()
+                .and_utc();
+            let end = today.and_hms_opt(11, 0, 0).unwrap().and_utc() + Duration::days(2);
+            (start, Some(end), "active")
+        };
+
+        let stay_id = id(&format!("stay:{reference}"));
+        let is_overflow = !unit.is_primary_specialty(specialty_id);
+
+        // An accompanied child gets a parent staying overnight, so the
+        // companion badge and its space / same-sex advisories are visible in
+        // the demo without hand-editing a stay.
+        let accompanied = tags.contains(&"enfant_accompagne");
+        let companion_relation: Option<&str> = if accompanied { Some("parent") } else { None };
+        let companion_sex: Option<&str> = if accompanied { Some("female") } else { None };
+        let companion_overnight = accompanied;
+
+        let result = sqlx::query(
+            "INSERT INTO stays (id, patient_id, unit_id, room_id, bed_id, specialty_id, status,
+                              planned_start, planned_end, is_overflow, grade_required,
+                              grade_at_admission, age_band_code_at_admission,
+                              companion_relation, companion_sex, companion_overnight,
+                              move_count, version)
+             VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,1)
+             ON CONFLICT (id) DO NOTHING",
+        )
+        .bind(stay_id)
+        .bind(pid)
+        .bind(unit.id)
+        .bind(room_id)
+        .bind(bed_id)
+        .bind(specialty_id)
+        .bind(status)
+        .bind(start)
+        .bind(end)
+        .bind(is_overflow)
+        .bind(1i16)
+        .bind(grade as i16)
+        .bind(band)
+        .bind(companion_relation)
+        .bind(companion_sex)
+        .bind(companion_overnight)
+        .bind(if idx % 7 == 0 { 2i32 } else { 0 })
+        .execute(pool)
+        .await;
+
+        match result {
+            Ok(_) => {
+                sqlx::query(
+                    "INSERT INTO movements (id, stay_id, patient_id, kind, status, to_bed_id,
+                                          scheduled_at, executed_at, reason_code)
+                     VALUES ($1,$2,$3,'admission',$4,$5,$6,$7,$8)
+                     ON CONFLICT (id) DO NOTHING",
+                )
+                .bind(id(&format!("movement:{reference}")))
+                .bind(stay_id)
+                .bind(pid)
+                .bind(if status == "active" { "done" } else { "planned" })
+                .bind(bed_id)
+                .bind(start)
+                .bind(if status == "active" { Some(start) } else { None })
+                .bind(if is_overflow { Some("bed_full") } else { None })
+                .execute(pool)
+                .await
+                .map_err(|e| e.to_string())?;
+                placed += 1;
+            }
+            Err(err) => {
+                // A collision means the demo layout overlapped; skip rather than fail.
+                tracing::warn!(%err, reference, "skipped a demo stay");
+            }
+        }
+    }
+
+    report.note(format!("{placed} demo stays"));
+    Ok(())
+}
+
+fn beds_in_unit(snap: &crate::loader::Snapshot, unit_id: Uuid) -> Vec<Uuid> {
+    let mut rooms: Vec<&pm_core::model::Room> = snap
+        .rooms
+        .values()
+        .filter(|r| r.unit_id == unit_id && r.is_active)
+        .collect();
+    rooms.sort_by(|a, b| a.label.cmp(&b.label));
+
+    let mut out = Vec::new();
+    for room in rooms {
+        let mut beds: Vec<&pm_core::model::Bed> = snap
+            .beds
+            .values()
+            .filter(|b| b.room_id == room.id && b.is_active)
+            .collect();
+        beds.sort_by(|a, b| a.label.cmp(&b.label));
+        out.extend(beds.iter().map(|b| b.id));
+    }
+    out
+}

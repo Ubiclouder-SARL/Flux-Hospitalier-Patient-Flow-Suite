@@ -1,0 +1,15 @@
+{
+  "name": "pm-kiosk",
+  "private": true,
+  "version": "0.1.0",
+  "description": "Native Tauri 2 desktop kiosk shell for the Patient Management board.",
+  "scripts": {
+    "tauri": "tauri",
+    "icon": "tauri icon app-icon.png",
+    "dev": "tauri dev",
+    "build": "tauri build"
+  },
+  "devDependencies": {
+    "@tauri-apps/cli": "^2.1.0"
+  }
+}

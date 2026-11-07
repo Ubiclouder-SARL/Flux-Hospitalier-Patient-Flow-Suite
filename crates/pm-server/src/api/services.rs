@@ -1,0 +1,784 @@
+//! C5 · Services, including the rental / prêt pool.
+//!
+//! Two things live here that look alike and are not. A **booking** is an
+//! appointment — the hairdresser at ten. A **loan** is custody — the TV in
+//! room 214 belongs to us and somebody has to give it back.
+//!
+//! The loan cycle is deliberately money-free. `state` answers who holds what and
+//! whether it came back; rates, deposits and the finance export are a decision
+//! on top of a working cycle, not a precondition for one. The single most
+//! valuable thing this module does is raise "this patient is leaving and still
+//! has a fridge" at the discharge screen, because an unrecovered TV costs more
+//! than the module it took to track it.
+//!
+//! Rented items are a *subset* of the asset register, not a second register.
+//! A rented fridge and a broken bed frame are both things we own, and both
+//! belong on the same maintenance surface.
+
+use axum::extract::{Path, Query, State};
+use axum::routing::{get, post};
+use axum::{Json, Router};
+use chrono::{DateTime, Utc};
+use serde::{Deserialize, Serialize};
+use uuid::Uuid;
+
+use crate::api::{parse_time, parse_time_end};
+use crate::api::rounds::publish;
+use crate::auth::AuthUser;
+use crate::error::{ApiError, ApiResult};
+use crate::state::AppState;
+
+const MODULE: &str = "services";
+
+pub fn routes() -> Router<AppState> {
+    Router::new()
+        .route("/catalog", get(list_catalog).post(create_item))
+        .route("/bookings", get(list_bookings).post(create_booking))
+        .route("/bookings/{id}/status", post(booking_status))
+        .route("/loans", get(list_loans).post(lend))
+        .route("/loans/{id}/return", post(return_loan))
+        .route("/loans/pending-discharge", get(pending_discharge))
+        .route("/pool", get(pool))
+}
+
+// ---------------------------------------------------------------------------
+// Catalogue
+// ---------------------------------------------------------------------------
+
+#[derive(Serialize)]
+pub struct CatalogItem {
+    pub id: Uuid,
+    pub code: String,
+    pub label: String,
+    pub category: String,
+    pub provider: String,
+    pub duration_min: i32,
+    pub is_active: bool,
+    /// How many are booked today. A rentable line with zero free units should
+    /// not be offered again until one comes back.
+    pub booked_today: i64,
+}
+
+async fn list_catalog(
+    State(state): State<AppState>,
+    user: AuthUser,
+) -> ApiResult<Json<Vec<CatalogItem>>> {
+    crate::modules::require(&user, MODULE)?;
+    let today_start = Utc::now().date_naive().and_hms_opt(0, 0, 0).unwrap().and_utc();
+
+    let rows: Vec<(Uuid, String, String, String, String, i32, bool, i64)> = sqlx::query_as(
+        "SELECT s.id, s.code, s.label, s.category, s.provider, s.duration_min, s.is_active,
+                (SELECT count(*) FROM service_bookings b
+                  WHERE b.item_id = s.id AND b.scheduled_at >= $1
+                    AND b.status IN ('booked','confirmed')) AS booked_today
+           FROM service_items s ORDER BY s.category, s.label",
+    )
+    .bind(today_start)
+    .fetch_all(&state.pool)
+    .await?;
+
+    Ok(Json(
+        rows.into_iter()
+            .map(
+                |(id, code, label, category, provider, duration_min, is_active, booked_today)| {
+                    CatalogItem {
+                        id,
+                        code,
+                        label,
+                        category,
+                        provider,
+                        duration_min,
+                        is_active,
+                        booked_today,
+                    }
+                },
+            )
+            .collect(),
+    ))
+}
+
+#[derive(Deserialize)]
+pub struct CreateItem {
+    pub code: String,
+    pub label: String,
+    #[serde(default)]
+    pub category: Option<String>,
+    #[serde(default)]
+    pub provider: Option<String>,
+    pub duration_min: Option<i32>,
+}
+
+async fn create_item(
+    State(state): State<AppState>,
+    user: AuthUser,
+    Json(body): Json<CreateItem>,
+) -> ApiResult<Json<serde_json::Value>> {
+    crate::modules::require(&user, MODULE)?;
+    let category = body.category.unwrap_or_else(|| "other".into());
+    let provider = body.provider.unwrap_or_else(|| "internal".into());
+    ApiError::ensure(
+        matches!(
+            category.as_str(),
+            "grooming" | "wellness" | "rental" | "other"
+        ),
+        ApiError::BadRequest,
+        "unknown service category",
+    )?;
+    ApiError::ensure(
+        matches!(provider.as_str(), "internal" | "external"),
+        ApiError::BadRequest,
+        "provider is internal or external",
+    )?;
+
+    let id = Uuid::now_v7();
+    sqlx::query(
+        "INSERT INTO service_items (id, code, label, category, provider, duration_min, is_active)
+         VALUES ($1,$2,$3,$4,$5,$6,true)
+         ON CONFLICT (code) DO UPDATE SET label = EXCLUDED.label,
+            category = EXCLUDED.category, provider = EXCLUDED.provider,
+            duration_min = EXCLUDED.duration_min, is_active = true",
+    )
+    .bind(id)
+    .bind(body.code.trim())
+    .bind(body.label.trim())
+    .bind(&category)
+    .bind(&provider)
+    .bind(body.duration_min.unwrap_or(30))
+    .execute(&state.pool)
+    .await?;
+
+    publish(&state, MODULE, "catalog.changed", id);
+    Ok(Json(serde_json::json!({ "id": id })))
+}
+
+// ---------------------------------------------------------------------------
+// Bookings
+// ---------------------------------------------------------------------------
+
+#[derive(Serialize)]
+pub struct BookingView {
+    pub id: Uuid,
+    pub item_id: Uuid,
+    pub item_label: String,
+    pub item_code: String,
+    pub category: String,
+    pub stay_id: Option<Uuid>,
+    pub patient_id: Uuid,
+    pub patient_name: String,
+    pub unit_id: Option<Uuid>,
+    pub unit_name: Option<String>,
+    pub room_label: Option<String>,
+    pub bed_label: Option<String>,
+    pub scheduled_at: DateTime<Utc>,
+    pub status: String,
+    pub note: Option<String>,
+}
+
+#[derive(Deserialize)]
+pub struct BookingQuery {
+    pub from: Option<String>,
+    pub to: Option<String>,
+    pub unit: Option<Uuid>,
+    pub status: Option<String>,
+    pub category: Option<String>,
+}
+
+const BOOKING_SELECT: &str = "
+    SELECT b.id, b.item_id, s.label AS item_label, s.code AS item_code, s.category,
+           b.stay_id, b.patient_id, p.first_name || ' ' || p.last_name AS patient_name,
+           b.unit_id, u.name AS unit_name, r.label AS room_label, b2.label AS bed_label,
+           b.scheduled_at, b.status, b.note
+      FROM service_bookings b
+      JOIN service_items s ON s.id = b.item_id
+      JOIN patients p ON p.id = b.patient_id
+      LEFT JOIN units u ON u.id = b.unit_id
+      LEFT JOIN beds b2 ON b2.id = b.bed_id
+      LEFT JOIN rooms r ON r.id = b2.room_id";
+
+async fn list_bookings(
+    State(state): State<AppState>,
+    user: AuthUser,
+    Query(q): Query<BookingQuery>,
+) -> ApiResult<Json<Vec<BookingView>>> {
+    crate::modules::require(&user, MODULE)?;
+    let scope = user.module_units(MODULE);
+    let from = q.from.as_ref().map(|s| parse_time(s)).transpose()?;
+    let to = q.to.as_ref().map(|s| parse_time_end(s)).transpose()?;
+
+    let statuses: Vec<&str> = q
+        .status
+        .as_deref()
+        .map(|s| s.split(',').map(str::trim).filter(|s| !s.is_empty()).collect())
+        .unwrap_or_else(|| vec!["booked", "confirmed"]);
+
+    let rows = sqlx::query_as::<_, BookingRow>(sqlx::AssertSqlSafe(format!(
+        "{BOOKING_SELECT}
+      WHERE b.status = ANY($1)
+        AND ($2::timestamptz IS NULL OR b.scheduled_at >= $2)
+        AND ($3::timestamptz IS NULL OR b.scheduled_at <= $3)
+        AND ($4::uuid IS NULL OR b.unit_id = $4)
+        AND ($5::text IS NULL OR s.category = $5)
+        AND ($6::uuid[] IS NULL OR b.unit_id IS NULL OR b.unit_id = ANY($6))
+      ORDER BY b.scheduled_at
+      LIMIT 400"
+    )))
+    .bind(&statuses)
+    .bind(from)
+    .bind(to)
+    .bind(q.unit)
+    .bind(q.category.clone())
+    .bind(scope)
+    .fetch_all(&state.pool)
+    .await?;
+
+    Ok(Json(rows.into_iter().map(to_booking).collect()))
+}
+
+fn to_booking(r: BookingRow) -> BookingView {
+    BookingView {
+        id: r.id,
+        item_id: r.item_id,
+        item_label: r.item_label,
+        item_code: r.item_code,
+        category: r.category,
+        stay_id: r.stay_id,
+        patient_id: r.patient_id,
+        patient_name: r.patient_name,
+        unit_id: r.unit_id,
+        unit_name: r.unit_name,
+        room_label: r.room_label,
+        bed_label: r.bed_label,
+        scheduled_at: r.scheduled_at,
+        status: r.status,
+        note: r.note,
+    }
+}
+
+#[derive(Deserialize)]
+pub struct CreateBooking {
+    pub item_id: Uuid,
+    pub patient_id: Uuid,
+    pub stay_id: Option<Uuid>,
+    pub scheduled_at: String,
+    pub unit_id: Option<Uuid>,
+    pub room_id: Option<Uuid>,
+    pub bed_id: Option<Uuid>,
+    pub note: Option<String>,
+}
+
+async fn create_booking(
+    State(state): State<AppState>,
+    user: AuthUser,
+    Json(body): Json<CreateBooking>,
+) -> ApiResult<Json<BookingView>> {
+    crate::modules::require(&user, MODULE)?;
+    let when = parse_time(&body.scheduled_at)?;
+
+    // A rental is not an appointment. It has no time slot and no provider
+    // showing up; sending it to a barber's calendar is how a fridge ends up
+    // booked for half an hour.
+    let item: Option<(String, String, bool)> =
+        sqlx::query_as("SELECT code, category, is_active FROM service_items WHERE id = $1")
+            .bind(body.item_id)
+            .fetch_optional(&state.pool)
+            .await?;
+    let (code, category, active) = ApiError::required(item, "service item")?;
+    ApiError::ensure(active, ApiError::Conflict, "that service is not active")?;
+    ApiError::ensure(
+        category != "rental",
+        ApiError::BadRequest,
+        format!("`{code}` is a rental — use the loan endpoint, not a booking"),
+    )?;
+
+    // The stay is where the location actually comes from when we have one.
+    let stay: Option<(Uuid, Option<Uuid>, Option<Uuid>, Option<Uuid>)> = sqlx::query_as(
+        "SELECT s.patient_id, s.unit_id, s.bed_id, b.room_id
+           FROM stays s LEFT JOIN beds b ON b.id = s.bed_id WHERE s.id = $1",
+    )
+    .bind(body.stay_id)
+    .fetch_optional(&state.pool)
+    .await?;
+
+    let patient_id = stay.as_ref().map(|(p, ..)| *p).unwrap_or(body.patient_id);
+    let unit_id = body.unit_id.or_else(|| stay.as_ref().and_then(|(_, u, ..)| *u));
+    let bed_id = body.bed_id.or_else(|| stay.as_ref().and_then(|(_, _, b, _)| *b));
+    let room_id = body.room_id.or_else(|| stay.as_ref().and_then(|(_, _, _, r)| *r));
+
+    if let Some(u) = unit_id {
+        ApiError::ensure(
+            user.can_access_unit_in(MODULE, u),
+            ApiError::Forbidden,
+            "that patient is outside your assigned units",
+        )?;
+    }
+
+    let id = Uuid::now_v7();
+    sqlx::query(
+        "INSERT INTO service_bookings (id, item_id, stay_id, patient_id, unit_id, room_id,
+                                     bed_id, scheduled_at, status, note)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,'booked',$9)",
+    )
+    .bind(id)
+    .bind(body.item_id)
+    .bind(body.stay_id)
+    .bind(patient_id)
+    .bind(unit_id)
+    .bind(room_id)
+    .bind(bed_id)
+    .bind(when)
+    .bind(body.note.clone())
+    .execute(&state.pool)
+    .await?;
+
+    publish(&state, MODULE, "booking.created", id);
+    let row = load_booking(&state.pool, id).await?;
+    Ok(Json(to_booking(row)))
+}
+
+#[derive(Deserialize)]
+pub struct StatusBody {
+    pub status: String,
+}
+
+async fn booking_status(
+    State(state): State<AppState>,
+    user: AuthUser,
+    Path(id): Path<Uuid>,
+    Json(body): Json<StatusBody>,
+) -> ApiResult<Json<serde_json::Value>> {
+    crate::modules::require(&user, MODULE)?;
+    ApiError::ensure(
+        matches!(
+            body.status.as_str(),
+            "booked" | "confirmed" | "done" | "cancelled" | "no_show"
+        ),
+        ApiError::BadRequest,
+        "unknown booking status",
+    )?;
+
+    sqlx::query("UPDATE service_bookings SET status = $1 WHERE id = $2")
+        .bind(&body.status)
+        .bind(id)
+        .execute(&state.pool)
+        .await?;
+
+    publish(&state, MODULE, "booking.updated", id);
+    Ok(Json(serde_json::json!({ "ok": true, "status": body.status })))
+}
+
+// ---------------------------------------------------------------------------
+// Rental loans
+// ---------------------------------------------------------------------------
+
+#[derive(Serialize)]
+pub struct LoanView {
+    pub id: Uuid,
+    pub asset_id: Uuid,
+    pub asset_label: String,
+    pub asset_kind: String,
+    pub stay_id: Option<Uuid>,
+    pub patient_id: Uuid,
+    pub patient_name: String,
+    pub unit_id: Option<Uuid>,
+    pub unit_name: Option<String>,
+    pub room_label: Option<String>,
+    pub state: String,
+    pub lent_at: DateTime<Utc>,
+    pub due_at: Option<DateTime<Utc>>,
+    pub returned_at: Option<DateTime<Utc>>,
+    pub lent_by: Option<String>,
+    pub returned_by: Option<String>,
+    pub note: Option<String>,
+    /// Days past due, zero when on time. The finance-adjacent number that is not
+    /// money: how long we have been waiting for this back.
+    pub days_overdue: i64,
+}
+
+#[derive(Deserialize)]
+pub struct LoanQuery {
+    pub state: Option<String>,
+    pub unit: Option<Uuid>,
+    pub stay: Option<Uuid>,
+    pub limit: Option<i64>,
+}
+
+const LOAN_SELECT: &str = "
+    SELECT l.id, l.asset_id, a.label AS asset_label, a.kind AS asset_kind,
+           l.stay_id, l.patient_id, p.first_name || ' ' || p.last_name AS patient_name,
+           COALESCE(l.unit_id, br.unit_id) AS unit_id, u.name AS unit_name,
+           COALESCE(r.label, br.label) AS room_label,
+           l.state, l.lent_at, l.due_at, l.returned_at, l.note,
+           lb.display_name AS lent_by, rb.display_name AS returned_by
+      FROM rental_loans l
+      JOIN assets a ON a.id = l.asset_id
+      JOIN patients p ON p.id = l.patient_id
+      LEFT JOIN beds b ON b.id = a.bed_id
+      LEFT JOIN rooms br ON br.id = b.room_id
+      LEFT JOIN units u ON u.id = COALESCE(l.unit_id, br.unit_id)
+      LEFT JOIN rooms r ON r.id = l.room_id
+      LEFT JOIN users lb ON lb.id = l.lent_by
+      LEFT JOIN users rb ON rb.id = l.returned_by";
+
+async fn list_loans(
+    State(state): State<AppState>,
+    user: AuthUser,
+    Query(q): Query<LoanQuery>,
+) -> ApiResult<Json<Vec<LoanView>>> {
+    crate::modules::require(&user, MODULE)?;
+    let scope = user.module_units(MODULE);
+
+    let statuses: Vec<&str> = q
+        .state
+        .as_deref()
+        .map(|s| s.split(',').map(str::trim).filter(|s| !s.is_empty()).collect())
+        .unwrap_or_else(|| vec!["out", "due", "overdue"]);
+
+    let rows = sqlx::query_as::<_, LoanRow>(sqlx::AssertSqlSafe(format!(
+        "{LOAN_SELECT}
+      WHERE l.state = ANY($1)
+        AND ($2::uuid IS NULL OR l.stay_id = $2)
+        AND ($3::uuid IS NULL OR COALESCE(l.unit_id, br.unit_id) = $3)
+        AND ($4::uuid[] IS NULL OR COALESCE(l.unit_id, br.unit_id) IS NULL
+             OR COALESCE(l.unit_id, br.unit_id) = ANY($4))
+      ORDER BY l.due_at NULLS LAST, l.lent_at
+      LIMIT $5"
+    )))
+    .bind(&statuses)
+    .bind(q.stay)
+    .bind(q.unit)
+    .bind(scope)
+    .bind(q.limit.unwrap_or(300))
+    .fetch_all(&state.pool)
+    .await?;
+
+    let now = Utc::now();
+    Ok(Json(rows.into_iter().map(|r| to_loan(r, now)).collect()))
+}
+
+fn to_loan(r: LoanRow, now: DateTime<Utc>) -> LoanView {
+    let days_overdue = match r.due_at {
+        Some(d) if r.state != "returned" && d < now => (now - d).num_days(),
+        _ => 0,
+    };
+    LoanView {
+        id: r.id,
+        asset_id: r.asset_id,
+        asset_label: r.asset_label,
+        asset_kind: r.asset_kind,
+        stay_id: r.stay_id,
+        patient_id: r.patient_id,
+        patient_name: r.patient_name,
+        unit_id: r.unit_id,
+        unit_name: r.unit_name,
+        room_label: r.room_label,
+        state: r.state,
+        lent_at: r.lent_at,
+        due_at: r.due_at,
+        returned_at: r.returned_at,
+        lent_by: r.lent_by,
+        returned_by: r.returned_by,
+        note: r.note,
+        days_overdue,
+    }
+}
+
+#[derive(Deserialize)]
+pub struct LendBody {
+    pub asset_id: Uuid,
+    pub patient_id: Uuid,
+    pub stay_id: Option<Uuid>,
+    pub room_id: Option<Uuid>,
+    pub unit_id: Option<Uuid>,
+    pub due_at: Option<String>,
+    pub note: Option<String>,
+}
+
+/// Lend an item out.
+///
+/// The asset must be in the pool and not already on loan. That check is the
+/// whole difference between a rental register and a list of things we think
+/// we own: if two patients can be told they have the same TV, the register is
+/// not worth keeping.
+async fn lend(
+    State(state): State<AppState>,
+    user: AuthUser,
+    Json(body): Json<LendBody>,
+) -> ApiResult<Json<LoanView>> {
+    crate::modules::require(&user, MODULE)?;
+
+    let asset: Option<(String, String, bool, String, Option<Uuid>, Option<Uuid>)> = sqlx::query_as(
+        "SELECT label, kind, rentable, status, bed_id, unit_id FROM assets WHERE id = $1",
+    )
+    .bind(body.asset_id)
+    .fetch_optional(&state.pool)
+    .await?;
+    let (label, _kind, rentable, status, _bed_id, unit_id) =
+        ApiError::required(asset, "asset")?;
+
+    ApiError::ensure(
+        rentable,
+        ApiError::Conflict,
+        format!("{label} is not in the rental pool"),
+    )?;
+    ApiError::ensure(
+        status != "loaned",
+        ApiError::Conflict,
+        format!("{label} is already on loan"),
+    )?;
+    ApiError::ensure(
+        status == "in_service",
+        ApiError::Conflict,
+        format!("{label} is {status} and cannot be lent"),
+    )?;
+
+    let stay: Option<(Uuid, Option<Uuid>)> =
+        sqlx::query_as("SELECT patient_id, unit_id FROM stays WHERE id = $1")
+            .bind(body.stay_id)
+            .fetch_optional(&state.pool)
+            .await?;
+    let patient_id = stay.as_ref().map(|(p, _)| *p).unwrap_or(body.patient_id);
+    let unit = body
+        .unit_id
+        .or(unit_id)
+        .or_else(|| stay.as_ref().and_then(|(_, u)| *u));
+
+    if let Some(u) = unit {
+        ApiError::ensure(
+            user.can_access_unit_in(MODULE, u),
+            ApiError::Forbidden,
+            "that location is outside your assigned units",
+        )?;
+    }
+
+    let due = body.due_at.as_ref().map(|s| parse_time(s)).transpose()?;
+
+    let id = Uuid::now_v7();
+    let mut tx = state.pool.begin().await?;
+
+    sqlx::query(
+        "INSERT INTO rental_loans (id, asset_id, stay_id, patient_id, room_id, unit_id,
+                                  state, lent_at, due_at, lent_by, note)
+         VALUES ($1,$2,$3,$4,$5,$6,'out',now(),$7,$8,$9)",
+    )
+    .bind(id)
+    .bind(body.asset_id)
+    .bind(body.stay_id)
+    .bind(patient_id)
+    .bind(body.room_id)
+    .bind(unit)
+    .bind(due)
+    .bind(user.id)
+    .bind(body.note.clone())
+    .execute(&mut *tx)
+    .await?;
+
+    sqlx::query("UPDATE assets SET status = 'loaned', updated_at = now() WHERE id = $1")
+        .bind(body.asset_id)
+        .execute(&mut *tx)
+    .await?;
+
+    tx.commit().await?;
+    publish(&state, MODULE, "loan.out", id);
+
+    let row = load_loan(&state.pool, id).await?;
+    Ok(Json(to_loan(row, Utc::now())))
+}
+
+#[derive(Deserialize)]
+pub struct ReturnBody {
+    pub note: Option<String>,
+}
+
+async fn return_loan(
+    State(state): State<AppState>,
+    user: AuthUser,
+    Path(id): Path<Uuid>,
+    Json(body): Json<ReturnBody>,
+) -> ApiResult<Json<serde_json::Value>> {
+    crate::modules::require(&user, MODULE)?;
+    let loan: Option<(Uuid, String, Option<String>)> =
+        sqlx::query_as("SELECT asset_id, state, note FROM rental_loans WHERE id = $1")
+            .bind(id)
+            .fetch_optional(&state.pool)
+            .await?;
+    let (asset_id, current, _) = ApiError::required(loan, "loan")?;
+    ApiError::ensure(
+        current != "returned",
+        ApiError::Conflict,
+        "this item is already returned",
+    )?;
+
+    let mut tx = state.pool.begin().await?;
+    sqlx::query(
+        "UPDATE rental_loans SET state = 'returned', returned_at = now(),
+            returned_by = $1, note = COALESCE($2, note) WHERE id = $3",
+    )
+    .bind(user.id)
+    .bind(body.note.as_deref())
+    .bind(id)
+    .execute(&mut *tx)
+    .await?;
+
+    // The asset only comes back to `in_service` if it was not sitting in the
+    // repair shop before we lent it out.
+    sqlx::query(
+        "UPDATE assets SET status = 'in_service', updated_at = now()
+         WHERE id = $1 AND status = 'loaned'",
+    )
+    .bind(asset_id)
+    .execute(&mut *tx)
+    .await?;
+    tx.commit().await?;
+
+    publish(&state, MODULE, "loan.returned", id);
+    Ok(Json(serde_json::json!({ "ok": true, "asset_id": asset_id })))
+}
+
+/// What is still out against patients who are on their way out.
+///
+/// This is the endpoint the discharge screen calls. It is a separate route
+/// rather than a filter on the loan list because it is the one query in this
+/// module that has to be cheap and always right — a nurse checking a patient
+/// off should never have to scan a table of open loans by hand.
+async fn pending_discharge(
+    State(state): State<AppState>,
+    user: AuthUser,
+) -> ApiResult<Json<Vec<LoanView>>> {
+    crate::modules::require(&user, MODULE)?;
+    let scope = user.module_units(MODULE);
+
+    let rows = sqlx::query_as::<_, LoanRow>(sqlx::AssertSqlSafe(format!(
+        "{LOAN_SELECT}
+      WHERE l.state IN ('out','due','overdue')
+        AND l.stay_id IS NOT NULL
+        AND ($1::uuid[] IS NULL OR COALESCE(l.unit_id, br.unit_id) IS NULL
+             OR COALESCE(l.unit_id, br.unit_id) = ANY($1))
+      ORDER BY u.name, r.label",
+    )))
+    .bind(scope)
+    .fetch_all(&state.pool)
+    .await?;
+
+    let now = Utc::now();
+    Ok(Json(rows.into_iter().map(|r| to_loan(r, now)).collect()))
+}
+
+/// Free units in the rental pool, by kind.
+///
+/// The answer a ward needs before offering a TV: is there one left.
+///
+/// The free units themselves ride along, because the services provider has
+/// to pick one to lend and they do not hold the Matériel grant. Making them
+/// reach across modules for their own pool would mean granting the whole
+/// maintenance surface to somebody who only needs to hand out a fridge.
+async fn pool(State(state): State<AppState>, user: AuthUser) -> ApiResult<Json<Vec<PoolLine>>> {
+    crate::modules::require(&user, MODULE)?;
+
+    let rows: Vec<(String, i64, i64, i64, serde_json::Value)> = sqlx::query_as(
+        "SELECT a.kind,
+                count(*) FILTER (WHERE a.status = 'in_service') AS free,
+                count(*) FILTER (WHERE a.status = 'loaned') AS out,
+                count(*) FILTER (WHERE a.status IN ('in_repair','out_of_service')) AS down,
+                coalesce(
+                    json_agg(json_build_object('id', a.id, 'label', a.label) ORDER BY a.label)
+                        FILTER (WHERE a.status = 'in_service'),
+                    '[]'::json
+                ) AS units
+           FROM assets a WHERE a.rentable GROUP BY a.kind ORDER BY a.kind",
+    )
+    .fetch_all(&state.pool)
+    .await?;
+
+    Ok(Json(
+        rows.into_iter()
+            .map(|(kind, free, out, down, units)| PoolLine {
+                kind,
+                free,
+                out,
+                down,
+                units: serde_json::from_value(units).unwrap_or_default(),
+            })
+            .collect(),
+    ))
+}
+
+/// A single lendable unit inside a pool line.
+#[derive(Serialize, serde::Deserialize, Clone)]
+pub struct LendableUnit {
+    pub id: Uuid,
+    pub label: String,
+}
+
+#[derive(Serialize)]
+pub struct PoolLine {
+    pub kind: String,
+    pub free: i64,
+    pub out: i64,
+    pub down: i64,
+    /// The `in_service` units of this kind, available to lend right now.
+    pub units: Vec<LendableUnit>,
+}
+
+// ---------------------------------------------------------------------------
+// Rows
+// ---------------------------------------------------------------------------
+
+#[derive(sqlx::FromRow)]
+struct BookingRow {
+    id: Uuid,
+    item_id: Uuid,
+    item_label: String,
+    item_code: String,
+    category: String,
+    stay_id: Option<Uuid>,
+    patient_id: Uuid,
+    patient_name: String,
+    unit_id: Option<Uuid>,
+    unit_name: Option<String>,
+    room_label: Option<String>,
+    bed_label: Option<String>,
+    scheduled_at: DateTime<Utc>,
+    status: String,
+    note: Option<String>,
+}
+
+async fn load_booking(pool: &sqlx::PgPool, id: Uuid) -> ApiResult<BookingRow> {
+    let row = sqlx::query_as::<_, BookingRow>(sqlx::AssertSqlSafe(format!(
+        "{BOOKING_SELECT} WHERE b.id = $1"
+    )))
+    .bind(id)
+    .fetch_optional(pool)
+    .await?;
+    ApiError::required(row, "booking")
+}
+
+#[derive(sqlx::FromRow)]
+struct LoanRow {
+    id: Uuid,
+    asset_id: Uuid,
+    asset_label: String,
+    asset_kind: String,
+    stay_id: Option<Uuid>,
+    patient_id: Uuid,
+    patient_name: String,
+    unit_id: Option<Uuid>,
+    unit_name: Option<String>,
+    room_label: Option<String>,
+    state: String,
+    lent_at: DateTime<Utc>,
+    due_at: Option<DateTime<Utc>>,
+    returned_at: Option<DateTime<Utc>>,
+    lent_by: Option<String>,
+    returned_by: Option<String>,
+    note: Option<String>,
+}
+
+async fn load_loan(pool: &sqlx::PgPool, id: Uuid) -> ApiResult<LoanRow> {
+    let row = sqlx::query_as::<_, LoanRow>(sqlx::AssertSqlSafe(format!(
+        "{LOAN_SELECT} WHERE l.id = $1"
+    )))
+    .bind(id)
+    .fetch_optional(pool)
+    .await?;
+    ApiError::required(row, "loan")
+}

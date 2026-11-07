@@ -1,0 +1,466 @@
+/**
+ * Thin typed wrapper over the backend HTTP API.
+ *
+ * The session token lives in localStorage so a refresh does not log you out —
+ * on a shared ward terminal that matters more than the usual token hygiene,
+ * and the token is LAN-scoped with a server-side expiry anyway.
+ */
+import type {
+  Asset,
+  AvailabilityResponse,
+  Bootstrap,
+  Cockpit,
+  CurrentUser,
+  Evaluation,
+  HkChecklistItem,
+  HkTurnover,
+  HkUnitBoard,
+  KitchenUnit,
+  MaintenancePlan,
+  MealMenu,
+  MealOrder,
+  MenuOption,
+  PatientView,
+  PlanningResponse,
+  PoolLine,
+  ServiceBooking,
+  ServiceLoan,
+  StayView,
+  TransportBoard,
+  TransportRequest,
+  Visit,
+  VisitingHours,
+  Lobby,
+  VehicleLoad,
+  WorkOrder,
+  BedRequest,
+  CatalogItem,
+} from './types';
+
+const TOKEN_KEY = 'pm.token';
+
+export function getToken(): string | null {
+  return localStorage.getItem(TOKEN_KEY);
+}
+
+export function setToken(token: string | null) {
+  if (token) localStorage.setItem(TOKEN_KEY, token);
+  else localStorage.removeItem(TOKEN_KEY);
+}
+
+export class ApiError extends Error {
+  constructor(
+    public status: number,
+    public code: string,
+    message: string,
+  ) {
+    super(message);
+  }
+}
+
+async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
+  const headers = new Headers(init.headers);
+  headers.set('accept', 'application/json');
+  if (init.body) headers.set('content-type', 'application/json');
+  const token = getToken();
+  if (token) headers.set('authorization', `Bearer ${token}`);
+
+  const res = await fetch(path, { ...init, headers });
+
+  if (res.status === 401) {
+    setToken(null);
+    throw new ApiError(401, 'unauthenticated', 'Your session has expired.');
+  }
+
+  const text = await res.text();
+  const payload = text ? JSON.parse(text) : null;
+
+  if (!res.ok) {
+    const code = payload?.error ?? 'error';
+    const message = payload?.message ?? res.statusText;
+    throw new ApiError(res.status, code, message);
+  }
+  return payload as T;
+}
+
+/**
+ * Build a `?a=b&c=d` string, dropping empty values.
+ *
+ * Module list endpoints all take a handful of optional filters; without one
+ * helper every one of them grows its own slightly different version of this.
+ * Booleans are stringified rather than dropped, because `?rentable=false` has
+ * to reach the server to mean anything.
+ */
+function qs(params: Record<string, string | number | boolean | undefined | null>): string {
+  const entries = Object.entries(params)
+    .filter(([, v]) => v !== undefined && v !== null && v !== '')
+    .map(([k, v]) => [k, String(v)] as [string, string]);
+  return entries.length ? `?${new URLSearchParams(entries).toString()}` : '';
+}
+
+export const api = {
+  login: (username: string, password: string) =>
+    request<{ token: string; user: CurrentUser }>('/api/auth/login', {
+      method: 'POST',
+      body: JSON.stringify({ username, password }),
+    }),
+  logout: () => request<void>('/api/auth/logout', { method: 'POST' }),
+  me: () => request<CurrentUser>('/api/auth/me'),
+
+  bootstrap: () => request<Bootstrap>('/api/bootstrap'),
+  cockpit: (at?: string) =>
+    request<Cockpit>(`/api/cockpit${at ? `?at=${encodeURIComponent(at)}` : ''}`),
+  planning: (from: string, days: number) =>
+    request<PlanningResponse>(`/api/planning?from=${encodeURIComponent(from)}&days=${days}`),
+  availability: (params: Record<string, string | undefined> = {}) => {
+    const qs = new URLSearchParams(
+      Object.entries(params).filter(([, v]) => v !== undefined && v !== '') as [string, string][],
+    ).toString();
+    return request<AvailabilityResponse>(`/api/availability${qs ? `?${qs}` : ''}`);
+  },
+
+  patients: (q: string = '') =>
+    request<PatientView[]>(`/api/patients?q=${encodeURIComponent(q)}`),
+  patient: (id: string) => request<PatientView>(`/api/patients/${id}`),
+  createPatient: (body: Record<string, unknown>) =>
+    request<PatientView>('/api/patients', { method: 'POST', body: JSON.stringify(body) }),
+  setPatientTags: (id: string, tags: string[]) =>
+    request<{ ok: boolean }>(`/api/patients/${id}/tags`, {
+      method: 'POST',
+      body: JSON.stringify({ tags }),
+    }),
+
+  stays: (status?: string) =>
+    request<StayView[]>(`/api/stays${status ? `?status=${status}` : ''}`),
+  evaluate: (body: Record<string, unknown>) =>
+    request<Evaluation>('/api/stays/evaluate', { method: 'POST', body: JSON.stringify(body) }),
+  admit: (body: Record<string, unknown>) =>
+    request<StayView>('/api/stays/admit', { method: 'POST', body: JSON.stringify(body) }),
+  activate: (id: string, body: Record<string, unknown> = {}) =>
+    request<StayView>(`/api/stays/${id}/activate`, { method: 'POST', body: JSON.stringify(body) }),
+  discharge: (id: string, body: Record<string, unknown> = {}) =>
+    request<StayView>(`/api/stays/${id}/discharge`, { method: 'POST', body: JSON.stringify(body) }),
+  move: (id: string, body: Record<string, unknown>) =>
+    request<StayView>(`/api/stays/${id}/move`, { method: 'POST', body: JSON.stringify(body) }),
+
+  requests: () => request<BedRequest[]>('/api/requests'),
+  createRequest: (body: Record<string, unknown>) =>
+    request<BedRequest>('/api/requests', { method: 'POST', body: JSON.stringify(body) }),
+  proposeRequest: (id: string, body: Record<string, unknown>) =>
+    request<BedRequest>(`/api/requests/${id}/propose`, { method: 'POST', body: JSON.stringify(body) }),
+  acceptRequest: (id: string) =>
+    request<BedRequest>(`/api/requests/${id}/accept`, { method: 'POST' }),
+  declineRequest: (id: string, reason: string) =>
+    request<BedRequest>(`/api/requests/${id}/decline`, {
+      method: 'POST',
+      body: JSON.stringify({ reason }),
+    }),
+  escalateRequest: (id: string, reason: string) =>
+    request<BedRequest>(`/api/requests/${id}/escalate`, {
+      method: 'POST',
+      body: JSON.stringify({ reason }),
+    }),
+
+  hygiene: {
+    turnovers: (params: { state?: string; unit?: string; limit?: number } = {}) =>
+      request<HkTurnover[]>(`/api/hygiene/turnovers${qs(params)}`),
+    create: (body: {
+      room_id: string;
+      bed_id?: string | null;
+      kind?: string;
+      departed_stay_id?: string | null;
+      note?: string | null;
+    }) => request<HkTurnover>('/api/hygiene/turnovers', { method: 'POST', body: JSON.stringify(body) }),
+    start: (id: string) => request<HkTurnover>(`/api/hygiene/turnovers/${id}/start`, { method: 'POST' }),
+    check: (id: string, item_code: string, checked: boolean) =>
+      request<{ ok: boolean }>(`/api/hygiene/turnovers/${id}/check`, {
+        method: 'POST',
+        body: JSON.stringify({ item_code, checked }),
+      }),
+    cleaned: (id: string) =>
+      request<{ ok: boolean }>(`/api/hygiene/turnovers/${id}/cleaned`, { method: 'POST' }),
+    inspect: (id: string, passed: boolean, note?: string | null) =>
+      request<{ ok: boolean }>(`/api/hygiene/turnovers/${id}/inspect`, {
+        method: 'POST',
+        body: JSON.stringify({ passed, note }),
+      }),
+    abort: (id: string, note?: string | null) =>
+      request<{ ok: boolean }>(`/api/hygiene/turnovers/${id}/abort`, {
+        method: 'POST',
+        body: JSON.stringify({ note }),
+      }),
+    checklist: (kind = 'standard') =>
+      request<HkChecklistItem[]>(`/api/hygiene/checklist?kind=${encodeURIComponent(kind)}`),
+    board: () => request<HkUnitBoard[]>('/api/hygiene/board'),
+  },
+
+  materiel: {
+    assets: (params: { kind?: string; status?: string; q?: string; rentable?: boolean; limit?: number } = {}) =>
+      request<Asset[]>(`/api/materiel/assets${qs(params)}`),
+    asset: (id: string) => request<Asset>(`/api/materiel/assets/${id}`),
+    createAsset: (body: {
+      kind: string;
+      label: string;
+      serial?: string | null;
+      vendor?: string | null;
+      model?: string | null;
+      purchase_date?: string | null;
+      bed_id?: string | null;
+      unit_id?: string | null;
+      room_id?: string | null;
+      rentable?: boolean;
+      notes?: string | null;
+    }) => request<Asset>('/api/materiel/assets', { method: 'POST', body: JSON.stringify(body) }),
+    updateAsset: (id: string, body: Record<string, unknown>) =>
+      request<Asset>(`/api/materiel/assets/${id}`, { method: 'PATCH', body: JSON.stringify(body) }),
+    forBed: (bedId: string) => request<Asset[]>(`/api/materiel/assets/for-bed/${bedId}`),
+
+    workorders: (params: { status?: string; priority?: string; unit?: string; mine?: boolean; limit?: number } = {}) =>
+      request<WorkOrder[]>(`/api/materiel/workorders${qs(params)}`),
+    createWorkorder: (body: {
+      title: string;
+      detail?: string | null;
+      kind?: string;
+      priority?: string;
+      asset_id?: string | null;
+      room_id?: string | null;
+      bed_id?: string | null;
+      target_label?: string | null;
+      due_at?: string | null;
+      assigned_to?: string | null;
+    }) => request<WorkOrder>('/api/materiel/workorders', { method: 'POST', body: JSON.stringify(body) }),
+    setWorkorderStatus: (id: string, status: string, note?: string | null) =>
+      request<{ ok: boolean; previous: string; released_bed: string | null; status: string }>(
+        `/api/materiel/workorders/${id}/status`,
+        { method: 'POST', body: JSON.stringify({ status, note }) },
+      ),
+    assignWorkorder: (id: string, assigned_to: string | null) =>
+      request<{ ok: boolean }>(`/api/materiel/workorders/${id}/assign`, {
+        method: 'POST',
+        body: JSON.stringify({ assigned_to }),
+      }),
+
+    plans: () => request<MaintenancePlan[]>('/api/materiel/plans'),
+    createPlan: (body: {
+      title: string;
+      asset_kind: string;
+      asset_id?: string | null;
+      interval_days: number;
+      assign_role?: string | null;
+      first_due_at?: string | null;
+    }) => request<{ ok: boolean }>('/api/materiel/plans', { method: 'POST', body: JSON.stringify(body) }),
+    runPlan: (id: string) =>
+      request<{ ok: boolean; created: number }>(`/api/materiel/plans/${id}/run`, { method: 'POST' }),
+    togglePlan: (id: string) =>
+      request<{ ok: boolean; is_active: boolean }>(`/api/materiel/plans/${id}/toggle`, { method: 'POST' }),
+  },
+
+  repas: {
+    menus: (params: { date?: string; unit?: string; meal?: string } = {}) =>
+      request<MealMenu[]>(`/api/repas/menus${qs(params)}`),
+    createMenu: (body: {
+      date: string;
+      meal: string;
+      unit_id: string;
+      title: string;
+      options?: MenuOption[];
+    }) => request<MealMenu>('/api/repas/menus', { method: 'POST', body: JSON.stringify(body) }),
+
+    orders: (params: { date?: string; meal?: string; unit?: string; status?: string } = {}) =>
+      request<MealOrder[]>(`/api/repas/orders${qs(params)}`),
+    /**
+     * Placing an order is an upsert: re-posting the same (stay, date, meal)
+     * updates the existing slot rather than erroring, because a ward changing a
+     * regime changes it in place rather than deleting and recreating.
+     */
+    order: (body: {
+      stay_id: string;
+      date: string;
+      meal: string;
+      menu_id?: string | null;
+      option_code?: string | null;
+      note?: string | null;
+    }) => request<MealOrder>('/api/repas/orders', { method: 'POST', body: JSON.stringify(body) }),
+    setOrderStatus: (id: string, status: string) =>
+      request<{ ok: boolean }>(`/api/repas/orders/${id}/status`, {
+        method: 'POST',
+        body: JSON.stringify({ status }),
+      }),
+
+    kitchen: (params: { date?: string; meal?: string; unit?: string } = {}) =>
+      request<KitchenUnit[]>(`/api/repas/kitchen${qs(params)}`),
+  },
+
+  transports: {
+    requests: (
+      params: { status?: string; unit?: string; from?: string; to?: string; mine?: boolean; limit?: number } = {},
+    ) => request<TransportRequest[]>(`/api/transports/requests${qs(params)}`),
+    createRequest: (body: {
+      patient_id: string;
+      stay_id?: string | null;
+      kind?: string;
+      reason?: string | null;
+      scheduled_at: string;
+      from_unit_id?: string | null;
+      to_unit_id?: string | null;
+      destination?: string | null;
+      needs_wheelchair?: boolean;
+      companion_seats?: number | null;
+    }) => request<TransportRequest>('/api/transports/requests', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+    setRequestStatus: (id: string, status: string, note?: string | null) =>
+      request<{ ok: boolean; previous: string; status: string }>(
+        `/api/transports/requests/${id}/status`,
+        { method: 'POST', body: JSON.stringify({ status, note }) },
+      ),
+    /**
+     * Assigning is what promotes a bare request to a scheduled run. The server
+     * refuses when the vehicle is already full for that window, so the caller
+     * must surface the reason rather than assume the button worked.
+     */
+    assign: (id: string, vehicle_id: string | null, crew_user_id?: string | null) =>
+      request<{ ok: boolean }>(`/api/transports/requests/${id}/assign`, {
+        method: 'POST',
+        body: JSON.stringify({ vehicle_id, crew_user_id }),
+      }),
+    vehicles: () => request<VehicleLoad[]>('/api/transports/vehicles'),
+    createVehicle: (body: { label: string; kind?: string; seats?: number }) =>
+      request<VehicleLoad>('/api/transports/vehicles', {
+        method: 'POST',
+        body: JSON.stringify(body),
+      }),
+    board: () => request<TransportBoard>('/api/transports/board'),
+  },
+
+  services: {
+    catalog: (params: { category?: string; active?: boolean } = {}) =>
+      request<CatalogItem[]>(`/api/services/catalog${qs(params)}`),
+    createItem: (body: {
+      code: string;
+      label: string;
+      category: string;
+      provider?: string;
+      duration_min?: number;
+      rentable?: boolean;
+    }) =>
+      request<CatalogItem>('/api/services/catalog', {
+        method: 'POST',
+        body: JSON.stringify(body),
+      }),
+    bookings: (
+      params: { from?: string; to?: string; unit?: string; status?: string; category?: string } = {},
+    ) => request<ServiceBooking[]>(`/api/services/bookings${qs(params)}`),
+    createBooking: (body: {
+      item_id: string;
+      patient_id: string;
+      stay_id?: string | null;
+      scheduled_at: string;
+      unit_id?: string | null;
+      room_id?: string | null;
+      bed_id?: string | null;
+      note?: string | null;
+    }) =>
+      request<ServiceBooking>('/api/services/bookings', {
+        method: 'POST',
+        body: JSON.stringify(body),
+      }),
+    setBookingStatus: (id: string, status: string) =>
+      request<{ ok: boolean }>(`/api/services/bookings/${id}/status`, {
+        method: 'POST',
+        body: JSON.stringify({ status }),
+      }),
+    loans: (params: { state?: string; unit?: string; stay?: string } = {}) =>
+      request<ServiceLoan[]>(`/api/services/loans${qs(params)}`),
+    /**
+     * Lending is the one action that can be wrong in a way a booking cannot:
+     * if two patients are told they each have a TV, the register is worthless.
+     * The server refuses a second loan of the same unit, so surface the reason.
+     */
+    lend: (body: {
+      asset_id: string;
+      patient_id: string;
+      stay_id?: string | null;
+      room_id?: string | null;
+      unit_id?: string | null;
+      due_at?: string | null;
+      note?: string | null;
+    }) => request<ServiceLoan>('/api/services/loans', { method: 'POST', body: JSON.stringify(body) }),
+    returnLoan: (id: string, note?: string | null) =>
+      request<{ ok: boolean }>(`/api/services/loans/${id}/return`, {
+        method: 'POST',
+        body: JSON.stringify({ note }),
+      }),
+    /**
+     * The discharge screen's question: what is this patient still holding.
+     * This is the single most valuable list in the module.
+     */
+    pendingDischarge: () => request<ServiceLoan[]>('/api/services/loans/pending-discharge'),
+    pool: () => request<PoolLine[]>('/api/services/pool'),
+  },
+
+  visites: {
+    visits: (
+      params: { status?: string; unit?: string; patient?: string; from?: string; to?: string } = {},
+    ) => request<Visit[]>(`/api/visites/visits${qs(params)}`),
+    createVisit: (body: {
+      patient_id: string;
+      stay_id?: string | null;
+      visitor_name: string;
+      visitor_relation?: string | null;
+      visitor_phone?: string | null;
+      party_size?: number;
+      scheduled_at?: string | null;
+      unit_id?: string | null;
+      note?: string | null;
+    }) => request<Visit>('/api/visites/visits', { method: 'POST', body: JSON.stringify(body) }),
+    /**
+     * Arriving is refused while the unit's visiting hours are closed, unless
+     * `override_hours` is set. The rule is a default, not a wall — a dying
+     * patient's family does not wait for 14:00 — but the desk has to say so
+     * out loud, and the override has to be a deliberate click rather than an
+     * accident.
+     */
+    arrive: (id: string, overrideHours = false) =>
+      request<{ ok: boolean; badge_code: string; party_size: number }>(
+        `/api/visites/visits/${id}/arrive`,
+        { method: 'POST', body: JSON.stringify({ override_hours: overrideHours }) },
+      ),
+    depart: (id: string) =>
+      request<{ ok: boolean }>(`/api/visites/visits/${id}/depart`, { method: 'POST' }),
+    cancel: (id: string) =>
+      request<{ ok: boolean }>(`/api/visites/visits/${id}/cancel`, { method: 'POST' }),
+    hours: () => request<VisitingHours[]>('/api/visites/hours'),
+    setHours: (body: {
+      unit_id: string;
+      day_of_week: number;
+      starts: string;
+      ends: string;
+      max_visitors?: number;
+    }) => request<VisitingHours>('/api/visites/hours', { method: 'POST', body: JSON.stringify(body) }),
+    deleteHours: (id: string) =>
+      request<{ ok: boolean }>(`/api/visites/hours/${id}`, { method: 'DELETE' }),
+    lobby: () => request<Lobby>('/api/visites/lobby'),
+  },
+
+  admin: {
+    bands: () => request<unknown[]>('/api/admin/bands'),
+    createBand: (body: Record<string, unknown>) =>
+      request<unknown>('/api/admin/bands', { method: 'POST', body: JSON.stringify(body) }),
+    updateBand: (id: string, body: Record<string, unknown>) =>
+      request<unknown>(`/api/admin/bands/${id}`, { method: 'PUT', body: JSON.stringify(body) }),
+    deleteBand: (id: string) => request<unknown>(`/api/admin/bands/${id}`, { method: 'DELETE' }),
+    validateBands: (body: Record<string, unknown>) =>
+      request<unknown>('/api/admin/bands/validate', { method: 'POST', body: JSON.stringify(body) }),
+    setCompatibility: (body: Record<string, unknown>) =>
+      request<unknown>('/api/admin/compatibility', { method: 'PUT', body: JSON.stringify(body) }),
+    users: () => request<unknown[]>('/api/admin/users'),
+    createUser: (body: Record<string, unknown>) =>
+      request<unknown>('/api/admin/users', { method: 'POST', body: JSON.stringify(body) }),
+    createBlock: (body: Record<string, unknown>) =>
+      request<{ id: string }>('/api/admin/blocks', { method: 'POST', body: JSON.stringify(body) }),
+    deleteBlock: (id: string) => request<unknown>(`/api/admin/blocks/${id}`, { method: 'DELETE' }),
+    audit: (limit = 100) => request<unknown[]>(`/api/admin/audit?limit=${limit}`),
+  },
+};

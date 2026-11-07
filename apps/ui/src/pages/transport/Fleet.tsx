@@ -1,0 +1,176 @@
+/**
+ * The fleet.
+ *
+ * Seats and runs, side by side, on purpose. The number a transport manager
+ * needs is not "how many vehicles" but "how many people can I move at once",
+ * and a vehicle with 4 seats and 9 runs today is a different conversation
+ * from one with 4 seats and 0.
+ */
+import { useCallback, useEffect, useState } from 'react';
+import { useTranslation } from 'react-i18next';
+import { api } from '../../api';
+import { useLive } from '../../hooks/useLive';
+import { liveMatcher } from '../../modules';
+import { Icon } from '../../components/Icon';
+import type { Bootstrap, VehicleLoad } from '../../types';
+
+interface Props {
+  boot: Bootstrap;
+  user: { role: string };
+}
+
+export function TransportFleetPage({ boot }: Props) {
+  const { t } = useTranslation();
+  const [vehicles, setVehicles] = useState<VehicleLoad[]>([]);
+  const [label, setLabel] = useState('');
+  const [kind, setKind] = useState('van');
+  const [seats, setSeats] = useState('4');
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [note, setNote] = useState<string | null>(null);
+
+  const load = useCallback(async () => {
+    try {
+      setVehicles(await api.transports.vehicles());
+      setError(null);
+    } catch (e) {
+      setError(String(e));
+    }
+  }, []);
+
+  useEffect(() => {
+    void load();
+  }, [load]);
+
+  useLive(liveMatcher(boot, 'transports', () => void load()), () => void load());
+
+  async function create() {
+    if (!label.trim()) return;
+    setBusy(true);
+    try {
+      await api.transports.createVehicle({
+        label: label.trim(),
+        kind,
+        seats: Number(seats) || 1,
+      });
+      setNote(t('transport.fleet.created', { label: label.trim() }));
+      setLabel('');
+      await load();
+    } catch (e) {
+      setError(String(e));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  // Only active vehicles can carry anyone, so their seats do not count toward
+  // what the hospital can actually move today.
+  const active = vehicles.filter((v) => v.is_active !== false);
+  const totalSeats = active.reduce((n, v) => n + v.seats, 0);
+  const totalRuns = vehicles.reduce((n, v) => n + v.runs, 0);
+
+  return (
+    <>
+      <div className="page-head">
+        <h1>{t('transport.fleet.title')}</h1>
+        <div className="controls">
+          <button onClick={() => void load()}>{t('common.retry')}</button>
+        </div>
+      </div>
+
+      {error && <p className="error-text">{error}</p>}
+      {note && <p className="save-note">{note}</p>}
+
+      <div className="meal-summary">
+        <span className="meal-stat">
+          <b>{active.length}</b> {t('transport.fleet.vehicles')}
+        </span>
+        <span className="meal-stat">
+          <b>{totalSeats}</b> {t('transport.fleet.totalSeats')}
+        </span>
+        <span className="meal-stat">
+          <b>{totalRuns}</b> {t('transport.fleet.runsPending')}
+        </span>
+      </div>
+
+      <div className="card fleet-form">
+        <h2>{t('transport.fleet.addVehicle')}</h2>
+        <div className="menu-form-row">
+          <div className="filter-group">
+            <label htmlFor="fv-label">{t('transport.fleet.label')}</label>
+            <input
+              id="fv-label"
+              type="text"
+              value={label}
+              placeholder={t('transport.fleet.labelPlaceholder')}
+              onChange={(e) => setLabel(e.target.value)}
+            />
+          </div>
+          <div className="filter-group">
+            <label htmlFor="fv-kind">{t('transport.fleet.kind')}</label>
+            <select id="fv-kind" value={kind} onChange={(e) => setKind(e.target.value)}>
+              {['van', 'ambulance', 'wheelchair_bus', 'car'].map((k) => (
+                <option key={k} value={k}>
+                  {t(`transport.vehicleKind.${k}`)}
+                </option>
+              ))}
+            </select>
+          </div>
+          <div className="filter-group">
+            <label htmlFor="fv-seats">{t('transport.fleet.seats')}</label>
+            <input
+              id="fv-seats"
+              type="number"
+              min="1"
+              value={seats}
+              onChange={(e) => setSeats(e.target.value)}
+            />
+          </div>
+          <div className="filter-group fleet-add">
+            <button className="primary" disabled={busy || !label.trim()} onClick={() => void create()}>
+              {t('transport.fleet.add')}
+            </button>
+          </div>
+        </div>
+      </div>
+
+      {vehicles.length === 0 ? (
+        <div className="card">
+          <div className="empty">{t('transport.fleet.empty')}</div>
+        </div>
+      ) : (
+        <div className="card">
+          <h2>{t('transport.fleet.register')}</h2>
+          <table>
+            <thead>
+              <tr>
+                <th>{t('transport.fleet.label')}</th>
+                <th>{t('transport.fleet.kind')}</th>
+                <th>{t('transport.fleet.seats')}</th>
+                <th>{t('transport.fleet.runs')}</th>
+              </tr>
+            </thead>
+            <tbody>
+              {vehicles.map((v) => (
+                <tr
+                  key={v.id}
+                  className={`${v.runs > 0 ? 'has-orders' : ''}${v.is_active === false ? ' inactive' : ''}`}
+                >
+                  <td>
+                    <Icon name="transport" size={14} /> <strong>{v.label}</strong>
+                    {v.is_active === false && (
+                      <span className="chip no-menu">{t('transport.fleet.inactive')}</span>
+                    )}
+                  </td>
+                  <td>{t(`transport.vehicleKind.${v.kind}`)}</td>
+                  <td className="tp-seats">{v.seats}</td>
+                  <td className={v.runs > 0 ? '' : 'muted'}>{v.runs}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+    </>
+  );
+}

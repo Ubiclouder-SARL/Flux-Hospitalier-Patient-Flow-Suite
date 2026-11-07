@@ -1,0 +1,7 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "default",
+  "description": "Capabilities for the kiosk window. The shell only loads a remote URL and calls no privileged Tauri APIs from JS, so the core defaults are sufficient.",
+  "windows": ["kiosk"],
+  "permissions": ["core:default"]
+}
