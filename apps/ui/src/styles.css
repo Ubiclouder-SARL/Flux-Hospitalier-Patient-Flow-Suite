@@ -3075,3 +3075,313 @@ tr.inactive {
 .visit-wall-duration.long {
   color: var(--severity-warn);
 }
+
+/* ---- D0 capacity forecast ---- */
+
+/* Lets a wide table scroll inside its card instead of pushing the page wide.
+   Without this the 14-day matrix blows out the layout on a ward terminal. */
+.table-scroll {
+  overflow-x: auto;
+}
+
+.forecast-clock {
+  margin-left: auto;
+  font-size: 0.8rem;
+  color: var(--text-muted);
+  font-variant-numeric: tabular-nums;
+  cursor: help;
+}
+
+.forecast-note {
+  margin: 0.75rem 0 0;
+  font-size: 0.8rem;
+}
+
+.forecast-strip {
+  display: flex;
+  gap: 0.6rem;
+  overflow-x: auto;
+  padding-bottom: 0.35rem;
+  margin-bottom: 1rem;
+}
+
+.forecast-day {
+  flex: 0 0 auto;
+  min-width: 8.5rem;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-left: 4px solid var(--bed-free);
+  border-radius: var(--radius);
+  padding: 0.6rem 0.7rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.4rem;
+}
+.forecast-day.tight {
+  border-left-color: var(--severity-warn);
+}
+.forecast-day.tight .forecast-big {
+  color: var(--severity-warn);
+}
+.forecast-day.today {
+  box-shadow: 0 0 0 2px var(--accent) inset;
+}
+
+.forecast-day-head {
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+  font-size: 0.82rem;
+  white-space: nowrap;
+}
+
+.forecast-tag {
+  font-size: 0.62rem;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  font-weight: 700;
+  color: var(--accent);
+}
+
+.forecast-day-count {
+  display: flex;
+  align-items: baseline;
+  gap: 0.15rem;
+  font-variant-numeric: tabular-nums;
+}
+
+.forecast-big {
+  font-size: 1.7rem;
+  font-weight: 700;
+  line-height: 1;
+  color: var(--bed-free);
+}
+
+.forecast-bar {
+  display: flex;
+  height: 8px;
+  border-radius: var(--radius-sm);
+  overflow: hidden;
+  background: var(--surface-2);
+}
+
+/* min-width so a single bed is still visible rather than a sub-pixel sliver
+   that reads as "nothing there". */
+.forecast-seg {
+  min-width: 3px;
+}
+
+.forecast-stuck-hint {
+  font-size: 0.72rem;
+  color: var(--severity-block);
+  font-weight: 600;
+  cursor: help;
+  /* Wraps inside the card rather than overflowing it. */
+  overflow-wrap: anywhere;
+}
+
+.forecast-matrix {
+  width: 100%;
+  border-collapse: collapse;
+}
+
+.forecast-matrix th.today {
+  color: var(--accent);
+}
+
+.forecast-matrix td,
+.forecast-matrix th {
+  text-align: center;
+  padding: 0.35rem 0.5rem;
+  font-variant-numeric: tabular-nums;
+}
+
+.forecast-matrix td:first-child,
+.forecast-matrix th:first-child {
+  text-align: left;
+  white-space: nowrap;
+}
+
+.forecast-cell {
+  font-weight: 600;
+  border-radius: var(--radius-sm);
+}
+.forecast-cell.ok {
+  background: var(--bed-free-bg);
+  color: var(--bed-free);
+}
+.forecast-cell.tight {
+  background: var(--bed-cleaning-bg);
+  color: var(--bed-cleaning);
+}
+.forecast-cell.full {
+  background: var(--bed-occupied-bg);
+  color: var(--bed-occupied);
+}
+.forecast-cell.empty {
+  background: var(--surface-2);
+  color: var(--text-muted);
+}
+
+/* A stuck bed is a genuine alarm, so it wears --severity-block, not
+   --bed-blocked: the latter is slate and reads "a blocked bed", which is a
+   different and much less urgent thing. */
+.forecast-cell-stuck {
+  display: block;
+  font-size: 0.66rem;
+  font-weight: 700;
+  color: var(--severity-block);
+  line-height: 1;
+}
+
+.forecast-unit-stuck {
+  font-size: 0.72rem;
+  color: var(--severity-block);
+  cursor: help;
+}
+
+.forecast-stuck-card {
+  border-left: 4px solid var(--severity-block);
+}
+
+.forecast-cause {
+  font-size: 0.78rem;
+  font-weight: 600;
+  padding: 0.1rem 0.4rem;
+  border-radius: var(--radius-sm);
+}
+.forecast-cause.open_stay {
+  background: var(--bed-occupied-bg);
+  color: var(--bed-occupied);
+}
+.forecast-cause.open_block {
+  background: var(--bed-cleaning-bg);
+  color: var(--bed-cleaning);
+}
+
+/* --------------------------------------------------------------------------
+ * StayPicker — search-based patient selection
+ *
+ * The dropdown is absolutely positioned against the picker, never in flow.
+ * A list that pushed the layout would shove the submit button off screen the
+ * moment someone typed a single letter, which on a reception desk means
+ * clicking the wrong thing.
+ * ------------------------------------------------------------------------ */
+
+.stay-picker {
+  position: relative;
+  min-width: 220px;
+}
+
+.stay-picker-input {
+  width: 100%;
+  box-sizing: border-box;
+}
+
+/* The chosen state keeps an input mounted so focus has somewhere to return
+   to, but it must not be visible or take part in the layout. */
+.stay-picker-hidden-input {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+  border: 0;
+}
+
+.stay-picker-list {
+  position: absolute;
+  z-index: 60;
+  top: calc(100% + 4px);
+  left: 0;
+  right: 0;
+  max-height: 320px;
+  overflow-y: auto;
+  margin: 0;
+  padding: 4px;
+  list-style: none;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  box-shadow: var(--shadow);
+}
+
+.stay-picker-option {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0.35rem;
+  width: 100%;
+  box-sizing: border-box;
+  text-align: left;
+  border: 0;
+  background: transparent;
+  padding: 0.4rem 0.5rem;
+  border-radius: var(--radius-sm);
+}
+
+.stay-picker-option.active {
+  background: var(--surface-2);
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+
+.stay-picker-name {
+  font-weight: 600;
+}
+
+.stay-picker-where {
+  font-size: 0.82rem;
+  color: var(--text-muted);
+}
+
+.stay-picker-companion {
+  font-size: 0.78rem;
+  color: var(--text-muted);
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  padding: 0 0.4rem;
+}
+
+.stay-picker-none,
+.stay-picker-more {
+  padding: 0.45rem 0.5rem;
+  font-size: 0.82rem;
+  color: var(--text-muted);
+  text-align: center;
+}
+
+.stay-picker.selected {
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--surface-2);
+  padding: 0.3rem 0.3rem 0.3rem 0.6rem;
+}
+
+.stay-picker-chosen {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0.4rem;
+  min-width: 0;
+  flex: 1;
+}
+
+/* Long names must truncate rather than widen the form row and push the
+   submit button out of reach. */
+.stay-picker.selected .stay-picker-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 16ch;
+}
+
+.exits-search {
+  min-width: 220px;
+}

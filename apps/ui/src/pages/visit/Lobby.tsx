@@ -18,6 +18,8 @@ import { api } from '../../api';
 import { useLive } from '../../hooks/useLive';
 import { liveMatcher } from '../../modules';
 import { Icon } from '../../components/Icon';
+import { StayPicker } from '../../components/StayPicker';
+import { useBedIndex } from '../../hooks/useBedIndex';
 import { timeInZone } from '../../hospitalTime';
 import type { Bootstrap, Lobby, StayView, Visit } from '../../types';
 
@@ -43,6 +45,10 @@ export function VisitLobbyPage({ boot }: Props) {
   const [relation, setRelation] = useState('');
   const [partySize, setPartySize] = useState('1');
   const [stayId, setStayId] = useState('');
+
+  // Bed and unit labels are what disambiguate two patients with the same name
+  // at the desk, so the picker needs them, not just the name.
+  const { label: bedLabel, unitName } = useBedIndex();
 
   const load = useCallback(async () => {
     try {
@@ -241,14 +247,15 @@ export function VisitLobbyPage({ boot }: Props) {
           </div>
           <div className="filter-group">
             <label htmlFor="vs-stay">{t('visit.lobby.patient')}</label>
-            <select id="vs-stay" value={stayId} onChange={(e) => setStayId(e.target.value)}>
-              <option value="">{t('common.select')}</option>
-              {stays.map((s) => (
-                <option key={s.id} value={s.id}>
-                  {s.patient_name}
-                </option>
-              ))}
-            </select>
+            <StayPicker
+              id="vs-stay"
+              stays={stays}
+              bedLabel={bedLabel}
+              unitName={unitName}
+              value={stayId}
+              onChange={setStayId}
+              placeholder={t('stayPicker.placeholder')}
+            />
           </div>
           <div className="filter-group fleet-add">
             <button

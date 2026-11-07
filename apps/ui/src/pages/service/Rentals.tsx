@@ -21,6 +21,8 @@ import { api } from '../../api';
 import { useLive } from '../../hooks/useLive';
 import { liveMatcher } from '../../modules';
 import { Icon } from '../../components/Icon';
+import { StayPicker } from '../../components/StayPicker';
+import { useBedIndex } from '../../hooks/useBedIndex';
 import type { Bootstrap, PoolLine, ServiceLoan, StayView } from '../../types';
 
 interface Props {
@@ -42,6 +44,10 @@ export function ServiceRentalsPage({ boot }: Props) {
   const [assetId, setAssetId] = useState('');
   const [stayId, setStayId] = useState('');
   const [dueDays, setDueDays] = useState('14');
+
+  // Bed and unit labels are what disambiguate two patients with the same name
+  // at a desk, so the picker needs them, not just the name.
+  const { label: bedLabel, unitName } = useBedIndex();
 
   const load = useCallback(async () => {
     try {
@@ -224,14 +230,14 @@ export function ServiceRentalsPage({ boot }: Props) {
           </div>
           <div className="filter-group">
             <label htmlFor="ln-stay">{t('service.rentals.patient')}</label>
-            <select id="ln-stay" value={stayId} onChange={(e) => setStayId(e.target.value)}>
-              <option value="">{t('common.select')}</option>
-              {stays.map((s) => (
-                <option key={s.id} value={s.id}>
-                  {s.patient_name}
-                </option>
-              ))}
-            </select>
+            <StayPicker
+              id="ln-stay"
+              stays={stays}
+              bedLabel={bedLabel}
+              unitName={unitName}
+              value={stayId}
+              onChange={setStayId}
+            />
           </div>
           <div className="filter-group">
             <label htmlFor="ln-due">{t('service.rentals.dueDays')}</label>

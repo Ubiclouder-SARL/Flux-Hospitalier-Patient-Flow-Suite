@@ -407,8 +407,11 @@ const LOAN_SELECT: &str = "
            l.stay_id, l.patient_id, p.first_name || ' ' || p.last_name AS patient_name,
            COALESCE(l.unit_id, br.unit_id) AS unit_id, u.name AS unit_name,
            COALESCE(r.label, br.label) AS room_label,
-           l.state, l.lent_at, l.due_at, l.returned_at, l.note,
-           lb.display_name AS lent_by, rb.display_name AS returned_by
+           l.lent_at, l.due_at, l.returned_at, l.note,
+           lb.display_name AS lent_by, rb.display_name AS returned_by,
+           ";
+
+const LOAN_FROM: &str = "
       FROM rental_loans l
       JOIN assets a ON a.id = l.asset_id
       JOIN patients p ON p.id = l.patient_id
@@ -419,6 +422,36 @@ const LOAN_SELECT: &str = "
       LEFT JOIN users lb ON lb.id = l.lent_by
       LEFT JOIN users rb ON rb.id = l.returned_by";
 
+/// The loan's real state, derived from the clock instead of stored.
+///
+/// `rental_loans.state` only ever holds `out` and `returned`, because those
+/// are the two things that actually *happen*. `due` and `overdue` are a
+/// function of the current time, and a column that caches the current time is
+/// wrong the instant it is written — worse, wrong silently, because it looked
+/// right when the row was saved.
+///
+/// This was not theoretical. The column declared four states, the queries
+/// filtered on all three open ones, and nothing ever wrote `due` or `overdue`:
+/// a loan three days late sat in `out`, so `?state=overdue` returned nothing
+/// forever and the one filter an agent would use to find late items was empty.
+///
+/// `$1` must be the hospital timezone name. "Due today" is spoken in the
+/// ward's own day, not in UTC — a fridge due at 22:00 Paris time is due
+/// *today* even though UTC has already rolled over.
+const LOAN_STATE_SQL: &str = "CASE
+             WHEN l.state = 'returned' THEN 'returned'
+             WHEN l.due_at IS NULL THEN 'out'
+             WHEN l.due_at < now() THEN 'overdue'
+             WHEN (l.due_at AT TIME ZONE $1)::date = (now() AT TIME ZONE $1)::date THEN 'due'
+             ELSE 'out'
+           END AS state";
+
+/// Wraps the shared select in a CTE so the derived `state` can be filtered on
+/// by name, rather than repeating the CASE expression in every WHERE clause.
+fn loan_cte() -> String {
+    format!("WITH base AS ({LOAN_SELECT}{LOAN_STATE_SQL} {LOAN_FROM}) SELECT * FROM base")
+}
+
 async fn list_loans(
     State(state): State<AppState>,
     user: AuthUser,
@@ -426,6 +459,7 @@ async fn list_loans(
 ) -> ApiResult<Json<Vec<LoanView>>> {
     crate::modules::require(&user, MODULE)?;
     let scope = user.module_units(MODULE);
+    let tz = crate::api::hospital_tz(&state.pool).await;
 
     let statuses: Vec<&str> = q
         .state
@@ -433,16 +467,19 @@ async fn list_loans(
         .map(|s| s.split(',').map(str::trim).filter(|s| !s.is_empty()).collect())
         .unwrap_or_else(|| vec!["out", "due", "overdue"]);
 
+    // $1 is the timezone, consumed by the derived `state` inside the CTE; the
+    // outer query then filters on that derived column by name.
     let rows = sqlx::query_as::<_, LoanRow>(sqlx::AssertSqlSafe(format!(
-        "{LOAN_SELECT}
-      WHERE l.state = ANY($1)
-        AND ($2::uuid IS NULL OR l.stay_id = $2)
-        AND ($3::uuid IS NULL OR COALESCE(l.unit_id, br.unit_id) = $3)
-        AND ($4::uuid[] IS NULL OR COALESCE(l.unit_id, br.unit_id) IS NULL
-             OR COALESCE(l.unit_id, br.unit_id) = ANY($4))
-      ORDER BY l.due_at NULLS LAST, l.lent_at
-      LIMIT $5"
+        "{}
+      WHERE state = ANY($2)
+        AND ($3::uuid IS NULL OR stay_id = $3)
+        AND ($4::uuid IS NULL OR unit_id = $4)
+        AND ($5::uuid[] IS NULL OR unit_id IS NULL OR unit_id = ANY($5))
+      ORDER BY due_at NULLS LAST, lent_at
+      LIMIT $6",
+        loan_cte()
     )))
+    .bind(tz.name())
     .bind(&statuses)
     .bind(q.stay)
     .bind(q.unit)
@@ -646,15 +683,21 @@ async fn pending_discharge(
 ) -> ApiResult<Json<Vec<LoanView>>> {
     crate::modules::require(&user, MODULE)?;
     let scope = user.module_units(MODULE);
+    let tz = crate::api::hospital_tz(&state.pool).await;
 
+    // The derived `state` is what makes this correct: a loan whose due date
+    // has passed is overdue whether or not anything ever noticed. Filtering on
+    // the stored column would still work here only because every open loan is
+    // `out` — which is exactly the accident that broke `?state=overdue`.
     let rows = sqlx::query_as::<_, LoanRow>(sqlx::AssertSqlSafe(format!(
-        "{LOAN_SELECT}
-      WHERE l.state IN ('out','due','overdue')
-        AND l.stay_id IS NOT NULL
-        AND ($1::uuid[] IS NULL OR COALESCE(l.unit_id, br.unit_id) IS NULL
-             OR COALESCE(l.unit_id, br.unit_id) = ANY($1))
-      ORDER BY u.name, r.label",
+        "{}
+      WHERE state IN ('out','due','overdue')
+        AND stay_id IS NOT NULL
+        AND ($2::uuid[] IS NULL OR unit_id IS NULL OR unit_id = ANY($2))
+      ORDER BY unit_name, room_label",
+        loan_cte()
     )))
+    .bind(tz.name())
     .bind(scope)
     .fetch_all(&state.pool)
     .await?;
@@ -774,9 +817,12 @@ struct LoanRow {
 }
 
 async fn load_loan(pool: &sqlx::PgPool, id: Uuid) -> ApiResult<LoanRow> {
+    let tz = crate::api::hospital_tz(pool).await;
     let row = sqlx::query_as::<_, LoanRow>(sqlx::AssertSqlSafe(format!(
-        "{LOAN_SELECT} WHERE l.id = $1"
+        "{} WHERE id = $2",
+        loan_cte()
     )))
+    .bind(tz.name())
     .bind(id)
     .fetch_optional(pool)
     .await?;

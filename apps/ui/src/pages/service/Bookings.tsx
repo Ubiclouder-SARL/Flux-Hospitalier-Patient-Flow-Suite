@@ -17,6 +17,8 @@ import { api } from '../../api';
 import { useLive } from '../../hooks/useLive';
 import { liveMatcher } from '../../modules';
 import { Icon } from '../../components/Icon';
+import { StayPicker } from '../../components/StayPicker';
+import { useBedIndex } from '../../hooks/useBedIndex';
 import { hospitalClock, hourInZone, timeInZone, zonedIso } from '../../hospitalTime';
 import type { Bootstrap, CatalogItem, ServiceBooking, StayView } from '../../types';
 
@@ -48,6 +50,10 @@ export function ServiceBookingsPage({ boot }: Props) {
   const [itemId, setItemId] = useState('');
   const [stayId, setStayId] = useState('');
   const [time, setTime] = useState('10:00');
+
+  // Bed and unit labels are what disambiguate two patients with the same name
+  // at a desk, so the picker needs them, not just the name.
+  const { label: bedLabel, unitName } = useBedIndex();
 
   const load = useCallback(async () => {
     try {
@@ -203,14 +209,14 @@ export function ServiceBookingsPage({ boot }: Props) {
           </div>
           <div className="filter-group">
             <label htmlFor="bk-stay">{t('service.bookings.patient')}</label>
-            <select id="bk-stay" value={stayId} onChange={(e) => setStayId(e.target.value)}>
-              <option value="">{t('common.select')}</option>
-              {stays.map((s) => (
-                <option key={s.id} value={s.id}>
-                  {s.patient_name}
-                </option>
-              ))}
-            </select>
+            <StayPicker
+              id="bk-stay"
+              stays={stays}
+              bedLabel={bedLabel}
+              unitName={unitName}
+              value={stayId}
+              onChange={setStayId}
+            />
           </div>
           <div className="filter-group">
             <label htmlFor="bk-time">{t('service.bookings.time')}</label>

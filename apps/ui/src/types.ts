@@ -281,6 +281,57 @@ export interface AvailabilityResponse {
   by_unit: UnitAvailability[];
 }
 
+/**
+ * D0 — forward capacity. A view over Lits, not a module: every number here is
+ * the same bed-state derivation the cockpit uses, evaluated at a future instant.
+ */
+export interface ForecastUnit {
+  unit_id: string;
+  unit_name: string;
+  total: number;
+  free: number;
+  occupied: number;
+  reserved: number;
+  cleaning: number;
+  blocked: number;
+  buffered: number;
+  out_of_service: number;
+  /** Held with no end on the calendar, so it will not free on its own. */
+  never_frees: number;
+}
+
+export interface ForecastDay {
+  date: string;
+  /** Monday = 0, matching `visiting_hours.day_of_week`. */
+  weekday: number;
+  instant: string;
+  is_today: boolean;
+  units: ForecastUnit[];
+  total_beds: number;
+  total_free: number;
+}
+
+export interface StuckBed {
+  bed_id: string;
+  bed_label: string;
+  room_label: string;
+  unit_id: string;
+  unit_name: string;
+  state: string;
+  /** `open_stay` | `open_block` — which calendar-less hold this is. */
+  cause: string;
+}
+
+export interface ForecastResponse {
+  /** The zone every day below is spoken in. Shown in the UI, not assumed. */
+  timezone: string;
+  at_hour: number;
+  horizon_start: string;
+  horizon_end: string;
+  days: ForecastDay[];
+  stuck: StuckBed[];
+}
+
 export interface BedRequest {
   id: string;
   requester: string;

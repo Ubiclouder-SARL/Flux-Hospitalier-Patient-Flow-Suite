@@ -19,7 +19,7 @@ use chrono::{DateTime, Datelike, Utc};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-use crate::api::{parse_time, parse_time_end};
+use crate::api::{hospital_tz, parse_time, parse_time_end};
 use crate::api::rounds::publish;
 use crate::auth::AuthUser;
 use crate::error::{ApiError, ApiResult};
@@ -498,25 +498,13 @@ async fn delete_hours(
 
 /// The ward's own timezone, which is what "open from 14:00" actually means.
 ///
-/// Visiting hours are wall-clock times spoken to a person at a reception desk.
-/// Comparing them against UTC would turn "open until 19:00 in Paris" into
-/// "open until 19:00 in Greenwich" and lock a family out of the building two
-/// hours early half the year. An unparseable or missing zone falls back to UTC
-/// rather than failing the request, because a bad config string should not
-/// take the lobby board down.
-async fn hospital_tz(pool: &sqlx::PgPool) -> chrono_tz::Tz {
-    let name: Option<String> = sqlx::query_scalar("SELECT timezone FROM hospitals ORDER BY id LIMIT 1")
-        .fetch_optional(pool)
-        .await
-        .ok()
-        .flatten();
-    name.and_then(|n| n.parse::<chrono_tz::Tz>().ok())
-        .unwrap_or(chrono_tz::UTC)
-}
-
 /// Is this unit open to visitors at `when`?
 ///
-/// `when` must already be in hospital-local time — see [`hospital_tz`].
+/// `when` must already be in hospital-local time — see
+/// [`crate::api::hospital_tz`]. Visiting hours are wall-clock times spoken to
+/// a person at a reception desk; comparing them against UTC would turn "open
+/// until 19:00 in Paris" into "open until 19:00 in Greenwich" and lock a
+/// family out of the building two hours early half the year.
 ///
 /// A unit with no hours configured is treated as **closed**, not open. Silence
 /// from the configuration is not permission to admit strangers to a ward; the

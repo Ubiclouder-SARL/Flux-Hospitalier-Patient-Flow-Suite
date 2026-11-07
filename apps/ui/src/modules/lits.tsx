@@ -15,6 +15,7 @@ import { EntriesPage } from '../pages/Entries';
 import { ExitsPage } from '../pages/Exits';
 import { PlanningPage } from '../pages/Planning';
 import { AvailabilityPage } from '../pages/Availability';
+import { ForecastPage } from '../pages/Forecast';
 import { NegotiationPage } from '../pages/Negotiation';
 import { AdminPage } from '../pages/Admin';
 import type { ModulePageProps } from './index';
@@ -28,6 +29,7 @@ export function LitsModule({ boot, user }: ModulePageProps) {
       <Route path="exits" element={<ExitsPage boot={boot} user={user} />} />
       <Route path="planning" element={<PlanningPage boot={boot} user={user} />} />
       <Route path="availability" element={<AvailabilityPage boot={boot} user={user} />} />
+      <Route path="forecast" element={<ForecastPage boot={boot} user={user} />} />
       <Route path="negotiation" element={<NegotiationPage boot={boot} user={user} />} />
       <Route path="admin" element={<AdminPage boot={boot} user={user} />} />
       <Route path="*" element={<Navigate to="cockpit" replace />} />

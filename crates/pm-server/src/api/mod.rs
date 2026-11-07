@@ -3,6 +3,7 @@
 pub mod admin;
 pub mod auth_routes;
 pub mod board;
+pub mod forecast;
 pub mod hygiene;
 pub mod materiel;
 pub mod patients;
@@ -66,6 +67,28 @@ impl AtParam {
     }
 }
 
+/// The hospital's own timezone.
+///
+/// Every "is the ward open", "what day is it", "what does 14:00 mean" question
+/// has to be answered in the hospital's timezone, not the server's and not the
+/// client's. A board that says Tuesday while the ward is on Wednesday is worse
+/// than no board.
+///
+/// There is exactly one of these. The front end has `hospitalTime.ts` for the
+/// same reason. Falling back to UTC rather than refusing is deliberate: a
+/// misconfigured `hospitals.timezone` must not take the whole product down,
+/// and UTC is at least a consistent answer — but it is a wrong one, so the
+/// value is echoed back in every response that uses it and the UI can show it.
+pub async fn hospital_tz(pool: &sqlx::PgPool) -> chrono_tz::Tz {
+    let name: Option<String> = sqlx::query_scalar("SELECT timezone FROM hospitals ORDER BY id LIMIT 1")
+        .fetch_optional(pool)
+        .await
+        .ok()
+        .flatten();
+    name.and_then(|n| n.parse::<chrono_tz::Tz>().ok())
+        .unwrap_or(chrono_tz::UTC)
+}
+
 #[derive(Serialize)]
 pub struct Health {
     pub status: &'static str,
@@ -109,6 +132,7 @@ pub fn router(state: AppState) -> Router {
         .route("/ws", get(crate::ws::upgrade_handler))
         .nest("/api/auth", auth_routes::routes())
         .nest("/api", board::routes())
+        .nest("/api", forecast::routes())
         .nest("/api/patients", patients::routes())
         .nest("/api/stays", stays::routes())
         .nest("/api/requests", requests::routes())

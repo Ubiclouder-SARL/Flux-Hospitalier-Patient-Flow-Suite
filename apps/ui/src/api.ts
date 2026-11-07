@@ -12,6 +12,7 @@ import type {
   Cockpit,
   CurrentUser,
   Evaluation,
+  ForecastResponse,
   HkChecklistItem,
   HkTurnover,
   HkUnitBoard,
@@ -118,6 +119,8 @@ export const api = {
     ).toString();
     return request<AvailabilityResponse>(`/api/availability${qs ? `?${qs}` : ''}`);
   },
+  forecast: (params: { days?: number; at?: number; unit_id?: string } = {}) =>
+    request<ForecastResponse>(`/api/forecast${qs(params)}`),
 
   patients: (q: string = '') =>
     request<PatientView[]>(`/api/patients?q=${encodeURIComponent(q)}`),

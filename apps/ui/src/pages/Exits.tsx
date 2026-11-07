@@ -5,13 +5,14 @@
  * clicks one button per patient. The cleaning hold is applied automatically so
  * a bed never shows as free before housekeeping has had its time.
  */
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { api } from '../api';
 import { useLive } from '../hooks/useLive';
 import { liveMatcher } from '../modules';
 import type { Bootstrap, StayView } from '../types';
 import { useBedIndex } from '../hooks/useBedIndex';
+import { foldQuery } from '../components/StayPicker';
 
 interface Props {
   boot: Bootstrap;
@@ -25,6 +26,7 @@ export function ExitsPage({ boot }: Props) {
   const [busyId, setBusyId] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [cleaningMinutes, setCleaningMinutes] = useState(90);
+  const [query, setQuery] = useState('');
 
   const load = useCallback(async () => {
     try {
@@ -58,11 +60,33 @@ export function ExitsPage({ boot }: Props) {
 
   const unitName = (id: string) => boot.units.find((u) => u.id === id)?.name ?? '—';
 
+  // A ward with forty pending discharges is unreadable at the end of a shift,
+  // and the person looking for one patient should not have to scan forty rows
+  // to be sure they found them. Same folding as the picker, so "eugene" finds
+  // "Eugène" here too.
+  const visible = useMemo(() => {
+    const q = foldQuery(query.trim());
+    if (!q) return stays;
+    const words = q.split(/\s+/);
+    return stays.filter((s) => {
+      const hay = foldQuery(`${s.patient_name} ${bedLabel(s.bed_id)} ${unitName(s.unit_id)}`);
+      return words.every((w) => hay.includes(w));
+    });
+  }, [stays, query, bedLabel]);
+
   return (
     <>
       <div className="page-head">
         <h1>{t('exits.title')}</h1>
         <div className="controls">
+          <input
+            type="search"
+            className="exits-search"
+            value={query}
+            placeholder={t('stayPicker.placeholder')}
+            aria-label={t('stayPicker.searchAria')}
+            onChange={(e) => setQuery(e.target.value)}
+          />
           <label style={{ marginBottom: 0 }}>{t('admin.blocks.ends')}</label>
           <input
             type="number"
@@ -79,9 +103,16 @@ export function ExitsPage({ boot }: Props) {
       {error && <p className="error-text">{error}</p>}
 
       <div className="card">
-        <h2>{t('exits.pending')}</h2>
+        <h2>
+          {t('exits.pending')}
+          {query.trim() && (
+            <span className="muted"> · {visible.length} / {stays.length}</span>
+          )}
+        </h2>
         {stays.length === 0 ? (
           <div className="empty">{t('exits.noPending')}</div>
+        ) : visible.length === 0 ? (
+          <div className="empty">{t('stayPicker.noResult')}</div>
         ) : (
           <table>
             <thead>
@@ -94,7 +125,7 @@ export function ExitsPage({ boot }: Props) {
               </tr>
             </thead>
             <tbody>
-              {stays.map((s) => (
+              {visible.map((s) => (
                 <tr key={s.id}>
                   <td>{s.patient_name}</td>
                   <td>{bedLabel(s.bed_id)}</td>

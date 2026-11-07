@@ -172,6 +172,7 @@ static LITS: ModuleDef = ModuleDef {
         nav("/lits/exits", "nav.exits", "door", Role::UnitCoordinator),
         nav("/lits/planning", "nav.planning", "calendar-long", Role::Viewer),
         nav("/lits/availability", "nav.availability", "search", Role::Viewer),
+        nav("/lits/forecast", "nav.forecast", "calendar-long", Role::Viewer),
         nav("/lits/negotiation", "nav.negotiation", "shield", Role::UnitCoordinator),
         nav("/lits/admin", "nav.admin", "cog", Role::Admin),
     ],

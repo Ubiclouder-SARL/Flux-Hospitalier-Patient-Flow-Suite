@@ -149,6 +149,12 @@ pub fn is_available(
 /// The earliest instant at which the bed becomes free, if ever.
 ///
 /// Useful for "this bed frees at 11:00" hints in the availability explorer.
+///
+/// Note what this cannot say: it chains only ends that are *known*. A stay with
+/// no planned discharge contributes no end, so it contributes nothing to the
+/// chain, and the function returns `Some(from)` for a bed that will never
+/// become free. That is fine for a hint and actively wrong for a forecast —
+/// see [`release_at`] for the question that has a "never" in it.
 pub fn earliest_free(
     bed_active: bool,
     stays: &[&Stay],
@@ -176,6 +182,64 @@ pub fn earliest_free(
             .collect();
 
         match blockers.into_iter().min() {
+            Some(next) => candidate = next,
+            None => return Some(candidate),
+        }
+    }
+}
+
+/// When this bed becomes free — or `None` when it never will.
+///
+/// The difference from [`earliest_free`] is the whole point. A capacity
+/// forecast has to answer "do I have a bed on Thursday", and the honest
+/// answer for a bed held by an admission with no planned discharge is *no,
+/// and it is not coming back inside any horizon you care to name*. `earliest_free`
+/// answers that with `Some(from)`, because an unknown end is simply absent
+/// from the chain of known ends. Read as a forecast, that is a bed reported
+/// as available while a patient is lying in it with no discharge plan.
+///
+/// So an open-ended hold is treated as a fact, not a gap: `None` propagates
+/// out immediately.
+///
+/// A bed that is free right now returns `Some(from)`.
+pub fn release_at(
+    bed_active: bool,
+    stays: &[&Stay],
+    blocks: &[&BedBlock],
+    from: DateTime<Utc>,
+) -> Option<DateTime<Utc>> {
+    if !bed_active {
+        return None;
+    }
+
+    let mut candidate = from;
+    loop {
+        let window = TimeRange::new(candidate, None);
+
+        let holds = stays
+            .iter()
+            .filter(|s| s.occupies_bed() && s.occupancy().overlaps(&window))
+            .map(|s| s.occupancy().end)
+            .chain(
+                blocks
+                    .iter()
+                    .filter(|b| b.range().overlaps(&window))
+                    .map(|b| b.ends_at),
+            )
+            .collect::<Vec<Option<DateTime<Utc>>>>();
+
+        // Something is holding this bed with no end on the calendar. Nothing
+        // later can release it, so there is no point looking further.
+        if holds.iter().any(|end| end.is_none()) {
+            return None;
+        }
+
+        match holds
+            .into_iter()
+            .flatten()
+            .filter(|end| *end > candidate)
+            .min()
+        {
             Some(next) => candidate = next,
             None => return Some(candidate),
         }
@@ -324,5 +388,71 @@ mod tests {
     #[test]
     fn earliest_free_returns_none_for_dead_bed() {
         assert_eq!(earliest_free(false, &[], &[], dt(10, 9)), None);
+    }
+
+    #[test]
+    fn release_at_chains_known_ends_like_earliest_free() {
+        let s = stay(StayStatus::Active, dt(9, 8), Some(dt(11, 11)));
+        let b = block(BlockKind::Cleaning, dt(11, 11), Some(dt(11, 14)));
+        assert_eq!(
+            release_at(true, &[&s], &[&b], dt(10, 9)),
+            Some(dt(11, 14))
+        );
+    }
+
+    #[test]
+    fn release_at_is_immediate_when_nothing_holds() {
+        assert_eq!(release_at(true, &[], &[], dt(10, 9)), Some(dt(10, 9)));
+    }
+
+    /// The case `earliest_free` gets wrong for a forecast.
+    ///
+    /// An admission with no planned discharge has no end to contribute, so
+    /// `earliest_free` reports the bed as free at the moment asked about —
+    /// which in a capacity view means reporting a bed as available while a
+    /// patient is in it. `release_at` reports `None`: not coming back.
+    #[test]
+    fn release_at_says_never_for_an_open_ended_stay() {
+        let s = stay(StayStatus::Active, dt(9, 8), None);
+        assert_eq!(
+            release_at(true, &[&s], &[], dt(10, 9)),
+            None,
+            "an open-ended stay must not read as 'free now'"
+        );
+        // And this is exactly where the two functions disagree.
+        assert_eq!(earliest_free(true, &[&s], &[], dt(10, 9)), Some(dt(10, 9)));
+    }
+
+    #[test]
+    fn release_at_says_never_for_an_open_ended_block() {
+        let b = block(BlockKind::Maintenance, dt(10, 0), None);
+        assert_eq!(release_at(true, &[], &[&b], dt(10, 9)), None);
+    }
+
+    /// An open-ended hold outranks a known end that comes first: the known one
+    /// releases the bed into a still-blocked state, so the bed never frees.
+    #[test]
+    fn release_at_never_wins_over_a_later_known_end() {
+        let known = stay(StayStatus::Active, dt(9, 8), Some(dt(11, 11)));
+        let open = block(BlockKind::OutOfService, dt(10, 0), None);
+        assert_eq!(release_at(true, &[&known], &[&open], dt(10, 9)), None);
+    }
+
+    /// A cancelled stay with no end is not a hold at all.
+    #[test]
+    fn release_at_ignores_cancelled_and_completed_stays() {
+        let cancelled = stay(StayStatus::Cancelled, dt(9, 8), None);
+        let completed = stay(StayStatus::Completed, dt(9, 8), None);
+        assert_eq!(
+            release_at(true, &[&cancelled, &completed], &[], dt(10, 9)),
+            Some(dt(10, 9))
+        );
+    }
+
+    /// A planned stay that has not started yet still has to be waited out.
+    #[test]
+    fn release_at_waits_out_a_future_reservation() {
+        let planned = stay(StayStatus::Planned, dt(12, 8), Some(dt(13, 8)));
+        assert_eq!(release_at(true, &[&planned], &[], dt(10, 9)), Some(dt(13, 8)));
     }
 }
