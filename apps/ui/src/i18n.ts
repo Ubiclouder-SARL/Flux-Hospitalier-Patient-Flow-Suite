@@ -113,6 +113,8 @@ const fr = {
       reason: 'Motif',
       optional: 'facultatif',
       required: 'obligatoire',
+      delete: 'Supprimer',
+      unknown: 'Inconnu',
       back: 'Retour',
     },
     auth: {
@@ -952,6 +954,8 @@ const en: typeof fr = {
       reason: 'Reason',
       optional: 'optional',
       required: 'required',
+      delete: 'Delete',
+      unknown: 'Unknown',
       back: 'Back',
     },
     auth: {
@@ -1780,6 +1784,8 @@ const de: typeof fr = {
       reason: 'Grund',
       optional: 'optional',
       required: 'erforderlich',
+      delete: 'Löschen',
+      unknown: 'Unbekannt',
       back: 'Zurück',
     },
     auth: {
@@ -2527,5 +2533,17 @@ void i18n.use(initReactI18next).init({
   interpolation: { escapeValue: false },
   returnNull: false,
 });
+
+// Keep `<html lang>` honest. Without this the attribute stays on whatever it
+// was at first paint while the visible content switches, so a screen reader
+// reads an entire English screen with French phonemes — the text looks
+// perfectly translated to anyone who can see it, and is nonsense to
+// everyone else. Nothing in the UI reveals this, which is exactly why it has
+// to be wired here rather than noticed later.
+const applyDocumentLanguage = (lng: string) => {
+  document.documentElement.lang = lng.split('-')[0];
+};
+applyDocumentLanguage(i18n.resolvedLanguage || i18n.language);
+i18n.on('languageChanged', applyDocumentLanguage);
 
 export default i18n;
