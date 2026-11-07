@@ -427,6 +427,91 @@ C6 Visites, avec le même geste.
 
 **Une leçon de plus sur les uuid v7** : la tête d'un identifiant ordonné par le temps n'est *jamais* une source d'unicité courte — elle est justement la partie qui se répand le moins. Toute dérivation d'un code court à partir d'un uuid doit venir de la queue, et si le code compte, une contrainte d'unicité dans la base vaut mieux qu'une probabilité.
 
-### 10.18 Ce qui reste
-Phase C complète : les six modules sont posés vert, backend et frontend. Reste hors périmètre immédiat : le build natif Tauri (MSVC + signature), et les modules de phase D.
+**Phase C complète** : les six modules sont posés vert, backend et frontend.
+
+### 10.18 Passe d'intégration des sept modules
+
+Balayage des 30 routes (23 bureaux + 7 murs) dans les trois langues : zéro clé brute, zéro texte tronqué, zéro erreur. Les tuiles d'advis ne débordent d'aucune carte.
+
+Deux défauts trouvés et corrigés :
+
+- **`<html lang>` ne suivait pas la langue.** L'attribut restait figé sur la valeur du premier rendu pendant que le contenu changeait : un lecteur d'écran lisait un écran entier en anglais avec les phonèmes du français. Invisible pour quiconque peut voir — donc rien dans l'UI n'aurait pu le révéler.
+- **`common.unknown` et `common.delete` n'existaient dans aucune langue.** `common.delete` sert d'`aria-label` à un bouton `×` : du texte invisible à l'œil. Une sonde `innerText` ne pouvait pas le trouver, même en balayant toutes les routes.
+
+**Gate de couverture i18n** (`scripts/i18n-audit.mjs`) : une sonde navigateur ne prouve que les états qu'elle a atteints. Un dialogue derrière un bouton jamais cliqué, une chaîne d'erreur qui ne se déclenche que sur un conflit, peuvent porter une clé brute pendant des mois parce que la voir exige de vivre dans cet état. Le script parcourt chaque appel de traduction du source et vérifie que la clé existe en fr/en/de — **y compris les émis par le backend** : une règle de placement se nomme `rules.<code>`, le registre nomme ses entrées `nav.<nom>`, et l'UI rend la chaîne qui arrive sans qu'aucune référence front-end n'existe à ces textes. **631 clés statiques + 31 émises par le backend, toutes résolues.** Deux appels dynamiques sont signalés sans échouer : `CheckDialog` construit `<clé>_reason` / `<clé>_until` à partir du backend, garde par `i18n.exists()` — la dégradation est délibérée.
+
+Deux leçons de sonde, à garder : `select[0]` est le sélecteur d'intervalle du mur quand un mur est à l'écran, ce qui fait tourner une passe entière dans la mauvaise langue sans rien signaler ; et un mur se rend **hors du `Shell`** — pas de TopBar, donc pas de sélecteur de langue.
+
+`/lits/entries` et `/lits/admin` signalées « courtes » par le balayage et vérifiées saines : formulaire qui ne se révèle qu'après recherche d'un patient.
+
+## 11. Déploiement natif — ce qui est vraiment vrai
+
+Le blocage annoncé (« il faut MSVC et une signature, et Smart App Control bloque ») a été vérifié. Il est **moitié faux**, et la moitié fausse est la moitié qui comptait.
+
+**Le build Windows existe déjà et il marche.** `docker/Dockerfile.build` ne cible *pas* `x86_64-unknown-linux-gnu` : il cible **`x86_64-pc-windows-gnu`** avec `gcc-mingw-w64-x86-64-posix` et un override de linker (`docker/cargo.cross.toml`). `release/patient-management.exe` est un binaire Windows natif, produit aujourd'hui, **non signé**, et qui **s'exécute sur une machine où Smart App Control est `On`** (vérifié : `Get-AuthenticodeSignature` → `NotSigned`, `--version` → exit 0).
+
+Ce qui rend la compilation croisée facile, et pourquoi elle ne se discute pas :
+
+| Dépendance native | Verdict |
+|---|---|
+| `ring` 0.17 | le seul vrai build C (via `cc`), compile proprement sous mingw-w64 — prouvé |
+| `aws-lc-rs`, `openssl-sys` | **absents**. TLS = `rustls` avec le provider `ring` (`tls-rustls-no-provider`), OpenSSL évacué délibérément |
+| `libsqlite3-sys` | présent dans le lock mais **non compilé** — sqlx est feature-gé `postgres` |
+| `argon2`, `sha2`, `rcgen` | Rust pur |
+
+**MSVC ne manque que pour Tauri.** `wry` / `webview2-com` exigent MSVC + le SDK Windows, et Tauri ne supporte pas la compilation croisée Linux→Windows. Le répertoire `apps/desktop/src-tauri` existe (Tauri 2, package `pm-kiosk`, fenêtre plein écran sans bordure pointant vers le serveur du service) mais n'a **jamais été construit** : pas de `Cargo.lock`, pas de `node_modules`, et `tauri.conf.json` référence un `icons/` qui n'existe pas. Son propre README l'appelle « la voie de mise à niveau **optionnelle** par rapport à un simple navigateur ».
+
+**Et c'est le bon diagnostic : Tauri résout un problème que l'architecture n'a pas.** Le produit est un **serveur LAN** auquel se connectent plusieurs navigateurs et plusieurs TV murales. Une coquille de bureau ne sert à rien quand il n'y a pas de bureau unique. Le contrat « copier un dossier sur le serveur du service et ça tourne » est déjà rempli par le pipeline existant :
+
+```powershell
+.\scripts\build.ps1                                        # UI + exe Windows croisé, dans Docker
+.\scripts\package.ps1 -PostgresBin C:\portable\pgsql\bin   # dossier de déploiement
+# sur le serveur du service :
+patient-management.exe serve --embedded --host wardserver
+# par client : install-trust.ps1 -Ca ca.pem   (sans admin)
+```
+
+Pour l'affichage mural, `scripts/kiosk.ps1` (Edge `--app` / `--kiosk`) ne demande **aucun** build : c'est le navigateur signé de l'éditeur, donc Smart App Control n'a rien de neuf à évaluer.
+
+**Décision proposée : abandonner Tauri** sauf si une fenêtre native devient une vraie demande. Ce n'est pas un blocage à lever, c'est une branche à couper.
+
+## 12. Phase D — proposition
+
+Deux manques sont **déjà** dans ce plan et ont été laissés de côté délibérément. Ils ouvrent la phase.
+
+### 12.1 Ce qui est réellement absent (vérifié dans le code, pas dans le souvenir)
+
+- **Prévision.** Zéro occurrence de `forecast` / `prévision` / `projected` dans tout le dépôt. Le §5 prévoyait un « C7 Capacité / Prévision — vue sur Lits, en dernier » : il n'a jamais été écrit. `availability` répond « puis-je admettre *maintenant* ». Personne ne répond « puis-je admettre *demain* ».
+- **L'argent de la location.** `services.rs` l'affirme en tête de fichier : « the loan cycle is deliberately money-free … rates, deposits and the finance export are a decision [deferred] ». Le rôle `finance` du §3 attend toujours sa raison d'exister.
+
+### 12.2 L'ordre, et pourquoi
+
+| # | Quoi | Coût | Pourquoi à cette place |
+|---|---|---|---|
+| **D0** | **Capacité / Prévision** — *vue sur Lits, pas module* | bas | Aucune table neuve. Le moteur de placement répond déjà ; il suffit de décaler l'horloge. C'est la question que la plateforme sait déjà poser et que personne n'a posée au futur. |
+| **D1** | **Promotion du cycle Prêt/Dépôt en quatrième patron** | moyen | Doit précéder tout consommateur neuf. Voir 12.3. |
+| **D2** | **Colis, valeurs et objets trouvés** (réception) | bas | Consomme le patron promu. Même guichet que Visites. Non médical, usage quotidien. |
+| **D3** | **Linge & consommables de service** | moyen | Des **quantités**, pas des unités : donc *pas* le registre Matériel. `stock_items` (unité, article, min, max) + `stock_movements`, consommation par lit-occupé-jour et par tournage Hygiène. |
+| **D4** | **Finance de location** — la moitié argent différée | moyen-haut | **En dernier, et pour une raison** : c'est le seul morceau qui introduit de l'argent réel, donc une exigence d'audit. Tout ce qui précède est réversible ; ça ne l'est pas. Frontière stricte : export *vers* la facturation de l'hôpital, on ne construit jamais la facturation. |
+
+### 12.3 Le vrai sujet architectural de la phase D : le quatrième patron
+
+Trois patrons transverses sont partagés depuis la phase B : **Verrou**, **Tournée**, **Accompagnant**.
+
+Le cycle **prêter → échéance → retard → retour** existe, mais il est enfermé *dans* Services (`rental_loans`). Or quatre candidats le redemandent : les colis à récupérer, le linge à rendre, les valeurs sécurisées à l'admission puis libérées, et la location actuelle.
+
+**La règle, et elle est importante :** promouvoir le cycle en patron **au moment où le deuxième consommateur est planifié**, pas avant. Promu trop tôt, c'est une abstraction speculative payée pour un seul client. Promu trop tard, chaque module a construit sa propre table et il y a cinq réponses à « qui a quoi ».
+
+D1 est donc **le seul item à risque de la phase** : il modifie du code vivant et déjà vérifié. Mais il est **protégé** — `readback.mjs` couvre déjà le cycle de prêt sous quatre angles (emprunt d'une unité libre, refus du double prêt, accord pool/registre au même instant, retour et suivi des deux compteurs). Un refactor qui casse le cycle casse un gate existant. C'est exactement ce à quoi sert un gate.
+
+### 12.4 La discipline à garder
+
+Capacité a été refusée comme module et acceptée comme **vue**. Cette décision est un précédent, pas une anecdote : la tentation de la phase D est de construire un « tableau de bord de tout ». Un tableau de bord sur sept modules doit rester honnête sur sept sources à chaque instant, et c'est précisément là que les compteurs se contredisent. **Une vue se construit sur une seule requête agrégée, ou ne se construit pas.**
+
+### 12.5 À trancher avant de coder
+
+1. **Quelle cible réelle ?** D0 seul est une semaine utile et sans risque. D0+D1+D2 est une phase complète. D4 touche de l'argent et mérite d'être décidé, pas supposé.
+2. **Est-ce qu'un deuxième consommateur du cycle de prêt est vraiment prévu ?** Si non, D1 ne se fait pas et D2 se construit avec son propre stockage — en assumant la dette.
+3. **Le linge est-il une logistique du service ou une prestation externalisée ?** Si externalisée, D3 devient un suivi de bons de commande, pas un stock.
+
 
