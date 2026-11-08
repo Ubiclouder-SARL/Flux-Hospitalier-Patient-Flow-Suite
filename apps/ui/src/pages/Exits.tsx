@@ -129,7 +129,7 @@ export function ExitsPage({ boot }: Props) {
           />
         </div>
         <div className="filter-group">
-          <label htmlFor="exit-clean">{t('admin.blocks.ends')}</label>
+          <label htmlFor="exit-clean">{t('common.ends')}</label>
           <input
             id="exit-clean"
             type="number"
@@ -197,7 +197,7 @@ export function ExitsPage({ boot }: Props) {
             <thead>
               <tr>
                 <th>{t('entries.pickPatient')}</th>
-                <th>{t('admin.blocks.bed')}</th>
+                <th>{t('common.bed')}</th>
                 <th>{t('common.of')}</th>
                 <th>{t('bed.arriving')}</th>
                 <th>{t('common.actions')}</th>

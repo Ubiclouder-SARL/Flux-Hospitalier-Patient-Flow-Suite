@@ -17,7 +17,7 @@ export function TopBar({ user, onSignOut }: Props) {
           already one line below. */}
       <span className="spacer" />
 
-      <label style={{ marginBottom: 0, display: 'flex', alignItems: 'center', gap: '0.4rem' }}>
+      <label className="lang-picker" style={{ marginBottom: 0, display: 'flex', alignItems: 'center', gap: '0.4rem' }}>
         {t('auth.language')}
         <select
           value={i18n.language}
@@ -36,7 +36,7 @@ export function TopBar({ user, onSignOut }: Props) {
       </label>
 
       <span className="chip">{t(`role.${user.role}`)}</span>
-      <span>{user.display_name}</span>
+      <span className="user-name">{user.display_name}</span>
       <button onClick={onSignOut}>{t('auth.signOut')}</button>
     </header>
   );

@@ -81,7 +81,7 @@ export function PolicyTab({ boot }: { boot: Bootstrap }) {
         <table>
           <thead>
             <tr>
-              <th>{t('admin.blocks.unit')}</th>
+              <th>{t('common.unit')}</th>
               <th>{t('admin.policy.knobDiffs')}</th>
               <th>{t('admin.policy.ruleOverrides')}</th>
               <th>{t('common.actions')}</th>

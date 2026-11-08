@@ -131,6 +131,18 @@ export function Shell({
   const location = useLocation();
   const path = location.pathname;
 
+  // Below the desktop breakpoint the rail folds into an off-canvas drawer.
+  // It used to simply disappear, which left a tablet or a phone with no way
+  // to reach any other page — a screen you can only ever leave by typing a
+  // URL is not a screen.
+  const [navOpen, setNavOpen] = useState(false);
+
+  // Arriving anywhere new closes the drawer: the tap that navigated was a
+  // choice of destination, not a wish to keep the menu covering the page.
+  useEffect(() => {
+    setNavOpen(false);
+  }, [path]);
+
   if (path === '/wall' || path.startsWith('/wall/')) {
     return <WallHost boot={boot} user={user} path={path} />;
   }
@@ -138,14 +150,33 @@ export function Shell({
   const active = moduleForPath(boot, path);
 
   return (
-    <div className="app-shell">
+    <div className={`app-shell${navOpen ? ' nav-open' : ''}`}>
       <div className="brand">
+        <button
+          type="button"
+          className="nav-toggle"
+          aria-label={navOpen ? t('nav.closeMenu') : t('nav.openMenu')}
+          aria-expanded={navOpen}
+          aria-controls="app-sidenav"
+          onClick={() => setNavOpen((v) => !v)}
+        >
+          <Icon name={navOpen ? 'close' : 'menu'} size={18} />
+        </button>
         <BrandMark as="strong" size="sm" fallbackName={boot.hospital?.name} />
       </div>
 
       <TopBar user={user} onSignOut={signOut} />
 
-      <nav className="sidenav">
+      {/* The scrim is the other half of the drawer: it is what tells the
+          finger that tapping outside dismisses, and it stops a stray tap
+          landing on the page behind. */}
+      <div
+        className="nav-scrim"
+        onClick={() => setNavOpen(false)}
+        aria-hidden={!navOpen}
+      />
+
+      <nav className="sidenav" id="app-sidenav">
         <div className="module-rail" role="group" aria-label={t('module.selector')}>
           {moduleViews(boot).map((m) => (
             <ModuleTab key={m.id} view={m} active={active?.id === m.id} />

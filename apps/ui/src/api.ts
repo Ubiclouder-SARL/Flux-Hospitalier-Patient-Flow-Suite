@@ -8,6 +8,8 @@
 import type {
   Asset,
   AvailabilityResponse,
+  BlockReason,
+  BlockRow,
   Bootstrap,
   Branding,
   Cockpit,
@@ -31,6 +33,7 @@ import type {
   PolicyView,
   PoolLine,
   PoolUnit,
+  RoomType,
   ServiceBooking,
   ServiceLoan,
   StayView,
@@ -593,6 +596,42 @@ export const api = {
     lobby: () => request<Lobby>('/api/visites/lobby'),
   },
 
+  /**
+   * Bed blocks, from the ward's side.
+   *
+   * Placing and lifting a block is an operational act, not an administrative
+   * one: the person who sees the flooded floor is the person who should be able
+   * to take the bed out of circulation, and the person who fixed it should be
+   * able to put it back without waiting for someone with a different job title.
+   */
+  blocks: {
+    list: (params: { state?: 'active' | 'upcoming' | 'all'; units?: string[] } = {}) => {
+      const q = new URLSearchParams();
+      if (params.state) q.set('state', params.state);
+      if (params.units?.length) q.set('units', params.units.join(','));
+      const qs = q.toString();
+      return request<BlockRow[]>(`/api/blocks${qs ? `?${qs}` : ''}`);
+    },
+    /**
+     * What may be picked right now. The registry itself is an admin screen;
+     * a coordinator placing a block only needs the live entries, with the
+     * label already resolved, and has no business seeing the usage counts or
+     * the retired ones.
+     */
+    reasons: () =>
+      request<{ id: string; code: string; color: string; label: string }[]>('/api/block-reasons'),
+    create: (body: {
+      bed_id: string;
+      kind: string;
+      reason_code?: string | null;
+      reason?: string | null;
+      starts_at: string;
+      ends_at?: string | null;
+    }) => request<{ ok: boolean; id: string }>('/api/blocks', { method: 'POST', body: JSON.stringify(body) }),
+    lift: (id: string) =>
+      request<{ ok: boolean }>(`/api/blocks/${id}/lift`, { method: 'POST' }),
+  },
+
   admin: {
     /**
      * The hospital's own shape: hôpital → bâtiment → pôle → unité, plus the
@@ -683,9 +722,50 @@ export const api = {
     users: () => request<unknown[]>('/api/admin/users'),
     createUser: (body: Record<string, unknown>) =>
       request<unknown>('/api/admin/users', { method: 'POST', body: JSON.stringify(body) }),
-    createBlock: (body: Record<string, unknown>) =>
-      request<{ id: string }>('/api/admin/blocks', { method: 'POST', body: JSON.stringify(body) }),
-    deleteBlock: (id: string) => request<unknown>(`/api/admin/blocks/${id}`, { method: 'DELETE' }),
+    /**
+     * The two vocabularies the hospital owns: why a bed can be blocked, and
+     * what kinds of room it sits in. Both are lists of codes with three labels,
+     * and both refuse to be deleted out from under the things that use them —
+     * retiring is the supported way to stop offering an entry.
+     */
+    blockReasons: () => request<BlockReason[]>('/api/admin/block-reasons'),
+    createBlockReason: (body: Record<string, unknown>) =>
+      request<{ ok: boolean; id: string }>('/api/admin/block-reasons', {
+        method: 'POST',
+        body: JSON.stringify(body),
+      }),
+    updateBlockReason: (id: string, body: Record<string, unknown>) =>
+      request<{ ok: boolean }>(`/api/admin/block-reasons/${id}`, {
+        method: 'PUT',
+        body: JSON.stringify(body),
+      }),
+    deleteBlockReason: (id: string) =>
+      request<{ ok: boolean }>(`/api/admin/block-reasons/${id}`, { method: 'DELETE' }),
+    roomTypes: () => request<RoomType[]>('/api/admin/room-types'),
+    createRoomType: (body: Record<string, unknown>) =>
+      request<{ ok: boolean; id: string }>('/api/admin/room-types', {
+        method: 'POST',
+        body: JSON.stringify(body),
+      }),
+    updateRoomType: (id: string, body: Record<string, unknown>) =>
+      request<{ ok: boolean }>(`/api/admin/room-types/${id}`, {
+        method: 'PUT',
+        body: JSON.stringify(body),
+      }),
+    deleteRoomType: (id: string) =>
+      request<{ ok: boolean }>(`/api/admin/room-types/${id}`, { method: 'DELETE' }),
+    createRoom: (body: Record<string, unknown>) =>
+      request<{ ok: boolean; id: string }>('/api/admin/structure/rooms', {
+        method: 'POST',
+        body: JSON.stringify(body),
+      }),
+    updateRoom: (id: string, body: Record<string, unknown>) =>
+      request<{ ok: boolean }>(`/api/admin/structure/rooms/${id}`, {
+        method: 'PUT',
+        body: JSON.stringify(body),
+      }),
+    deleteRoom: (id: string) =>
+      request<{ ok: boolean }>(`/api/admin/structure/rooms/${id}`, { method: 'DELETE' }),
     audit: (limit = 100) => request<unknown[]>(`/api/admin/audit?limit=${limit}`),
   },
 };

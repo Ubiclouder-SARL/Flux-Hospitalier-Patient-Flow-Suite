@@ -156,7 +156,7 @@ export function NegotiationPage({ boot, user }: Props) {
                   <table>
                     <thead>
                       <tr>
-                        <th>{t('admin.blocks.bed')}</th>
+                        <th>{t('common.bed')}</th>
                         <th>{t('common.of')}</th>
                         <th>{t('common.grade')}</th>
                         <th>{t('negotiation.score')}</th>

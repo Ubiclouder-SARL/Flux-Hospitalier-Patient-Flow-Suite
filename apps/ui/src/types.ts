@@ -125,9 +125,67 @@ export interface NodeInput {
   labels?: Record<string, string> | null;
 }
 
-export interface Specialty {
+/**
+ * A reason a bed can be taken out of circulation.
+ *
+ * The registry is the human half of a block. `bed_blocks.kind` stays a closed
+ * technical enum the hygiene and materiel modules drive; this is what the
+ * operator reads and what a report can group on.
+ */
+export interface BlockReason {
   id: string;
   code: string;
+  color: string;
+  sort_order: number;
+  is_active: boolean;
+  labels: Record<string, string>;
+  /** Blocks carrying this code in the last 90 days. */
+  usage: number;
+  deletable: boolean;
+}
+
+/** A block as the ward reads it. */
+export interface BlockRow {
+  id: string;
+  bed_id: string;
+  bed_label: string;
+  room_label: string;
+  unit_id: string;
+  unit_name: string;
+  kind: string;
+  reason_code: string | null;
+  /** Resolved server-side: fr, then en, then the bare code. */
+  reason_label: string | null;
+  reason_note: string | null;
+  starts_at: string;
+  ends_at: string | null;
+  created_by: string | null;
+  created_by_name: string | null;
+  /** Computed server-side: admin, or the person who placed it. */
+  can_lift: boolean;
+}
+
+/**
+ * A class of room. `min_beds`/`max_beds` are what make the type mean
+ * something: the server refuses a room whose capacity falls outside them, so
+ * the label and the number cannot drift apart.
+ */
+export interface RoomType {
+  id: string;
+  code: string;
+  min_beds: number;
+  max_beds: number;
+  grade_delta: number;
+  color: string;
+  sort_order: number;
+  is_active: boolean;
+  labels: Record<string, string>;
+  rooms_using: number;
+  deletable: boolean;
+}
+
+export interface Specialty {
+  id: string;  code: string;
   color: string;
   sort_order: number;
   labels: Record<string, string>;

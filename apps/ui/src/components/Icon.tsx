@@ -258,6 +258,10 @@ const ICONS: Record<string, ReactNode> = {
     </>
   ),
   close: <path d="M6 6l12 12M18 6L6 18" />,
+  // The drawer handle. Three strokes on the same 24-grid and the same stroke
+  // language as `close`, because they are the same control in two states and a
+  // morph between unrelated shapes reads as a different button.
+  menu: <path d="M4 7h16M4 12h16M4 17h16" />,
   // Expand/collapse affordances for the module worklists. Two keys rather than
   // one rotated glyph: a rotated stroke lands on fractional pixels and goes soft
   // at the small sizes these rows use, which matters on a wall TV.

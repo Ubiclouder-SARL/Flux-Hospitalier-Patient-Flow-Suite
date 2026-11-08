@@ -11,6 +11,8 @@ import { api } from '../api';
 export interface BedInfo {
   label: string;
   unitName: string;
+  /** Kept so a screen can scope the bed list without re-reading the cockpit. */
+  unitId: string;
 }
 
 export function useBedIndex() {
@@ -23,7 +25,7 @@ export function useBedIndex() {
       for (const unit of cockpit.boards) {
         for (const room of unit.rooms) {
           for (const bed of room.beds) {
-            next[bed.bed_id] = { label: bed.label, unitName: unit.name };
+            next[bed.bed_id] = { label: bed.label, unitName: unit.name, unitId: unit.unit_id };
           }
         }
       }

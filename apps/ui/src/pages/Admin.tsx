@@ -3,25 +3,39 @@
  *
  * Everything here changes how the policy engine behaves for every user, so the
  * tabs are separated by how dangerous they are rather than by entity: age bands
- * and the compatibility matrix are the load-bearing configuration, users and
- * blocks are day-to-day, and the audit log is what you read afterwards.
+ * and the compatibility matrix are the load-bearing configuration, the two
+ * vocabularies and the users are day-to-day, and the audit log is what you read
+ * afterwards.
+ *
+ * Placing a block is not here. A blocked bed is an operational act by the ward
+ * that notices the problem, so it lives in the Lits module; what is administered
+ * here is the list of reasons a block can be filed under.
  */
 import { useCallback, useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { api, ApiError } from '../api';
 import type { Bootstrap, CompatRule, ProfileTag } from '../types';
-import { useBedIndex } from '../hooks/useBedIndex';
 import { BrandingTab } from './admin/Branding';
 import { PolicyTab } from './admin/Policy';
 import { StructureTab } from './admin/Structure';
-import { inputToIso, zonedInputValue } from '../hospitalTime';
+import { BlockReasonsTab } from './admin/BlockReasons';
+import { RoomTypesTab } from './admin/RoomTypes';
 
 interface Props {
   boot: Bootstrap;
   user: { role: string };
 }
 
-type Tab = 'branding' | 'policy' | 'structure' | 'bands' | 'compatibility' | 'users' | 'blocks' | 'audit';
+type Tab =
+  | 'branding'
+  | 'policy'
+  | 'structure'
+  | 'bands'
+  | 'compatibility'
+  | 'users'
+  | 'blockReasons'
+  | 'roomTypes'
+  | 'audit';
 
 const TABS: Tab[] = [
   'branding',
@@ -30,7 +44,8 @@ const TABS: Tab[] = [
   'bands',
   'compatibility',
   'users',
-  'blocks',
+  'blockReasons',
+  'roomTypes',
   'audit',
 ];
 
@@ -66,7 +81,8 @@ export function AdminPage({ boot, user }: Props) {
       {tab === 'bands' && <BandsTab boot={boot} />}
       {tab === 'compatibility' && <CompatibilityTab boot={boot} />}
       {tab === 'users' && <UsersTab />}
-      {tab === 'blocks' && <BlocksTab boot={boot} />}
+      {tab === 'blockReasons' && <BlockReasonsTab />}
+      {tab === 'roomTypes' && <RoomTypesTab />}
       {tab === 'audit' && <AuditTab />}
     </>
   );
@@ -345,91 +361,6 @@ function UsersTab() {
           })}
         </tbody>
       </table>
-    </div>
-  );
-}
-
-function BlocksTab({ boot }: { boot: Bootstrap }) {
-  const { t } = useTranslation();
-  const { all: allBeds } = useBedIndex();
-  const [kind, setKind] = useState('maintenance');
-  const [bedId, setBedId] = useState('');
-  // A block that starts at the hospital's "now", not the browser's or UTC's.
-  const tz = boot.hospital?.timezone;
-  const [starts, setStarts] = useState(() => zonedInputValue(tz));
-  const [ends, setEnds] = useState('');
-  const [reason, setReason] = useState('');
-  const [error, setError] = useState<string | null>(null);
-  const [placed, setPlaced] = useState<string | null>(null);
-
-  const beds = allBeds().map(([id, info]) => ({
-    id,
-    label: `${info.label} — ${info.unitName}`,
-  }));
-
-  async function place() {
-    setError(null);
-    try {
-      const res = await api.admin.createBlock({
-        bed_id: bedId,
-        kind,
-        starts_at: inputToIso(starts, tz),
-        ends_at: ends ? new Date(ends).toISOString() : null,
-        reason: reason || null,
-      });
-      setPlaced(res.id);
-    } catch (e) {
-      setError(e instanceof ApiError ? e.message : String(e));
-    }
-  }
-
-  return (
-    <div className="card">
-      {error && <p className="error-text">{error}</p>}
-      {placed && <p className="ok-text">{placed}</p>}
-
-      <div className="grid-controls">
-        <div>
-          <label>{t('admin.blocks.kind')}</label>
-          <select value={kind} onChange={(e) => setKind(e.target.value)}>
-            {['maintenance', 'cleaning', 'out_of_service', 'buffer'].map((k) => (
-              <option key={k} value={k}>
-                {t(`admin.blocks.kinds.${k}`)}
-              </option>
-            ))}
-          </select>
-        </div>
-        <div>
-          <label>{t('admin.blocks.bed')}</label>
-          <select value={bedId} onChange={(e) => setBedId(e.target.value)}>
-            <option value="">—</option>
-            {beds.map((b) => (
-              <option key={b.id} value={b.id}>
-                {b.label}
-              </option>
-            ))}
-          </select>
-        </div>
-        <div>
-          <label>{t('admin.blocks.starts')}</label>
-          <input type="datetime-local" value={starts} onChange={(e) => setStarts(e.target.value)} />
-        </div>
-        <div>
-          <label>{t('admin.blocks.ends')}</label>
-          <input type="datetime-local" value={ends} onChange={(e) => setEnds(e.target.value)} />
-        </div>
-      </div>
-      <div style={{ marginTop: '0.6rem' }}>
-        <label>
-          {t('common.reason')} <span className="muted">({t('common.optional')})</span>
-        </label>
-        <input value={reason} onChange={(e) => setReason(e.target.value)} />
-      </div>
-      <div className="row" style={{ marginTop: '0.8rem' }}>
-        <button className="primary" disabled={!bedId} onClick={() => void place()}>
-          {t('admin.blocks.add')}
-        </button>
-      </div>
     </div>
   );
 }

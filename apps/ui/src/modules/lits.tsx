@@ -13,6 +13,7 @@ import { Navigate, Route, Routes } from 'react-router-dom';
 import { CockpitPage } from '../pages/Cockpit';
 import { EntriesPage } from '../pages/Entries';
 import { ExitsPage } from '../pages/Exits';
+import { BlocksPage } from '../pages/Blocks';
 import { PlanningPage } from '../pages/Planning';
 import { AvailabilityPage } from '../pages/Availability';
 import { ForecastPage } from '../pages/Forecast';
@@ -27,6 +28,7 @@ export function LitsModule({ boot, user }: ModulePageProps) {
       <Route path="cockpit" element={<CockpitPage boot={boot} user={user} />} />
       <Route path="entries" element={<EntriesPage boot={boot} user={user} />} />
       <Route path="exits" element={<ExitsPage boot={boot} user={user} />} />
+      <Route path="blocks" element={<BlocksPage boot={boot} user={user} />} />
       <Route path="planning" element={<PlanningPage boot={boot} user={user} />} />
       <Route path="availability" element={<AvailabilityPage boot={boot} user={user} />} />
       <Route path="forecast" element={<ForecastPage boot={boot} user={user} />} />

@@ -74,7 +74,7 @@ export function PlanningPage({ boot }: Props) {
           <table className="gantt">
             <thead>
               <tr>
-                <th className="sticky">{t('admin.blocks.bed')}</th>
+                <th className="sticky">{t('common.bed')}</th>
                 {data.rows[0]?.cells.map((c) => (
                   <th key={c.day} style={{ textAlign: 'center' }}>
                     {new Date(c.day).toLocaleDateString(i18n.language, {

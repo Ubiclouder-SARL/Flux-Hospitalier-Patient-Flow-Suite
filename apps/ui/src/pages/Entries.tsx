@@ -13,11 +13,28 @@
  * never what the rules enforce — a backdated admission can still be put in a
  * bed that was occupied at that hour, so the evaluate/acknowledge pass still
  * runs over it in full.
+ *
+ * The bed itself can be reached two ways. The suggestion engine ranks what it
+ * thinks fits, and that stays the default because it is right more often than
+ * not. But a ranking is advice, and a ward sometimes knows better: the frame
+ * under the window, the bed two doors down from the spouse already admitted.
+ * Manual mode lets the operator point at any bed in the périmètre. It bypasses
+ * nothing — `admit` runs the same rule matrix over a hand-picked bed as over a
+ * suggested one, with the `no_double_booking` constraint behind that. Manual
+ * means unadvised, not unverified.
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { api, ApiError } from '../api';
-import type { AvailableBed, Bootstrap, Evaluation, MobilityLevel, PatientView } from '../types';
+import type {
+  AvailableBed,
+  BedState,
+  Bootstrap,
+  Evaluation,
+  MobilityLevel,
+  PatientView,
+  UnitBoard,
+} from '../types';
 import { CheckDialog } from '../components/CheckDialog';
 import { FilterBar } from '../components/FilterBar';
 import { MobilityBadge, MobilitySelect } from '../components/MobilitySelect';
@@ -31,6 +48,35 @@ interface Props {
 }
 
 type CurrentUserLike = { role: string };
+
+/**
+ * A bed the operator has pointed at, from either source.
+ *
+ * The suggestion engine and the ward board describe the same frame in two
+ * different shapes. The admission only ever needs the id, so both are folded
+ * into this small type rather than carried as a union: a hand-picked bed then
+ * travels the exact same evaluate/commit path as a suggested one, instead of a
+ * parallel one that can drift away from it.
+ */
+interface BedChoice {
+  bed_id: string;
+  label: string;
+  /** Where it is, for the line the operator confirms against: room · unit. */
+  where: string;
+  /** Known in manual mode. The engine only ever offers free beds. */
+  state?: BedState;
+  /** Whoever is in it right now, so a hand-pick is made with eyes open. */
+  occupant?: string | null;
+}
+
+function fromAvailableBed(b: AvailableBed): BedChoice {
+  return {
+    bed_id: b.bed_id,
+    label: b.bed_label,
+    where: `${b.room_label} · ${b.unit_name}`,
+    state: 'free',
+  };
+}
 
 /**
  * The blank new-dossier form.
@@ -68,7 +114,15 @@ export function EntriesPage({ boot }: Props) {
   const [patients, setPatients] = useState<PatientView[]>([]);
   const [patient, setPatient] = useState<PatientView | null>(null);
   const [beds, setBeds] = useState<AvailableBed[]>([]);
-  const [bed, setBed] = useState<AvailableBed | null>(null);
+  const [bed, setBed] = useState<BedChoice | null>(null);
+  // 'suggested' is the engine's ranked list. 'manual' is every bed in the
+  // périmètre whatever its state, so the operator can name the frame they
+  // actually want. The mode changes where the bed comes from, never what gets
+  // checked against it.
+  const [bedMode, setBedMode] = useState<'suggested' | 'manual'>('suggested');
+  const [manualUnits, setManualUnits] = useState<UnitBoard[]>([]);
+  const [manualQuery, setManualQuery] = useState('');
+  const [manualLoading, setManualLoading] = useState(false);
   // The admission time the operator is looking at is hospital wall-clock, not
   // the browser's and not UTC. Seeding from `toISOString()` wrote UTC into a
   // field read back as local, so a backdated admission west of Greenwich
@@ -136,6 +190,30 @@ export function EntriesPage({ boot }: Props) {
     [scope, boot],
   );
 
+  // The ward as it will look at the moment of this admission, not as it looks
+  // while the form happens to be open. Reading the live board to place someone
+  // for tomorrow is how a ward points at a bed its last occupant has not yet
+  // left, so the manual picker is asked at the admission's own hour and the
+  // rule matrix judges the bed there.
+  const loadManualBeds = useCallback(async () => {
+    setManualLoading(true);
+    try {
+      const allowed = new Set(scopeUnitIds(scope, boot));
+      const board = await api.cockpit(inputToIso(startRef.current, tz));
+      setManualUnits(board.boards.filter((u) => allowed.has(u.unit_id)));
+    } catch (e) {
+      setError(String(e));
+    } finally {
+      setManualLoading(false);
+    }
+  }, [scope, boot, tz]);
+
+  // Fetched on entering manual mode rather than up front: it may never be used,
+  // and a whole ward board is not something to pull on every page load.
+  useEffect(() => {
+    if (bedMode === 'manual') void loadManualBeds();
+  }, [bedMode, loadManualBeds]);
+
   // Picking a patient and moving the périmètre both drive the same query, so
   // the offered beds follow the scope without the user re-picking anyone.
   useEffect(() => {
@@ -152,6 +230,43 @@ export function EntriesPage({ boot }: Props) {
   // list actually shows, so the strip never quotes a number the user cannot
   // see under it.
   const offeredUnits = useMemo(() => new Set(beds.map((b) => b.unit_id)).size, [beds]);
+
+  // Grouped by unit then room, because a hand-pick is made by walking the ward
+  // in your head — « CAR, chambre 12, le lit du fond » — not by scanning a
+  // flat list of a hundred and twenty-nine labels looking for one of them.
+  const manualGroups = useMemo(() => {
+    const q = manualQuery.trim().toLowerCase();
+    const groups: {
+      unitId: string;
+      unitLabel: string;
+      rooms: { roomId: string; roomLabel: string; beds: BedChoice[] }[];
+    }[] = [];
+    for (const u of manualUnits) {
+      const rooms: { roomId: string; roomLabel: string; beds: BedChoice[] }[] = [];
+      for (const r of u.rooms) {
+        const beds = r.beds.filter((b) => !q || `${b.label} ${r.label} ${u.name} ${u.code}`.toLowerCase().includes(q));
+        if (beds.length === 0) continue;
+        rooms.push({
+          roomId: r.room_id,
+          roomLabel: r.label,
+          beds: beds.map((b) => ({
+            bed_id: b.bed_id,
+            label: b.label,
+            where: `${r.label} · ${u.name}`,
+            state: b.state,
+            occupant: b.patient?.display ?? null,
+          })),
+        });
+      }
+      if (rooms.length > 0) groups.push({ unitId: u.unit_id, unitLabel: `${u.code} — ${u.name}`, rooms });
+    }
+    return groups;
+  }, [manualUnits, manualQuery]);
+
+  const manualCount = useMemo(
+    () => manualGroups.reduce((n, g) => n + g.rooms.reduce((m, r) => m + r.beds.length, 0), 0),
+    [manualGroups],
+  );
 
   // The fields the server will not accept without. Marking them here keeps the
   // submit button honest instead of letting a 400 arrive to explain it.
@@ -239,6 +354,10 @@ export function EntriesPage({ boot }: Props) {
       setPatient(null);
       setBed(null);
       setBeds([]);
+      // Back to the engine's list for the next one. Manual mode was an answer
+      // to this admission, not a standing setting for the shift.
+      setBedMode('suggested');
+      setManualQuery('');
       // The next admission is a fresh one. A leftover "already happened"
       // would quietly mislabel it.
       setPastEntry(false);
@@ -259,8 +378,9 @@ export function EntriesPage({ boot }: Props) {
       <FilterBar
         onRefresh={() => {
           if (patient) void loadBeds(patient);
+          if (bedMode === 'manual') void loadManualBeds();
         }}
-        busy={busy}
+        busy={busy || manualLoading}
       >
         <ScopePicker boot={boot} value={scope} onChange={setScope} id="ent-scope" />
       </FilterBar>
@@ -295,11 +415,15 @@ export function EntriesPage({ boot }: Props) {
           </table>
         )}
 
-        {/* Nobody matches, and the search box is not the end of it. The offer is
-            made only once the query is long enough to have been a real try. */}
-        {!patient && !creating && query.trim().length >= 2 && patients.length === 0 && (
+        {/* Nobody matching is not the end of the road, and neither is not having
+            looked. An admission can start from a bed, or from a walk-in with no
+            record anywhere in the house, so opening a dossier is offered whether
+            or not a search was ever tried. */}
+        {!patient && !creating && (
           <div style={{ marginTop: '0.75rem' }}>
-            <p className="muted">{t('entries.noMatch')}</p>
+            {query.trim().length >= 2 && patients.length === 0 && (
+              <p className="muted">{t('entries.noMatch')}</p>
+            )}
             <button onClick={() => setCreating(true)}>{t('entries.createPatient')}</button>
           </div>
         )}
@@ -517,58 +641,163 @@ export function EntriesPage({ boot }: Props) {
             </div>
           </div>
 
-          <h3 style={{ marginTop: '1rem' }}>{t('entries.suggestedBeds')}</h3>
-          {beds.length > 0 && (
-            <SummaryStrip
-              stats={[
-                { value: beds.length, label: t('entries.bedsOffered') },
-                { value: offeredUnits, label: t('entries.unitsOffered') },
-              ]}
-            />
+          <h3 style={{ marginTop: '1rem' }}>{t('entries.pickBed')}</h3>
+
+          {/* Two ways to the same commit. The engine's ranking is the default
+              because it is right more often than a person guessing; manual is
+              there for the times the ward knows something the matrix does not.
+              Both end at the same evaluate/acknowledge pass. */}
+          <div className="tabs">
+            <button
+              type="button"
+              className={bedMode === 'suggested' ? 'active' : ''}
+              onClick={() => setBedMode('suggested')}
+            >
+              {t('entries.modeSuggested')}
+              {beds.length > 0 ? ` (${beds.length})` : ''}
+            </button>
+            <button
+              type="button"
+              className={bedMode === 'manual' ? 'active' : ''}
+              onClick={() => setBedMode('manual')}
+            >
+              {t('entries.modeManual')}
+            </button>
+          </div>
+
+          {bedMode === 'suggested' && (
+            <>
+              {beds.length > 0 && (
+                <SummaryStrip
+                  stats={[
+                    { value: beds.length, label: t('entries.bedsOffered') },
+                    { value: offeredUnits, label: t('entries.unitsOffered') },
+                  ]}
+                />
+              )}
+              {beds.length === 0 ? (
+                <div className="empty">
+                  {t('entries.noBedSuggested')}{' '}
+                  <button type="button" className="link" onClick={() => setBedMode('manual')}>
+                    {t('entries.tryManual')}
+                  </button>
+                </div>
+              ) : (
+                <table>
+                  <thead>
+                    <tr>
+                      <th>{t('common.bed')}</th>
+                      <th>{t('common.of')}</th>
+                      <th>{t('common.grade')}</th>
+                      <th />
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {beds.map((b) => (
+                      <tr key={b.bed_id}>
+                        <td>
+                          <label style={{ marginBottom: 0, cursor: 'pointer' }}>
+                            <input
+                              type="radio"
+                              name="bed"
+                              style={{ width: 'auto', marginRight: '0.4rem' }}
+                              checked={bed?.bed_id === b.bed_id}
+                              onChange={() => setBed(fromAvailableBed(b))}
+                            />
+                            {b.bed_label}
+                          </label>
+                        </td>
+                        <td className="muted">
+                          {b.room_label} · {b.unit_name}
+                        </td>
+                        <td>{b.grade}</td>
+                        <td>
+                          {b.frees_at && (
+                            <span className="muted">
+                              {t('availability.freesAt')}{' '}
+                              {new Date(b.frees_at).toLocaleDateString()}
+                            </span>
+                          )}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              )}
+            </>
           )}
-          {beds.length === 0 ? (
-            <div className="empty">{t('entries.noBedSuggested')}</div>
-          ) : (
-            <table>
-              <thead>
-                <tr>
-                  <th>{t('admin.blocks.bed')}</th>
-                  <th>{t('common.of')}</th>
-                  <th>{t('common.grade')}</th>
-                  <th />
-                </tr>
-              </thead>
-              <tbody>
-                {beds.map((b) => (
-                  <tr key={b.bed_id}>
-                    <td>
-                      <label style={{ marginBottom: 0, cursor: 'pointer' }}>
-                        <input
-                          type="radio"
-                          name="bed"
-                          style={{ width: 'auto', marginRight: '0.4rem' }}
-                          checked={bed?.bed_id === b.bed_id}
-                          onChange={() => setBed(b)}
-                        />
-                        {b.bed_label}
-                      </label>
-                    </td>
-                    <td className="muted">
-                      {b.room_label} · {b.unit_name}
-                    </td>
-                    <td>{b.grade}</td>
-                    <td>
-                      {b.frees_at && (
-                        <span className="muted">
-                          {t('availability.freesAt')}{' '}
-                          {new Date(b.frees_at).toLocaleDateString()}
-                        </span>
-                      )}
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
+
+          {bedMode === 'manual' && (
+            <>
+              <input
+                value={manualQuery}
+                onChange={(e) => setManualQuery(e.target.value)}
+                placeholder={t('entries.manualSearchPlaceholder')}
+                style={{ marginBottom: '0.7rem' }}
+              />
+              {manualLoading && <div className="muted">{t('common.loading')}</div>}
+              {!manualLoading && manualCount === 0 && (
+                <div className="empty">{t('entries.noBedsInScope')}</div>
+              )}
+              {!manualLoading && manualCount > 0 && (
+                <div className="manual-pick">
+                  {manualGroups.map((g) => (
+                    <div key={g.unitId} className="manual-unit">
+                      <div className="manual-unit-head">{g.unitLabel}</div>
+                      {g.rooms.map((r) => (
+                        <div key={r.roomId} className="manual-room">
+                          <span className="manual-room-label">{r.roomLabel}</span>
+                          <div className="tag-list">
+                            {r.beds.map((b) => (
+                              <label
+                                key={b.bed_id}
+                                className={`manual-bed${
+                                  bed?.bed_id === b.bed_id ? ' selected' : ''
+                                }`}
+                              >
+                                <input
+                                  type="radio"
+                                  name="bed"
+                                  checked={bed?.bed_id === b.bed_id}
+                                  onChange={() => setBed(b)}
+                                />
+                                <span>{b.label}</span>
+                                {b.state && (
+                                  <span className={`bed-chip ${b.state}`}>
+                                    {t(`bed.${b.state}`)}
+                                  </span>
+                                )}
+                                {b.occupant && <span className="muted">{b.occupant}</span>}
+                              </label>
+                            ))}
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  ))}
+                </div>
+              )}
+            </>
+          )}
+
+          {/* Saying out loud what was pointed at, and whether it is free. The
+              evaluation will say it too, but a beat later and as a refusal;
+              this way the operator sees it while it is still their own choice. */}
+          {bed && (
+            <p
+              className="muted"
+              style={
+                bed.state && bed.state !== 'free' ? { color: 'var(--severity-warn)' } : undefined
+              }
+            >
+              {bed.state && bed.state !== 'free'
+                ? t('entries.manualNotFree', {
+                    bed: bed.label,
+                    state: t(`bed.${bed.state}`),
+                    where: bed.where,
+                  })
+                : t('entries.bedChosen', { bed: bed.label, where: bed.where })}
+            </p>
           )}
 
           <div className="row" style={{ marginTop: '1rem', justifyContent: 'flex-end' }}>
