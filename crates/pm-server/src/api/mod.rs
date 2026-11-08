@@ -4,8 +4,10 @@ pub mod admin;
 pub mod auth_routes;
 pub mod blocks;
 pub mod board;
+pub mod export;
 pub mod forecast;
 pub mod hygiene;
+pub mod import;
 pub mod materiel;
 pub mod patients;
 pub mod providers;
@@ -181,6 +183,11 @@ pub fn router(state: AppState) -> Router {
         .nest("/api/visites", visites::routes())
         .nest("/api/admin", admin::routes())
         .nest("/api/admin", settings::admin_routes())
+        // Both must sit above the /api/{*rest} catch-all below, or every
+        // export and import request is swallowed by the JSON 404 before it
+        // ever reaches these handlers.
+        .nest("/api", export::routes())
+        .nest("/api", import::routes())
         .route("/api/{*rest}", axum::routing::any(api_not_found))
         .fallback(crate::web::serve_frontend)
         .with_state(state)
