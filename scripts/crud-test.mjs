@@ -572,7 +572,12 @@ async function main() {
   // =====================================================================
   group('stays');
   await it('evaluate a placement without writing', async () => {
-    ctx.admitBed = await freeBedFor(ctx.start, ctx.end);
+    // Sourced from the evaluator, not the availability sort: a free bed in a
+    // same-sex room already holding someone of the other sex is free *and*
+    // forbidden, and `sex_mismatch` is admin-only, so a coordinator cannot
+    // acknowledge past it.
+    const { bed, ack } = await admissibleBed(ctx.zzPatient.id, ctx.start, ctx.end);
+    ctx.admitBed = bed;
     const r = await call('coord', 'POST', '/api/stays/evaluate', {
       patient_id: ctx.zzPatient.id,
       bed_id: ctx.admitBed.bed_id,
@@ -583,9 +588,9 @@ async function main() {
     present(r.json.checks, 'checks');
     assert(
       (r.json.forbidden ?? []).length === 0,
-      `availability offered a bed the evaluator forbids: ${JSON.stringify(r.json.forbidden)}`,
+      `the evaluator offered a bed it then forbids: ${JSON.stringify(r.json.forbidden)}`,
     );
-    ctx.ackCodes = r.json.needs_acknowledgement ?? [];
+    ctx.ackCodes = r.json.needs_acknowledgement ?? ack;
   });
   await it('admit to a bed the engine says is free', async () => {
     const r = await call('coord', 'POST', '/api/stays/admit', {

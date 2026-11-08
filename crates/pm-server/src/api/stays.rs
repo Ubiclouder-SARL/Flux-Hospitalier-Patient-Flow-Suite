@@ -9,6 +9,7 @@ use axum::routing::{get, post};
 use axum::{Json, Router};
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
+use sqlx::Row as _;
 use uuid::Uuid;
 
 use pm_core::model::{Patient, StayStatus, TimeRange};
@@ -399,7 +400,26 @@ async fn discharge(
     let stay = match stay {
         Some(s) if s.status == StayStatus::Active => s,
         Some(_) => return Err(ApiError::Conflict("only an active stay can be discharged".into())),
-        None => return Err(ApiError::NotFound("stay not found".into())),
+        // The snapshot only carries planned and active stays, so a miss here
+        // does not mean the stay does not — it may well be sitting in the
+        // table completed. Answering "not found" to a second discharge tells
+        // the ward the record was never there, when what they need to know is
+        // that it already happened. Ask the table before claiming.
+        None => {
+            let known: Option<String> = sqlx::query("SELECT status::text FROM stays WHERE id = $1")
+                .bind(id)
+                .fetch_optional(&state.pool)
+                .await?
+                .map(|r| r.get(0));
+            match known {
+                Some(status) => {
+                    return Err(ApiError::Conflict(format!(
+                        "only an active stay can be discharged (this one is {status})"
+                    )))
+                }
+                None => return Err(ApiError::NotFound("stay not found".into())),
+            }
+        }
     };
 
     let mut tx = state.pool.begin().await?;
