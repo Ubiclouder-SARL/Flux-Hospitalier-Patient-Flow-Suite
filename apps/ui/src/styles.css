@@ -123,6 +123,21 @@ button.ghost {
   border-color: transparent;
 }
 
+/* A destructive action that should not compete with the primary button for
+   attention, but must still read as the one that removes something: red on
+   transparent rather than a solid block. `button.ghost` alone would wash the
+   colour out, so the danger tint is restated here. */
+button.ghost.danger {
+  background: transparent;
+  border-color: var(--severity-block);
+  color: var(--severity-block);
+}
+
+button.ghost.danger:hover:not(:disabled) {
+  background: var(--severity-block);
+  color: #fff;
+}
+
 input,
 select,
 textarea {
@@ -499,8 +514,12 @@ a {
 
 /* ---- bed tiles ---- */
 
+/* Each unit's bed grid is a card (the `card` class carries the surface). The
+   old bare layout used a 1.5rem bottom margin; with the card surface the
+   `.card + .card` rule spaces consecutive units, so the margin is dropped
+   to avoid stacking the two. */
 .unit-board {
-  margin-bottom: 1.5rem;
+  margin-bottom: 0;
 }
 
 .unit-head {
@@ -971,6 +990,11 @@ tbody tr:hover {
   border: 1px solid var(--border);
   border-radius: var(--radius);
   background: var(--surface);
+  /* Same lift as `.card`. The wrap already carries the border, radius and
+     surface; the shadow is the one thing that made it read flatter than the
+     carded content elsewhere. Padding is deliberately left off so the sticky
+     first column stays flush against the left edge while scrolling. */
+  box-shadow: var(--shadow);
 }
 
 table.gantt {
@@ -2022,6 +2046,56 @@ tr.has-orders {
 }
 .meal-stat.warn b {
   color: var(--severity-warn);
+}
+
+/* The bulk action bar. It only exists while something is selected, so when it
+   appears it should read as a mode the ward has entered — a raised strip with
+   the count, the shared choice and the actions, in the order the hand moves:
+   how many, what to give them, then do it / undo it / back out. */
+.bulk-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 0.6rem 0.9rem;
+  margin-bottom: 0.9rem;
+  padding: 0.7rem 1rem;
+  background: var(--surface);
+  border: 1px solid var(--accent);
+  border-left: 4px solid var(--accent);
+  border-radius: var(--radius);
+  box-shadow: var(--shadow);
+}
+
+.bulk-count {
+  align-self: center;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  color: var(--accent);
+  white-space: nowrap;
+}
+
+.bulk-bar button {
+  align-self: flex-end;
+  width: auto;
+  padding: 0.35rem 0.8rem;
+  font-size: 0.85rem;
+  white-space: nowrap;
+}
+
+/* The selection column is a checkbox, not a field: it should be as narrow as
+   the box and sit centred so the column reads as a handle, not a data cell. */
+table.meal-orders th.bulk-col,
+table.meal-orders td.bulk-col {
+  width: 1%;
+  padding-left: 0.7rem;
+  padding-right: 0.2rem;
+  text-align: center;
+}
+table.meal-orders td.bulk-col input[type='checkbox'] {
+  width: 1.05rem;
+  height: 1.05rem;
+  margin: 0;
+  cursor: pointer;
 }
 
 /* Rows that are already on the sheet read as settled; the ones that are not

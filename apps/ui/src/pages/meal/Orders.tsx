@@ -68,6 +68,13 @@ export function MealOrdersPage({ boot }: Props) {
   const [onlyMissing, setOnlyMissing] = useState(false);
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [note, setNote] = useState<string | null>(null);
+
+  // Bulk: the ward selects a set of patients and gives them all the same
+  // choice in one action, instead of clicking place down the column.
+  const [selected, setSelected] = useState<Set<string>>(new Set());
+  const [bulkOption, setBulkOption] = useState('standard');
+  const [bulkBusy, setBulkBusy] = useState(false);
 
   const load = useCallback(async () => {
     try {
@@ -127,11 +134,23 @@ export function MealOrdersPage({ boot }: Props) {
 
   const visible = onlyMissing ? roster.filter((s) => !orderFor.get(s.id)) : roster;
 
+  // The menu's own `standard` is the default choice, not a separate empty
+  // option. Writing NULL for "no choice" is what made the kitchen show two
+  // `standard` lines with the count split between them: the menu's explicit
+  // `standard` and the empty selection are the same tray but grouped apart.
+  // Defaulting to the real code keeps one bucket.
+  function defaultOptionCode(unitId: string): string {
+    const menu = menuFor(unitId);
+    if (!menu || menu.options.length === 0) return '';
+    if (menu.options.some((o) => o.code === 'standard')) return 'standard';
+    return menu.options[0].code;
+  }
+
   function draftFor(s: StayView): Draft {
     const d = drafts[s.id];
     if (d) return d;
     const o = orderFor.get(s.id);
-    return { option_code: o?.option_code ?? '', note: o?.note ?? '' };
+    return { option_code: o?.option_code ?? defaultOptionCode(s.unit_id), note: o?.note ?? '' };
   }
 
   function isDirty(s: StayView): boolean {
@@ -173,6 +192,88 @@ export function MealOrdersPage({ boot }: Props) {
       setError(String(e));
     } finally {
       setBusy(null);
+    }
+  }
+
+  function toggleSelected(id: string) {
+    setSelected((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  }
+
+  const allVisibleSelected =
+    visible.length > 0 && visible.every((s) => selected.has(s.id));
+
+  function toggleSelectAll() {
+    setSelected((prev) => {
+      if (visible.every((s) => prev.has(s.id))) {
+        const next = new Set(prev);
+        for (const s of visible) next.delete(s.id);
+        return next;
+      }
+      const next = new Set(prev);
+      for (const s of visible) next.add(s.id);
+      return next;
+    });
+  }
+
+  // The bulk choice list is the union of the options across the selected
+  // patients' menus, so a batch spanning units still offers every regime any
+  // of them can actually be served.
+  const bulkOptions = useMemo(() => {
+    const byCode = new Map<string, string>();
+    for (const s of visible) {
+      if (!selected.has(s.id)) continue;
+      for (const opt of menuFor(s.unit_id)?.options ?? []) {
+        if (!byCode.has(opt.code)) byCode.set(opt.code, opt.label);
+      }
+    }
+    return [...byCode.entries()].map(([code, label]) => ({ code, label }));
+  }, [visible, selected, menuFor]);
+
+  async function bulkApply() {
+    if (selected.size === 0) return;
+    setBulkBusy(true);
+    try {
+      const res = await api.repas.ordersBulk({
+        stay_ids: [...selected],
+        date,
+        meal,
+        action: 'set',
+        option_code: bulkOption || null,
+      });
+      setNote(t('meal.orders.bulkApplied', { count: res.done }));
+      setSelected(new Set());
+      setError(null);
+      await load();
+    } catch (e) {
+      setError(String(e));
+    } finally {
+      setBulkBusy(false);
+    }
+  }
+
+  async function bulkCancel() {
+    if (selected.size === 0) return;
+    setBulkBusy(true);
+    try {
+      const res = await api.repas.ordersBulk({
+        stay_ids: [...selected],
+        date,
+        meal,
+        action: 'cancel',
+      });
+      setNote(t('meal.orders.bulkCancelled', { count: res.done }));
+      setSelected(new Set());
+      setError(null);
+      await load();
+    } catch (e) {
+      setError(String(e));
+    } finally {
+      setBulkBusy(false);
     }
   }
 
@@ -253,6 +354,43 @@ export function MealOrdersPage({ boot }: Props) {
         )}
       </div>
 
+      {note && <p className="save-note">{note}</p>}
+
+      {selected.size > 0 && (
+        <div className="bulk-bar">
+          <span className="bulk-count">
+            {t('meal.orders.selectedCount', { count: selected.size })}
+          </span>
+          <div className="filter-group">
+            <label htmlFor="bulk-option">{t('meal.orders.option')}</label>
+            <select
+              id="bulk-option"
+              value={bulkOption}
+              onChange={(e) => setBulkOption(e.target.value)}
+            >
+              {bulkOptions.map((opt) => (
+                <option key={opt.code} value={opt.code}>
+                  {opt.label}
+                </option>
+              ))}
+            </select>
+          </div>
+          <button
+            className="primary"
+            disabled={bulkBusy || bulkOptions.length === 0}
+            onClick={() => void bulkApply()}
+          >
+            {t('meal.orders.bulkApply', { count: selected.size })}
+          </button>
+          <button className="ghost danger" disabled={bulkBusy} onClick={() => void bulkCancel()}>
+            {t('meal.orders.bulkCancel', { count: selected.size })}
+          </button>
+          <button className="ghost" disabled={bulkBusy} onClick={() => setSelected(new Set())}>
+            {t('meal.orders.clearSelection')}
+          </button>
+        </div>
+      )}
+
       {visible.length === 0 ? (
         <div className="card">
           <div className="empty">{t('meal.orders.empty')}</div>
@@ -262,6 +400,14 @@ export function MealOrdersPage({ boot }: Props) {
           <table className="meal-orders">
             <thead>
               <tr>
+                <th className="bulk-col">
+                  <input
+                    type="checkbox"
+                    aria-label={t('meal.orders.selectAll')}
+                    checked={allVisibleSelected}
+                    onChange={toggleSelectAll}
+                  />
+                </th>
                 <th>{t('meal.orders.patient')}</th>
                 <th>{t('meal.orders.where')}</th>
                 <th>{t('meal.orders.option')}</th>
@@ -279,6 +425,14 @@ export function MealOrdersPage({ boot }: Props) {
                 const label = beds.get(s.bed_id);
                 return (
                   <tr key={s.id} className={live ? 'ordered' : 'unordered'}>
+                    <td className="bulk-col">
+                      <input
+                        type="checkbox"
+                        aria-label={t('meal.orders.selectPatient', { name: s.patient_name })}
+                        checked={selected.has(s.id)}
+                        onChange={() => toggleSelected(s.id)}
+                      />
+                    </td>
                     <td>
                       <strong>{s.patient_name}</strong>
                       {companionPresent(s) && (
@@ -302,7 +456,6 @@ export function MealOrdersPage({ boot }: Props) {
                             }))
                           }
                         >
-                          <option value="">{t('meal.orders.standardOption')}</option>
                           {menu.options.map((opt) => (
                             <option key={opt.code} value={opt.code}>
                               {opt.label}

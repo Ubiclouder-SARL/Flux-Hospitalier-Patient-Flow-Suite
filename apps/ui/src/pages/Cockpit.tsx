@@ -322,7 +322,7 @@ export function CockpitPage({ boot, user }: Props) {
           )}
 
           {boards.map((unit) => (
-            <section className="unit-board" key={unit.unit_id}>
+            <section className="card unit-board" key={unit.unit_id}>
               <div className="unit-head">
                 <h2>{unit.name}</h2>
                 <span className="muted">{unit.code}</span>

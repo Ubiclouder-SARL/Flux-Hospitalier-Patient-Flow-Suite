@@ -30,6 +30,7 @@ pub fn routes() -> Router<AppState> {
     Router::new()
         .route("/menus", get(list_menus).post(create_menu))
         .route("/orders", get(list_orders).post(create_order))
+        .route("/orders/bulk", post(create_orders_bulk))
         .route("/orders/{id}/status", post(order_status))
         .route("/kitchen", get(kitchen))
 }
@@ -351,6 +352,121 @@ async fn create_order(
 }
 
 #[derive(Deserialize)]
+pub struct BulkOrder {
+    pub stay_ids: Vec<Uuid>,
+    pub date: String,
+    pub meal: String,
+    /// "set" (default) places or updates the option for each stay;
+    /// "cancel" cancels the matching orders.
+    #[serde(default)]
+    pub action: Option<String>,
+    pub option_code: Option<String>,
+}
+
+/// Place, update or cancel the same option for many patients at once.
+///
+/// The ward does not want to click "place" forty times before lunch. The
+/// same upsert as the single order runs per stay, so a patient who already
+/// had an order gets it updated rather than duplicated — the unique key on
+/// (stay, date, meal) holds the line exactly as it does for a single order.
+///
+/// Stays outside the caller's units are skipped rather than failing the whole
+/// batch: a coordinator who selected the visible roster should not lose the
+/// entire action because one row drifted out of scope. The count that comes
+/// back is honest about what landed.
+async fn create_orders_bulk(
+    State(state): State<AppState>,
+    user: AuthUser,
+    Json(body): Json<BulkOrder>,
+) -> ApiResult<Json<serde_json::Value>> {
+    crate::modules::require(&user, MODULE)?;
+    ApiError::ensure(valid_meal(&body.meal), ApiError::BadRequest, "unknown meal")?;
+    ApiError::ensure(!body.stay_ids.is_empty(), ApiError::BadRequest, "no patients selected")?;
+    ApiError::ensure(
+        body.stay_ids.len() <= 500,
+        ApiError::BadRequest,
+        "too many patients at once (max 500)",
+    )?;
+    let day = parse_date(&body.date)?;
+    let action = body.action.as_deref().unwrap_or("set");
+    ApiError::ensure(
+        matches!(action, "set" | "cancel"),
+        ApiError::BadRequest,
+        "bulk action is set or cancel",
+    )?;
+
+    let mut done = 0i64;
+    let mut skipped = 0i64;
+    for stay_id in &body.stay_ids {
+        let stay: Option<(Uuid, Uuid, Option<String>, bool)> = sqlx::query_as(
+            "SELECT s.patient_id, s.unit_id, s.companion_relation, s.companion_overnight
+               FROM stays s WHERE s.id = $1",
+        )
+        .bind(stay_id)
+        .fetch_optional(&state.pool)
+        .await?;
+        let Some((patient_id, unit_id, companion_relation, companion_overnight)) = stay else {
+            skipped += 1;
+            continue;
+        };
+        if !user.can_access_unit_in(MODULE, unit_id) {
+            skipped += 1;
+            continue;
+        }
+
+        if action == "cancel" {
+            let res = sqlx::query(
+                "UPDATE meal_orders SET status = 'cancelled'
+                 WHERE stay_id = $1 AND order_date = $2 AND meal = $3 AND status <> 'cancelled'",
+            )
+            .bind(stay_id)
+            .bind(day)
+            .bind(&body.meal)
+            .execute(&state.pool)
+            .await?;
+            if res.rows_affected() > 0 {
+                done += 1;
+            }
+            continue;
+        }
+
+        // Same derived-companion rule as the single order: the kitchen must
+        // not form its own opinion about who is sleeping in the room. The
+        // menu is resolved inline so a batch spanning units lands each order
+        // against its own ward's menu for the day.
+        let companion =
+            Companion::normalise(companion_relation.as_deref(), None, companion_overnight).present();
+        let id: Uuid = sqlx::query_scalar(
+            "INSERT INTO meal_orders (id, stay_id, patient_id, unit_id, order_date, meal, menu_id,
+                                    option_code, note, companion, status)
+             VALUES ($1,$2,$3,$4,$5,$6,
+                     (SELECT m.id FROM meal_menus m
+                       WHERE m.menu_date = $5 AND m.meal = $6 AND m.unit_id = $4
+                       LIMIT 1),
+                     $7,NULL,$8,'pending')
+             ON CONFLICT (stay_id, order_date, meal)
+             DO UPDATE SET option_code = EXCLUDED.option_code,
+                          companion = EXCLUDED.companion, menu_id = EXCLUDED.menu_id
+             RETURNING id",
+        )
+        .bind(Uuid::now_v7())
+        .bind(stay_id)
+        .bind(patient_id)
+        .bind(unit_id)
+        .bind(day)
+        .bind(&body.meal)
+        .bind(body.option_code.clone())
+        .bind(companion)
+        .fetch_one(&state.pool)
+        .await?;
+        publish(&state, MODULE, "order.changed", id);
+        done += 1;
+    }
+
+    Ok(Json(serde_json::json!({ "done": done, "skipped": skipped })))
+}
+
+#[derive(Deserialize)]
 pub struct StatusBody {
     pub status: String,
 }
@@ -395,8 +511,14 @@ async fn kitchen(
     // companion is a second person sitting down, so an order carrying the
     // companion flag is two trays; counting rows here would leave the kitchen
     // short by exactly the number of parents who stayed overnight.
-    let rows: Vec<(Option<Uuid>, String, String, Option<String>, i64, i64)> = sqlx::query_as(
-        "SELECT o.unit_id, u.name, o.meal, o.option_code,
+    //
+    // The option is coalesced to 'standard' inside the GROUP BY, not after
+    // it. A NULL option and an explicit 'standard' are the same tray for the
+    // kitchen, but Postgres groups NULL into its own bucket, so coalescing
+    // after the fact produced two `standard` lines with the count split
+    // between them. Coalescing before grouping merges them.
+    let rows: Vec<(Option<Uuid>, String, String, String, i64, i64)> = sqlx::query_as(
+        "SELECT o.unit_id, u.name, o.meal, coalesce(o.option_code, 'standard') AS option_code,
                 count(*) FILTER (WHERE o.status = 'pending')
                   + count(*) FILTER (WHERE o.status = 'pending' AND o.companion) AS pending,
                 count(*) FILTER (WHERE o.status = 'prepared')
@@ -407,7 +529,7 @@ async fn kitchen(
             AND ($2::text IS NULL OR o.meal = $2)
             AND ($3::uuid[] IS NULL OR o.unit_id IS NULL OR o.unit_id = ANY($3))
             AND o.status <> 'cancelled'
-          GROUP BY o.unit_id, u.name, o.meal, o.option_code
+          GROUP BY o.unit_id, u.name, o.meal, coalesce(o.option_code, 'standard')
           ORDER BY u.name, o.meal",
     )
     .bind(day)
@@ -437,10 +559,7 @@ async fn kitchen(
         entry.prepared += prepared;
         // The companion tray counts toward the total: it is a tray.
         entry.trays += pending + prepared;
-        entry.options.push(OptionCount {
-            code: option.unwrap_or_else(|| "standard".into()),
-            count: pending + prepared,
-        });
+        entry.options.push(OptionCount { code: option, count: pending + prepared });
     }
 
     Ok(Json(units))

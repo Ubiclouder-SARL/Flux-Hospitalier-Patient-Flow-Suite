@@ -291,6 +291,22 @@ export const api = {
       option_code?: string | null;
       note?: string | null;
     }) => request<MealOrder>('/api/repas/orders', { method: 'POST', body: JSON.stringify(body) }),
+    /**
+     * Bulk place/update/cancel the same option for many patients at once.
+     * `action` is "set" (default) or "cancel". Stays outside the caller's
+     * units are skipped; the response reports how many landed.
+     */
+    ordersBulk: (body: {
+      stay_ids: string[];
+      date: string;
+      meal: string;
+      action?: 'set' | 'cancel';
+      option_code?: string | null;
+    }) =>
+      request<{ done: number; skipped: number }>('/api/repas/orders/bulk', {
+        method: 'POST',
+        body: JSON.stringify(body),
+      }),
     setOrderStatus: (id: string, status: string) =>
       request<{ ok: boolean }>(`/api/repas/orders/${id}/status`, {
         method: 'POST',
