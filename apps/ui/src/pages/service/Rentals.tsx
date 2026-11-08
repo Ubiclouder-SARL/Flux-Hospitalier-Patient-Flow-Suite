@@ -15,15 +15,16 @@
  * Rates, deposits and the finance export are deliberately absent: they are a
  * decision on top of a working custody cycle, not a precondition for one.
  */
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { Fragment, useCallback, useEffect, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { api } from '../../api';
 import { useLive } from '../../hooks/useLive';
 import { liveMatcher } from '../../modules';
 import { Icon } from '../../components/Icon';
 import { StayPicker } from '../../components/StayPicker';
+import { MobilityBadge } from '../../components/MobilitySelect';
 import { useBedIndex } from '../../hooks/useBedIndex';
-import type { Bootstrap, PoolLine, PoolUnit, ServiceLoan, StayView } from '../../types';
+import type { Bootstrap, MobilityLevel, PoolLine, PoolUnit, ServiceLoan, StayView } from '../../types';
 import { FilterBar } from '../../components/FilterBar';
 import { ScopePicker, unitInScope } from '../../components/ScopePicker';
 import { SummaryStrip } from '../../components/SummaryStrip';
@@ -39,6 +40,46 @@ interface Props {
  */
 const POOL_KINDS = ['bz_companion', 'fridge', 'microwave', 'tv', 'wheelchair'];
 
+/**
+ * A transport awaiting human confirmation: the trip is pre-filled from the
+ * loan and the patient's current stay, and nothing reaches the API until the
+ * operator confirms it.
+ */
+interface TransportProposal {
+  loanId: string;
+  patientId: string;
+  patientName: string;
+  stayId: string;
+  mobility: MobilityLevel;
+  fromUnitId: string;
+  fromUnitName: string;
+  toUnitId: string;
+  toUnitName: string;
+  scheduledAt: string;
+  reason: string;
+}
+
+/**
+ * The transport case for a loan: the patient's current unit — their active
+ * stay's unit — against the unit the loan is tied to. Null when either end
+ * is unresolvable, when the item is already back, when the two units
+ * already match, or when the origin would sit outside the visible
+ * périmètre. Never guess: no case, no affordance.
+ */
+function transportCase(
+  l: ServiceLoan,
+  currentUnit: Map<string, StayView>,
+  scope: string,
+  boot: Bootstrap,
+): { stay: StayView; fromUnitId: string; toUnitId: string } | null {
+  if (l.state === 'returned') return null;
+  if (!l.patient_id || !l.unit_id) return null;
+  const stay = currentUnit.get(l.patient_id);
+  if (!stay?.unit_id || stay.unit_id === l.unit_id) return null;
+  if (!unitInScope(scope, stay.unit_id, boot)) return null;
+  return { stay, fromUnitId: stay.unit_id, toUnitId: l.unit_id };
+}
+
 export function ServiceRentalsPage({ boot }: Props) {
   const { t } = useTranslation();
   const [loans, setLoans] = useState<ServiceLoan[]>([]);
@@ -50,6 +91,11 @@ export function ServiceRentalsPage({ boot }: Props) {
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [note, setNote] = useState<string | null>(null);
+
+  // The transport proposal awaiting confirmation, and the rows already
+  // proposed so the button never offers a duplicate.
+  const [proposal, setProposal] = useState<TransportProposal | null>(null);
+  const [proposed, setProposed] = useState<Record<string, boolean>>({});
 
   const [assetId, setAssetId] = useState('');
   const [stayId, setStayId] = useState('');
@@ -117,6 +163,19 @@ export function ServiceRentalsPage({ boot }: Props) {
     [scopedLoans],
   );
 
+  // The patient's current unit is their active stay's unit. The stays list
+  // is already loaded for the picker, so the pairing costs no extra request.
+  const currentUnitByPatient = useMemo(() => {
+    const m = new Map<string, StayView>();
+    for (const s of stays) if (!m.has(s.patient_id)) m.set(s.patient_id, s);
+    return m;
+  }, [stays]);
+
+  const unitDisplayName = useCallback(
+    (id: string) => boot.units.find((u) => u.id === id)?.name ?? id,
+    [boot],
+  );
+
   async function lend() {
     if (!assetId || !stayId) return;
     const stay = stays.find((s) => s.id === stayId);
@@ -152,6 +211,121 @@ export function ServiceRentalsPage({ boot }: Props) {
     } finally {
       setBusy(null);
     }
+  }
+
+  // One click opens the pre-filled trip for review. The patient record is
+  // fetched here — and only here — to snapshot their mobility for the crew;
+  // nothing is created until the confirmation lands.
+  async function propose(l: ServiceLoan) {
+    const c = transportCase(l, currentUnitByPatient, scope, boot);
+    if (!c) return;
+    setBusy(l.id);
+    try {
+      const patient = await api.patient(l.patient_id);
+      // A loan has no appointment to anchor the pickup to; an hour out is
+      // the soonest the crew can realistically be at the door.
+      const when = new Date(Date.now() + 60 * 60 * 1000).toISOString();
+      setProposal({
+        loanId: l.id,
+        patientId: l.patient_id,
+        patientName: l.patient_name,
+        stayId: c.stay.id,
+        mobility: patient.mobility_level,
+        fromUnitId: c.fromUnitId,
+        fromUnitName: unitDisplayName(c.fromUnitId),
+        toUnitId: c.toUnitId,
+        toUnitName: l.unit_name ?? unitDisplayName(c.toUnitId),
+        scheduledAt: when,
+        reason: `${t('service.rentals.item')} · ${l.asset_label}`,
+      });
+      setError(null);
+    } catch (e) {
+      setError(String(e));
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  async function confirmProposal() {
+    if (!proposal) return;
+    setBusy(proposal.loanId);
+    try {
+      await api.transports.createRequest({
+        patient_id: proposal.patientId,
+        stay_id: proposal.stayId,
+        kind: 'internal',
+        reason: proposal.reason,
+        scheduled_at: proposal.scheduledAt,
+        from_unit_id: proposal.fromUnitId,
+        to_unit_id: proposal.toUnitId,
+        mobility_level: proposal.mobility,
+      });
+      setProposed((prev) => ({ ...prev, [proposal.loanId]: true }));
+      setProposal(null);
+      setNote(t('service.transport.proposed'));
+    } catch (e) {
+      setError(String(e));
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  // The propose button, or the marker that a trip was already raised for
+  // this row. Nothing shows when the patient is already at the location or
+  // the units cannot be resolved — the affordance never guesses.
+  function proposeCell(l: ServiceLoan) {
+    if (proposed[l.id]) return <span className="ok-text">{t('service.transport.proposed')}</span>;
+    if (!transportCase(l, currentUnitByPatient, scope, boot)) return null;
+    return (
+      <button
+        className="ghost"
+        title={t('service.transport.hint')}
+        disabled={busy === l.id}
+        onClick={() => void propose(l)}
+      >
+        {t('service.transport.propose')}
+      </button>
+    );
+  }
+
+  // The inline confirmation: the pre-filled trip — origin → destination,
+  // patient, mobility, pickup time — reviewed before anything is created.
+  function proposalRow(colSpan: number) {
+    if (!proposal) return null;
+    return (
+      <tr>
+        <td colSpan={colSpan}>
+          <p className="tp-detail">{t('service.transport.hint')}</p>
+          <div className="tp-meta">
+            <strong>{proposal.patientName}</strong>
+            <span className="chip tp-route">
+              {proposal.fromUnitName} <Icon name="chevron-right" size={12} />{' '}
+              {proposal.toUnitName}
+            </span>
+            <MobilityBadge level={proposal.mobility} />
+            <span className="chip">
+              {t('transport.create.when')}: {new Date(proposal.scheduledAt).toLocaleString()}
+            </span>
+          </div>
+          <div className="tp-actions">
+            <button
+              className="primary"
+              disabled={busy === proposal.loanId}
+              onClick={() => void confirmProposal()}
+            >
+              {t('common.confirm')}
+            </button>
+            <button
+              className="ghost"
+              disabled={busy === proposal.loanId}
+              onClick={() => setProposal(null)}
+            >
+              {t('common.cancel')}
+            </button>
+          </div>
+        </td>
+      </tr>
+    );
   }
 
   async function addDevice() {
@@ -274,37 +448,41 @@ export function ServiceRentalsPage({ boot }: Props) {
             </thead>
             <tbody>
               {scopedPending.map((l) => (
-                <tr key={l.id} className="has-orders">
-                  <td>
-                    <strong>{l.patient_name}</strong>
-                  </td>
-                  <td className="muted">
-                    {[l.unit_name, l.room_label].filter(Boolean).join(' · ') || '—'}
-                  </td>
-                  <td>
-                    {l.asset_label}{' '}
-                    <span className="chip">
-                      {t(`service.rentals.poolKind.${l.asset_kind}`, { defaultValue: l.asset_kind })}
-                    </span>
-                  </td>
-                  <td className="muted">
-                    {new Date(l.lent_at).toLocaleDateString()}
-                    {l.days_overdue > 0 && (
-                      <span className="chip overdue">
-                        {t('service.rentals.daysOver', { days: l.days_overdue })}
+                <Fragment key={l.id}>
+                  <tr className="has-orders">
+                    <td>
+                      <strong>{l.patient_name}</strong>
+                    </td>
+                    <td className="muted">
+                      {[l.unit_name, l.room_label].filter(Boolean).join(' · ') || '—'}
+                    </td>
+                    <td>
+                      {l.asset_label}{' '}
+                      <span className="chip">
+                        {t(`service.rentals.poolKind.${l.asset_kind}`, { defaultValue: l.asset_kind })}
                       </span>
-                    )}
-                  </td>
-                  <td className="svc-actions">
-                    <button
-                      className="primary"
-                      disabled={busy === l.id}
-                      onClick={() => void ret(l)}
-                    >
-                      {t('service.rentals.markReturned')}
-                    </button>
-                  </td>
-                </tr>
+                    </td>
+                    <td className="muted">
+                      {new Date(l.lent_at).toLocaleDateString()}
+                      {l.days_overdue > 0 && (
+                        <span className="chip overdue">
+                          {t('service.rentals.daysOver', { days: l.days_overdue })}
+                        </span>
+                      )}
+                    </td>
+                    <td className="svc-actions">
+                      <button
+                        className="primary"
+                        disabled={busy === l.id}
+                        onClick={() => void ret(l)}
+                      >
+                        {t('service.rentals.markReturned')}
+                      </button>
+                      {proposeCell(l)}
+                    </td>
+                  </tr>
+                  {proposal?.loanId === l.id && proposalRow(5)}
+                </Fragment>
               ))}
             </tbody>
           </table>
@@ -493,39 +671,43 @@ export function ServiceRentalsPage({ boot }: Props) {
             </thead>
             <tbody>
               {scopedLoans.map((l) => (
-                <tr key={l.id} className={l.state === 'overdue' ? 'has-orders' : undefined}>
-                  <td>
-                    <Icon name="asset" size={14} /> <strong>{l.asset_label}</strong>
-                  </td>
-                  <td>{l.patient_name}</td>
-                  <td className="muted">
-                    {[l.unit_name, l.room_label].filter(Boolean).join(' · ') || '—'}
-                  </td>
-                  <td>
-                    <span className={`meal-status ${l.state}`}>
-                      {t(`service.loanState.${l.state}`)}
-                    </span>
-                    {l.days_overdue > 0 && (
-                      <span className="chip overdue">
-                        {t('service.rentals.daysOver', { days: l.days_overdue })}
+                <Fragment key={l.id}>
+                  <tr className={l.state === 'overdue' ? 'has-orders' : undefined}>
+                    <td>
+                      <Icon name="asset" size={14} /> <strong>{l.asset_label}</strong>
+                    </td>
+                    <td>{l.patient_name}</td>
+                    <td className="muted">
+                      {[l.unit_name, l.room_label].filter(Boolean).join(' · ') || '—'}
+                    </td>
+                    <td>
+                      <span className={`meal-status ${l.state}`}>
+                        {t(`service.loanState.${l.state}`)}
                       </span>
-                    )}
-                  </td>
-                  <td className="muted">
-                    {l.due_at ? new Date(l.due_at).toLocaleDateString() : '—'}
-                  </td>
-                  <td className="svc-actions">
-                    {l.state !== 'returned' && (
-                      <button
-                        className="primary"
-                        disabled={busy === l.id}
-                        onClick={() => void ret(l)}
-                      >
-                        {t('service.rentals.markReturned')}
-                      </button>
-                    )}
-                  </td>
-                </tr>
+                      {l.days_overdue > 0 && (
+                        <span className="chip overdue">
+                          {t('service.rentals.daysOver', { days: l.days_overdue })}
+                        </span>
+                      )}
+                    </td>
+                    <td className="muted">
+                      {l.due_at ? new Date(l.due_at).toLocaleDateString() : '—'}
+                    </td>
+                    <td className="svc-actions">
+                      {l.state !== 'returned' && (
+                        <button
+                          className="primary"
+                          disabled={busy === l.id}
+                          onClick={() => void ret(l)}
+                        >
+                          {t('service.rentals.markReturned')}
+                        </button>
+                      )}
+                      {proposeCell(l)}
+                    </td>
+                  </tr>
+                  {proposal?.loanId === l.id && proposalRow(6)}
+                </Fragment>
               ))}
             </tbody>
           </table>

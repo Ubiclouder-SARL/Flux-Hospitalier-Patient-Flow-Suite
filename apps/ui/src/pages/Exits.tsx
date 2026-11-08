@@ -4,10 +4,16 @@
  * Kept deliberately plain: at the end of a shift someone works down a list and
  * clicks one button per patient. The cleaning hold is applied automatically so
  * a bed never shows as free before housekeeping has had its time.
+ *
+ * The recorded moment is not always the moment of typing. A ward that cleared a
+ * bed at six and reaches the terminal at nine owes the record the six o'clock,
+ * or every occupancy figure for that morning is wrong — so the actual time is
+ * captured here and the server anchors the stay, the movement and the cleaning
+ * block to the same instant.
  */
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { api } from '../api';
+import { api, ApiError } from '../api';
 import { useLive } from '../hooks/useLive';
 import { liveMatcher } from '../modules';
 import type { Bootstrap, StayView } from '../types';
@@ -22,6 +28,20 @@ interface Props {
   user: { role: string };
 }
 
+/**
+ * A `datetime-local` value is wall-clock time, not the UTC that `toISOString`
+ * writes. Handing it the UTC string would show the field an offset away from
+ * the clock on the wall, and west of Greenwich that default lands in the
+ * future — which is the one thing a backdated discharge cannot be.
+ */
+function localInputValue(d: Date): string {
+  const pad = (n: number) => String(n).padStart(2, '0');
+  return (
+    `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}` +
+    `T${pad(d.getHours())}:${pad(d.getMinutes())}`
+  );
+}
+
 export function ExitsPage({ boot }: Props) {
   const { t } = useTranslation();
   const { label: bedLabel } = useBedIndex();
@@ -31,6 +51,11 @@ export function ExitsPage({ boot }: Props) {
   const [cleaningMinutes, setCleaningMinutes] = useState(90);
   const [query, setQuery] = useState('');
   const [scope, setScope] = useState('');
+  // Backdating is opt-in and explicit. Off, the server stamps `now()` and this
+  // page behaves exactly as it always did; on, every discharge below carries
+  // the time that was written here.
+  const [recordPast, setRecordPast] = useState(false);
+  const [recordAt, setRecordAt] = useState(() => localInputValue(new Date()));
 
   const load = useCallback(async () => {
     try {
@@ -53,10 +78,15 @@ export function ExitsPage({ boot }: Props) {
     if (!window.confirm(t('exits.confirmDischarge', { patient: s.patient_name }))) return;
     setBusyId(s.id);
     try {
-      await api.discharge(s.id, { cleaning_minutes: cleaningMinutes });
+      // `at` is omitted entirely rather than sent as null when the control is
+      // off: the server reads an absent field as "now" and a null as a value
+      // it has to make sense of.
+      const body: Record<string, unknown> = { cleaning_minutes: cleaningMinutes };
+      if (recordPast) body.at = new Date(recordAt).toISOString();
+      await api.discharge(s.id, body);
       await load();
     } catch (e) {
-      setError(String(e));
+      setError(e instanceof ApiError ? e.message : String(e));
     } finally {
       setBusyId(null);
     }
@@ -109,7 +139,43 @@ export function ExitsPage({ boot }: Props) {
             onChange={(e) => setCleaningMinutes(Number(e.target.value))}
           />
         </div>
+        <div className="filter-group">
+          <label htmlFor="exit-past">{t('exits.recordPast')}</label>
+          <span className="filter-check">
+            <input
+              id="exit-past"
+              type="checkbox"
+              checked={recordPast}
+              onChange={(e) => {
+                setRecordPast(e.target.checked);
+                // Opening the field re-arms it with the current time, so the
+                // default is always the honest one, not whenever this page
+                // happened to mount.
+                if (e.target.checked) setRecordAt(localInputValue(new Date()));
+              }}
+            />
+          </span>
+        </div>
       </FilterBar>
+
+      {recordPast && (
+        <div className="card">
+          <div className="grid-controls">
+            <div>
+              <label htmlFor="exit-record-at">{t('exits.recordAt')}</label>
+              <input
+                id="exit-record-at"
+                type="datetime-local"
+                value={recordAt}
+                onChange={(e) => setRecordAt(e.target.value)}
+              />
+            </div>
+          </div>
+          <p className="muted" style={{ marginTop: '0.6rem' }}>
+            {t('exits.recordPastHint')}
+          </p>
+        </div>
+      )}
 
       {error && <p className="error-text">{error}</p>}
 

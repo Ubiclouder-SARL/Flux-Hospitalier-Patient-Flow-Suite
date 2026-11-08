@@ -9,6 +9,11 @@
  * refusal that only appears after the click costs someone a wasted trip across
  * the ward — so the reason is shown before it, from the same `outstanding`
  * count the server computed.
+ *
+ * A supervisor can also raise a clean themselves ("room 214 is soiled, go
+ * now"). The form posts to the same endpoint the discharge pipeline uses, so
+ * a reported job enters the same state machine, lands in the same list and is
+ * counted by the same strip as an automatic one.
  */
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
@@ -18,7 +23,7 @@ import { liveMatcher } from '../../modules';
 import { Icon } from '../../components/Icon';
 import type { Bootstrap, HkTurnover, HkTurnoverState } from '../../types';
 import { FilterBar } from '../../components/FilterBar';
-import { ScopePicker, scopeUnitIds } from '../../components/ScopePicker';
+import { ScopePicker, scopeUnitIds, unitInScope } from '../../components/ScopePicker';
 import { SummaryStrip } from '../../components/SummaryStrip';
 
 interface Props {
@@ -28,6 +33,18 @@ interface Props {
 
 /** States worth working from. `released` and `aborted` are history. */
 const WORK_STATES = 'dirty,in_progress,cleaned,inspected';
+
+/** The kinds the backend accepts on a manual create. */
+const TURNOVER_KINDS = ['standard', 'terminal', 'discharge', 'scheduled'];
+
+/** A room with its unit and beds, flattened off the cockpit for the picker. */
+interface RoomOption {
+  room_id: string;
+  label: string;
+  unit_id: string;
+  unit_name: string;
+  beds: { bed_id: string; label: string; occupied: boolean }[];
+}
 
 /** Which transition button a job offers right now, if any. */
 function actionFor(state: HkTurnoverState): 'start' | 'signoff' | 'inspect' | null {
@@ -45,6 +62,14 @@ export function HkRoundsPage({ boot }: Props) {
   const [open, setOpen] = useState<Record<string, boolean>>({});
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [creating, setCreating] = useState(false);
+  const [rooms, setRooms] = useState<RoomOption[]>([]);
+  const [roomId, setRoomId] = useState('');
+  const [bedId, setBedId] = useState('');
+  const [kind, setKind] = useState('standard');
+  const [note, setNote] = useState('');
+  const [created, setCreated] = useState<string | null>(null);
+  const [submitting, setSubmitting] = useState(false);
 
   const load = useCallback(async () => {
     try {
@@ -109,6 +134,67 @@ export function HkRoundsPage({ boot }: Props) {
     }
   }
 
+  /**
+   * Open the supervisor's manual report. The room list comes from the cockpit
+   * — the same bed inventory every other screen reads — so the picker cannot
+   * disagree with the board about what exists or who is lying in it.
+   */
+  async function openForm() {
+    setCreating(true);
+    setCreated(null);
+    try {
+      const cockpit = await api.cockpit();
+      setRooms(
+        cockpit.boards.flatMap((board) =>
+          board.rooms.map((room) => ({
+            room_id: room.room_id,
+            label: room.label,
+            unit_id: board.unit_id,
+            unit_name: board.name,
+            beds: room.beds.map((b) => ({
+              bed_id: b.bed_id,
+              label: b.label,
+              occupied: b.state === 'occupied',
+            })),
+          })),
+        ),
+      );
+    } catch (e) {
+      setError(String(e));
+    }
+  }
+
+  /** Only rooms inside the chosen périmètre — the same predicate the list uses. */
+  const visibleRooms = useMemo(
+    () => rooms.filter((r) => unitInScope(unitFilter, r.unit_id, boot)),
+    [rooms, unitFilter, boot],
+  );
+  const selectedRoom = visibleRooms.find((r) => r.room_id === roomId) ?? null;
+  const selectedBed = selectedRoom?.beds.find((b) => b.bed_id === bedId) ?? null;
+
+  async function submit() {
+    if (!selectedRoom) return;
+    setSubmitting(true);
+    try {
+      await api.hygiene.create({
+        room_id: selectedRoom.room_id,
+        bed_id: bedId || null,
+        kind,
+        note: note.trim() || null,
+      });
+      setCreated(t('hk.rounds.created'));
+      setCreating(false);
+      setRoomId('');
+      setBedId('');
+      setNote('');
+      await load();
+    } catch (e) {
+      setError(String(e));
+    } finally {
+      setSubmitting(false);
+    }
+  }
+
   const missing = (j: HkTurnover) =>
     j.checks.filter((c) => c.required && !c.checked).map((c) => c.label);
 
@@ -116,6 +202,11 @@ export function HkRoundsPage({ boot }: Props) {
     <>
       <div className="page-head">
         <h1>{t('hk.rounds.title')}</h1>
+        <div className="controls">
+          <button className="primary" disabled={creating} onClick={() => void openForm()}>
+            {t('hk.rounds.create')}
+          </button>
+        </div>
       </div>
 
       <FilterBar onRefresh={() => void load()}>
@@ -134,6 +225,91 @@ export function HkRoundsPage({ boot }: Props) {
       </FilterBar>
 
       {error && <p className="error-text">{error}</p>}
+      {created && <p className="ok-text">{created}</p>}
+
+      {creating && (
+        <div className="card">
+          <h2>{t('hk.rounds.newTurnover')}</h2>
+          <div className="menu-form-row">
+            <div className="filter-group">
+              <label htmlFor="hk-new-room">{t('hk.rounds.pickRoom')}</label>
+              <select
+                id="hk-new-room"
+                value={roomId}
+                onChange={(e) => {
+                  setRoomId(e.target.value);
+                  setBedId('');
+                }}
+              >
+                <option value="">—</option>
+                {visibleRooms.map((r) => (
+                  <option key={r.room_id} value={r.room_id}>
+                    {r.label} · {r.unit_name}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <div className="filter-group">
+              <label htmlFor="hk-new-bed">{t('hk.rounds.pickBed')}</label>
+              <select
+                id="hk-new-bed"
+                value={bedId}
+                disabled={!selectedRoom}
+                onChange={(e) => setBedId(e.target.value)}
+              >
+                <option value="">—</option>
+                {(selectedRoom?.beds ?? []).map((b) => (
+                  <option key={b.bed_id} value={b.bed_id}>
+                    {b.label}
+                  </option>
+                ))}
+              </select>
+              {selectedRoom && !bedId && <p className="muted">{t('hk.rounds.wholeRoom')}</p>}
+              {selectedBed?.occupied && (
+                <p className="hk-missing">
+                  <Icon name="warn" size={13} /> {t('bed.occupied')}
+                </p>
+              )}
+            </div>
+
+            <div className="filter-group">
+              <label htmlFor="hk-new-kind">{t('hk.rounds.kindLabel')}</label>
+              <select id="hk-new-kind" value={kind} onChange={(e) => setKind(e.target.value)}>
+                {TURNOVER_KINDS.map((k) => (
+                  <option key={k} value={k}>
+                    {t(`hk.kind.${k}`)}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <div className="filter-group">
+              <label htmlFor="hk-new-note">{t('hk.rounds.note')}</label>
+              <textarea
+                id="hk-new-note"
+                rows={2}
+                value={note}
+                onChange={(e) => setNote(e.target.value)}
+              />
+            </div>
+          </div>
+
+          <div className="hk-actions">
+            <button
+              className="primary"
+              disabled={submitting || !selectedRoom}
+              onClick={() => void submit()}
+            >
+              {t('hk.rounds.create')}
+            </button>
+            <button className="ghost" disabled={submitting} onClick={() => setCreating(false)}>
+              {t('hk.rounds.abort')}
+            </button>
+            {!selectedRoom && <span className="hk-missing">{t('hk.rounds.pickRoom')}</span>}
+          </div>
+        </div>
+      )}
 
       <SummaryStrip
         stats={[
