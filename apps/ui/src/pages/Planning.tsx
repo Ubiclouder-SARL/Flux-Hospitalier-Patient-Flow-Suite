@@ -11,6 +11,7 @@ import { api } from '../api';
 import { useLive } from '../hooks/useLive';
 import { liveMatcher } from '../modules';
 import type { Bootstrap, PlanningResponse } from '../types';
+import { FilterBar } from '../components/FilterBar';
 
 interface Props {
   boot: Bootstrap;
@@ -48,9 +49,12 @@ export function PlanningPage({ boot }: Props) {
     <>
       <div className="page-head">
         <h1>{t('planning.title')}</h1>
-        <div className="controls">
-          <label style={{ marginBottom: 0 }}>{t('cockpit.filterUnit')}</label>
-          <select value={unitId} onChange={(e) => setUnitId(e.target.value)} style={{ width: 'auto' }}>
+      </div>
+
+      <FilterBar onRefresh={() => void load()}>
+        <div className="filter-group">
+          <label htmlFor="pln-unit">{t('cockpit.filterUnit')}</label>
+          <select id="pln-unit" value={unitId} onChange={(e) => setUnitId(e.target.value)}>
             <option value="">{t('cockpit.allUnits')}</option>
             {boot.units.map((u) => (
               <option key={u.id} value={u.id}>
@@ -58,12 +62,10 @@ export function PlanningPage({ boot }: Props) {
               </option>
             ))}
           </select>
-          <label style={{ marginBottom: 0 }}>{t('planning.horizon')}</label>
-          <select
-            value={days}
-            style={{ width: 'auto' }}
-            onChange={(e) => setDays(Number(e.target.value))}
-          >
+        </div>
+        <div className="filter-group">
+          <label htmlFor="pln-horizon">{t('planning.horizon')}</label>
+          <select id="pln-horizon" value={days} onChange={(e) => setDays(Number(e.target.value))}>
             {[3, 7, 14, 30].map((d) => (
               <option key={d} value={d}>
                 {d} {t('common.days')}
@@ -71,7 +73,7 @@ export function PlanningPage({ boot }: Props) {
             ))}
           </select>
         </div>
-      </div>
+      </FilterBar>
 
       {error && <p className="error-text">{error}</p>}
       {!data && !error && <p>{t('common.loading')}</p>}

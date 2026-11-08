@@ -19,6 +19,7 @@ import {
 } from '../savedViews';
 import { BedTile } from '../components/BedTile';
 import { Legend } from '../components/Legend';
+import { FilterBar } from '../components/FilterBar';
 
 // Board-level state filter options, in the order the legend shows them.
 const BED_STATES = [
@@ -167,12 +168,9 @@ export function CockpitPage({ boot, user }: Props) {
     <>
       <div className="page-head">
         <h1>{t('cockpit.title')}</h1>
-        <div className="controls">
-          <button onClick={() => void load()}>{t('common.retry')}</button>
-        </div>
       </div>
 
-      <div className="filter-bar">
+      <FilterBar onRefresh={() => void load()}>
         <div className="filter-group views-group">
           <label>{t('cockpit.savedViews')}</label>
           <select value={activeViewName} onChange={(e) => applyView(e.target.value)}>
@@ -284,7 +282,7 @@ export function CockpitPage({ boot, user }: Props) {
             {t('cockpit.clearFilters')}
           </button>
         )}
-      </div>
+      </FilterBar>
 
       {error && <p className="error-text">{error}</p>}
       {!data && !error && <p>{t('common.loading')}</p>}

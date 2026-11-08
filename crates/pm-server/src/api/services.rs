@@ -16,7 +16,7 @@
 //! belong on the same maintenance surface.
 
 use axum::extract::{Path, Query, State};
-use axum::routing::{get, post};
+use axum::routing::{get, patch, post};
 use axum::{Json, Router};
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
@@ -38,7 +38,9 @@ pub fn routes() -> Router<AppState> {
         .route("/loans", get(list_loans).post(lend))
         .route("/loans/{id}/return", post(return_loan))
         .route("/loans/pending-discharge", get(pending_discharge))
-        .route("/pool", get(pool))
+        .route("/pool", get(pool).post(add_device))
+        .route("/pool/{id}", patch(update_device))
+        .route("/pool/{id}/retire", post(retire_device))
 }
 
 // ---------------------------------------------------------------------------
@@ -714,10 +716,14 @@ async fn pending_discharge(
 /// to pick one to lend and they do not hold the Matériel grant. Making them
 /// reach across modules for their own pool would mean granting the whole
 /// maintenance surface to somebody who only needs to hand out a fridge.
+///
+/// `inventory` carries every live unit of the kind with its status, not just
+/// the free ones, because the pool is managed here too: the desk adds a new
+/// fridge and retires a broken one without reaching for the Matériel grant.
 async fn pool(State(state): State<AppState>, user: AuthUser) -> ApiResult<Json<Vec<PoolLine>>> {
     crate::modules::require(&user, MODULE)?;
 
-    let rows: Vec<(String, i64, i64, i64, serde_json::Value)> = sqlx::query_as(
+    let rows: Vec<(String, i64, i64, i64, serde_json::Value, serde_json::Value)> = sqlx::query_as(
         "SELECT a.kind,
                 count(*) FILTER (WHERE a.status = 'in_service') AS free,
                 count(*) FILTER (WHERE a.status = 'loaned') AS out,
@@ -726,7 +732,14 @@ async fn pool(State(state): State<AppState>, user: AuthUser) -> ApiResult<Json<V
                     json_agg(json_build_object('id', a.id, 'label', a.label) ORDER BY a.label)
                         FILTER (WHERE a.status = 'in_service'),
                     '[]'::json
-                ) AS units
+                ) AS units,
+                coalesce(
+                    json_agg(
+                        json_build_object('id', a.id, 'label', a.label, 'status', a.status)
+                        ORDER BY a.label
+                    ) FILTER (WHERE a.status <> 'retired'),
+                    '[]'::json
+                ) AS inventory
            FROM assets a WHERE a.rentable GROUP BY a.kind ORDER BY a.kind",
     )
     .fetch_all(&state.pool)
@@ -734,22 +747,32 @@ async fn pool(State(state): State<AppState>, user: AuthUser) -> ApiResult<Json<V
 
     Ok(Json(
         rows.into_iter()
-            .map(|(kind, free, out, down, units)| PoolLine {
+            .map(|(kind, free, out, down, units, inventory)| PoolLine {
                 kind,
                 free,
                 out,
                 down,
                 units: serde_json::from_value(units).unwrap_or_default(),
+                inventory: serde_json::from_value(inventory).unwrap_or_default(),
             })
             .collect(),
     ))
 }
 
-/// A single lendable unit inside a pool line.
+/// Device types the services desk can put into the pool.
+///
+/// A closed list on purpose: the pool screen translates these names, and a
+/// device of a type nobody has named would show up as a raw string on the
+/// lending screen. A new type arrives with its translations, not as a
+/// free-text field that drifts into `Fridge` next to `fridge`.
+const POOL_KINDS: &[&str] = &["bz_companion", "fridge", "microwave", "tv", "wheelchair"];
+
+/// A live device in the pool, with its status.
 #[derive(Serialize, serde::Deserialize, Clone)]
-pub struct LendableUnit {
+pub struct PoolUnit {
     pub id: Uuid,
     pub label: String,
+    pub status: String,
 }
 
 #[derive(Serialize)]
@@ -760,6 +783,194 @@ pub struct PoolLine {
     pub down: i64,
     /// The `in_service` units of this kind, available to lend right now.
     pub units: Vec<LendableUnit>,
+    /// Every live (non-retired) unit of this kind, for managing the pool.
+    pub inventory: Vec<PoolUnit>,
+}
+
+/// A single lendable unit inside a pool line.
+#[derive(Serialize, serde::Deserialize, Clone)]
+pub struct LendableUnit {
+    pub id: Uuid,
+    pub label: String,
+}
+
+#[derive(Deserialize)]
+pub struct AddPoolDevice {
+    pub kind: String,
+    /// The number on the physical label. Typed by the person holding the
+    /// sticker, so it has to be accepted as entered, not generated.
+    pub label: String,
+    #[serde(default)]
+    pub notes: Option<String>,
+}
+
+/// Add a device to the rental pool.
+///
+/// The insert lands in the shared asset register with `rentable = true` and
+/// no bed: a pool device is unattached until it is lent, and its location is
+/// resolved through the loan, never copied onto it.
+async fn add_device(
+    State(state): State<AppState>,
+    user: AuthUser,
+    Json(body): Json<AddPoolDevice>,
+) -> ApiResult<Json<PoolUnit>> {
+    crate::modules::require(&user, MODULE)?;
+    let kind = body.kind.trim();
+    let label = body.label.trim();
+    ApiError::ensure(!label.is_empty(), ApiError::BadRequest, "a device needs its number")?;
+    ApiError::ensure(
+        POOL_KINDS.contains(&kind),
+        ApiError::BadRequest,
+        "unknown device type",
+    )?;
+
+    let id = Uuid::now_v7();
+    let inserted = sqlx::query(
+        "INSERT INTO assets (id, kind, label, status, rentable, notes)
+         VALUES ($1,$2,$3,'in_service',true,$4)",
+    )
+    .bind(id)
+    .bind(kind)
+    .bind(label)
+    .bind(body.notes.as_deref())
+    .execute(&state.pool)
+    .await;
+
+    if let Err(e) = inserted {
+        if is_number_taken(&e) {
+            return Err(ApiError::Conflict(format!(
+                "a {kind} numbered {label} is already in the pool"
+            )));
+        }
+        return Err(e.into());
+    }
+
+    publish(&state, MODULE, "pool.changed", id);
+    Ok(Json(PoolUnit {
+        id,
+        label: label.into(),
+        status: "in_service".into(),
+    }))
+}
+
+#[derive(Deserialize)]
+pub struct UpdatePoolDevice {
+    pub kind: Option<String>,
+    pub label: Option<String>,
+    pub notes: Option<String>,
+}
+
+/// Change a pool device's number, type or notes.
+///
+/// Only pool devices are editable here. An asset attached to a bed belongs to
+/// the equipment register and the Matériel grant, and letting the services
+/// desk rename those through the pool endpoint would put two modules' hands
+/// on one record.
+async fn update_device(
+    State(state): State<AppState>,
+    user: AuthUser,
+    Path(id): Path<Uuid>,
+    Json(body): Json<UpdatePoolDevice>,
+) -> ApiResult<Json<PoolUnit>> {
+    crate::modules::require(&user, MODULE)?;
+
+    let current: Option<(String, String, bool, Option<Uuid>, String)> = sqlx::query_as(
+        "SELECT kind, label, rentable, bed_id, status FROM assets WHERE id = $1",
+    )
+    .bind(id)
+    .fetch_optional(&state.pool)
+    .await?;
+
+    let (cur_kind, cur_label, rentable, bed_id, status) = current
+        .ok_or_else(|| ApiError::NotFound("device not found".into()))?;
+    ApiError::ensure(
+        rentable && bed_id.is_none(),
+        ApiError::Forbidden,
+        "that asset is not in the rental pool",
+    )?;
+    ApiError::ensure(
+        status != "retired",
+        ApiError::Conflict,
+        "retired devices are not editable",
+    )?;
+
+    let kind = match body.kind.as_deref().map(str::trim) {
+        Some(k) if !k.is_empty() => {
+            ApiError::ensure(
+                POOL_KINDS.contains(&k),
+                ApiError::BadRequest,
+                "unknown device type",
+            )?;
+            k.to_string()
+        }
+        _ => cur_kind,
+    };
+    let label = match body.label.as_deref().map(str::trim) {
+        Some(l) if !l.is_empty() => l.to_string(),
+        _ => cur_label,
+    };
+
+    let updated = sqlx::query("UPDATE assets SET kind = $2, label = $3, notes = COALESCE($4, notes) WHERE id = $1")
+        .bind(id)
+        .bind(&kind)
+        .bind(&label)
+        .bind(body.notes.as_deref())
+        .execute(&state.pool)
+        .await;
+
+    if let Err(e) = updated {
+        if is_number_taken(&e) {
+            return Err(ApiError::Conflict(format!(
+                "a {kind} numbered {label} is already in the pool"
+            )));
+        }
+        return Err(e.into());
+    }
+
+    publish(&state, MODULE, "pool.changed", id);
+    Ok(Json(PoolUnit {
+        id,
+        label,
+        status,
+    }))
+}
+
+/// Retire a pool device.
+///
+/// Only a device that is actually in the room can be retired. One that is
+/// out at a patient's cannot simply vanish from the register while somebody
+/// still holds it — bring it back first. The guard is in the statement, not
+/// in a read-then-write, so two clerks cannot race one past the other.
+async fn retire_device(
+    State(state): State<AppState>,
+    user: AuthUser,
+    Path(id): Path<Uuid>,
+) -> ApiResult<Json<serde_json::Value>> {
+    crate::modules::require(&user, MODULE)?;
+
+    let res = sqlx::query(
+        "UPDATE assets SET status = 'retired'
+         WHERE id = $1 AND rentable AND bed_id IS NULL AND status = 'in_service'",
+    )
+    .bind(id)
+    .execute(&state.pool)
+    .await?;
+
+    ApiError::ensure(
+        res.rows_affected() == 1,
+        ApiError::Conflict,
+        "only a free pool device can be retired — bring it back first",
+    )?;
+
+    publish(&state, MODULE, "pool.changed", id);
+    Ok(Json(serde_json::json!({ "ok": true })))
+}
+
+/// The pool number is unique per device type among live devices
+/// (`assets_pool_number_live`). Postgres raises 23505 on the index; the
+/// desk needs to hear "that number exists", not a 500.
+fn is_number_taken(e: &sqlx::Error) -> bool {
+    matches!(e, sqlx::Error::Database(d) if d.code().as_deref() == Some("23505"))
 }
 
 // ---------------------------------------------------------------------------

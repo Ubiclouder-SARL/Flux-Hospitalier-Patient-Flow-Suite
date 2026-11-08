@@ -16,6 +16,7 @@ import { useLive } from '../../hooks/useLive';
 import { liveMatcher } from '../../modules';
 import { Icon } from '../../components/Icon';
 import type { Bootstrap, CatalogItem } from '../../types';
+import { FilterBar } from '../../components/FilterBar';
 
 interface Props {
   boot: Bootstrap;
@@ -106,8 +107,16 @@ export function ServiceCatalogPage({ boot }: Props) {
     <>
       <div className="page-head">
         <h1>{t('service.catalog.title')}</h1>
-        <div className="controls">
-          <select value={categoryFilter} onChange={(e) => setCategoryFilter(e.target.value)}>
+      </div>
+
+      <FilterBar onRefresh={() => void load()}>
+        <div className="filter-group">
+          <label htmlFor="ctl-cat">{t('service.catalog.category')}</label>
+          <select
+            id="ctl-cat"
+            value={categoryFilter}
+            onChange={(e) => setCategoryFilter(e.target.value)}
+          >
             <option value="">{t('service.catalog.allCategories')}</option>
             {categories.map((c) => (
               <option key={c} value={c}>
@@ -115,17 +124,19 @@ export function ServiceCatalogPage({ boot }: Props) {
               </option>
             ))}
           </select>
-          <label className="inline-check">
+        </div>
+        <div className="filter-group">
+          <label htmlFor="ctl-inactive">{t('service.catalog.showInactive')}</label>
+          <span className="filter-check">
             <input
+              id="ctl-inactive"
               type="checkbox"
               checked={showInactive}
               onChange={(e) => setShowInactive(e.target.checked)}
-            />{' '}
-            {t('service.catalog.showInactive')}
-          </label>
-          <button onClick={() => void load()}>{t('common.retry')}</button>
+            />
+          </span>
         </div>
-      </div>
+      </FilterBar>
 
       {error && <p className="error-text">{error}</p>}
       {note && <p className="save-note">{note}</p>}

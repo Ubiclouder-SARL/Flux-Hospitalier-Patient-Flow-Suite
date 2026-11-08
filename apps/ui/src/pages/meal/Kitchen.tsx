@@ -18,6 +18,7 @@ import { liveMatcher } from '../../modules';
 import { Icon } from '../../components/Icon';
 import { MEALS, defaultMeal, hospitalClock } from './shared';
 import type { Bootstrap, KitchenUnit, Meal, MealOrder } from '../../types';
+import { FilterBar } from '../../components/FilterBar';
 
 interface Props {
   boot: Bootstrap;
@@ -95,14 +96,22 @@ export function MealKitchenPage({ boot }: Props) {
     <>
       <div className="page-head">
         <h1>{t('meal.kitchen.title')}</h1>
-        <div className="controls">
+      </div>
+
+      <FilterBar onRefresh={() => void load()}>
+        <div className="filter-group">
+          <label htmlFor="kit-date">{t('common.date')}</label>
           <input
+            id="kit-date"
             type="date"
             value={date}
             onChange={(e) => setDate(e.target.value)}
             aria-label={t('meal.orders.date')}
           />
-          <select value={meal} onChange={(e) => setMeal(e.target.value as Meal | '')}>
+        </div>
+        <div className="filter-group">
+          <label htmlFor="kit-meal">{t('meal.menus.meal')}</label>
+          <select id="kit-meal" value={meal} onChange={(e) => setMeal(e.target.value as Meal | '')}>
             <option value="">{t('meal.kitchen.allMeals')}</option>
             {MEALS.map((m) => (
               <option key={m} value={m}>
@@ -110,9 +119,8 @@ export function MealKitchenPage({ boot }: Props) {
               </option>
             ))}
           </select>
-          <button onClick={() => void load()}>{t('common.retry')}</button>
         </div>
-      </div>
+      </FilterBar>
 
       {error && <p className="error-text">{error}</p>}
 

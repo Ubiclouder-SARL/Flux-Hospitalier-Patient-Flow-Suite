@@ -389,6 +389,49 @@ a {
   font-size: 0.82rem;
 }
 
+/* The refresh button rides at the end of the bar so it is always in the
+   same place across modules: beside the filters, where the hand already
+   is, rather than stranded in the page head. */
+.filter-spacer {
+  flex: 1 1 0;
+  min-width: 0;
+}
+
+.filter-refresh {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  align-self: flex-end;
+  white-space: nowrap;
+}
+
+.filter-refresh .icon.spin {
+  animation: filter-refresh-spin 900ms linear infinite;
+}
+
+@keyframes filter-refresh-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+/* A checkbox in a labelled filter group: the label sits above, so the
+   box only has to line up with the control row. The global input rule
+   is width:100% and the group rule a min-width of 8rem, neither of
+   which belongs on a checkbox. */
+.filter-check {
+  display: flex;
+  align-items: center;
+  min-height: 1.9rem;
+}
+
+.filter-check input[type='checkbox'] {
+  width: 1rem;
+  min-width: 0;
+  height: 1rem;
+  margin: 0;
+}
+
 .filter-group.search-group input {
   min-width: 11rem;
 }
@@ -2685,6 +2728,103 @@ tr.inactive {
   font-variant-numeric: tabular-nums;
 }
 
+/* Pool management. The desk adds and retires devices here with the services
+   grant alone, so the form sits above the grid and each unit is a line with
+   its number, its status and its actions. The number is the physical label,
+   so it gets the tabular treatment: FRG-01 next to FRG-02 must read as a
+   series, not as two words. */
+.pool-add {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.6rem;
+  align-items: flex-end;
+  padding-bottom: 0.9rem;
+  margin-bottom: 0.9rem;
+  border-bottom: 1px dashed var(--border);
+}
+.pool-add .filter-group {
+  min-width: 10rem;
+}
+.pool-units {
+  list-style: none;
+  margin: 0.55rem 0 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 0.2rem;
+}
+.pool-unit {
+  display: flex;
+  align-items: center;
+  gap: 0.45rem;
+  font-size: 0.82rem;
+  font-variant-numeric: tabular-nums;
+  padding: 0.15rem 0.25rem;
+  border-radius: var(--radius-sm);
+}
+.pool-unit:hover {
+  background: rgb(0 0 0 / 0.04);
+}
+.pool-unit-label {
+  font-weight: 600;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.pool-status {
+  flex: none;
+  font-size: 0.68rem;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  padding: 0.08rem 0.4rem;
+  border-radius: 999px;
+  color: #fff;
+}
+.pool-status.s-in_service {
+  background: var(--bed-free);
+}
+.pool-status.s-loaned {
+  background: var(--bed-reserved);
+}
+.pool-status.s-in_repair {
+  background: var(--severity-warn);
+}
+.pool-status.s-out_of_service {
+  background: var(--bed-blocked);
+}
+.pool-unit-actions {
+  margin-left: auto;
+  display: flex;
+  gap: 0.15rem;
+  opacity: 0;
+  transition: opacity 120ms ease;
+}
+.pool-unit:hover .pool-unit-actions,
+.pool-unit:focus-within .pool-unit-actions {
+  opacity: 1;
+}
+.pool-unit-actions button {
+  font-size: 0.72rem;
+  padding: 0.1rem 0.4rem;
+}
+.pool-unit-edit {
+  display: flex;
+  gap: 0.3rem;
+  flex: 1;
+  align-items: center;
+}
+.pool-unit-edit input {
+  font-size: 0.82rem;
+  padding: 0.15rem 0.4rem;
+  max-width: 9rem;
+}
+.pool-unit-edit button {
+  font-size: 0.72rem;
+  padding: 0.12rem 0.45rem;
+}
+
 /* Catalogue. An appointment line and a rentable line live in one table and
    the difference is worth keeping visible on the card face. */
 .catalog-form {
@@ -3412,10 +3552,6 @@ tr.inactive {
   text-overflow: ellipsis;
   white-space: nowrap;
   max-width: 16ch;
-}
-
-.exits-search {
-  min-width: 220px;
 }
 
 /* ------------------------------------------------------------------------

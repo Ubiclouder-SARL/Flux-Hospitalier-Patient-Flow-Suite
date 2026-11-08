@@ -21,6 +21,7 @@ import { StayPicker } from '../../components/StayPicker';
 import { useBedIndex } from '../../hooks/useBedIndex';
 import { hospitalClock, hourInZone, timeInZone, zonedIso } from '../../hospitalTime';
 import type { Bootstrap, CatalogItem, ServiceBooking, StayView } from '../../types';
+import { FilterBar } from '../../components/FilterBar';
 
 interface Props {
   boot: Bootstrap;
@@ -155,14 +156,22 @@ export function ServiceBookingsPage({ boot }: Props) {
     <>
       <div className="page-head">
         <h1>{t('service.bookings.title')}</h1>
-        <div className="controls">
+      </div>
+
+      <FilterBar onRefresh={() => void load()}>
+        <div className="filter-group">
+          <label htmlFor="bkg-date">{t('common.date')}</label>
           <input
+            id="bkg-date"
             type="date"
             value={date}
             onChange={(e) => setDate(e.target.value)}
             aria-label={t('service.bookings.date')}
           />
-          <select value={unitFilter} onChange={(e) => setUnitFilter(e.target.value)}>
+        </div>
+        <div className="filter-group">
+          <label htmlFor="bkg-unit">{t('common.unit')}</label>
+          <select id="bkg-unit" value={unitFilter} onChange={(e) => setUnitFilter(e.target.value)}>
             <option value="">{t('service.bookings.allUnits')}</option>
             {units.map((u) => (
               <option key={u.id} value={u.id}>
@@ -170,13 +179,19 @@ export function ServiceBookingsPage({ boot }: Props) {
               </option>
             ))}
           </select>
-          <label className="inline-check">
-            <input type="checkbox" checked={showClosed} onChange={(e) => setShowClosed(e.target.checked)} />{' '}
-            {t('service.bookings.showClosed')}
-          </label>
-          <button onClick={() => void load()}>{t('common.retry')}</button>
         </div>
-      </div>
+        <div className="filter-group">
+          <label htmlFor="bkg-closed">{t('service.bookings.showClosed')}</label>
+          <span className="filter-check">
+            <input
+              id="bkg-closed"
+              type="checkbox"
+              checked={showClosed}
+              onChange={(e) => setShowClosed(e.target.checked)}
+            />
+          </span>
+        </div>
+      </FilterBar>
 
       {error && <p className="error-text">{error}</p>}
       {note && <p className="save-note">{note}</p>}

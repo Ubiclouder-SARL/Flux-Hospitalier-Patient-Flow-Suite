@@ -16,6 +16,7 @@ import { api } from '../../api';
 import { useLive } from '../../hooks/useLive';
 import { liveMatcher } from '../../modules';
 import type { Bootstrap, MaintenancePlan } from '../../types';
+import { FilterBar } from '../../components/FilterBar';
 
 interface Props {
   boot: Bootstrap;
@@ -88,10 +89,13 @@ export function AssetPlansPage({ boot }: Props) {
       <div className="page-head">
         <h1>{t('asset.plans.title')}</h1>
         <div className="controls">
-          {dueCount > 0 && <span className="wo-overdue">{t('asset.plans.dueToday', { count: dueCount })}</span>}
-          <button onClick={() => void load()}>{t('common.retry')}</button>
+          {dueCount > 0 && (
+            <span className="wo-overdue">{t('asset.plans.dueToday', { count: dueCount })}</span>
+          )}
         </div>
       </div>
+
+      <FilterBar onRefresh={() => void load()} />
 
       {error && <p className="error-text">{error}</p>}
       {note && <p className="save-note">{note}</p>}

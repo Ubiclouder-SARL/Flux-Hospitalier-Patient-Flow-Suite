@@ -772,6 +772,13 @@ export interface LendableUnit {
   label: string;
 }
 
+/** A live (non-retired) pool device, with its status, for managing the pool. */
+export interface PoolUnit {
+  id: string;
+  label: string;
+  status: string;
+}
+
 /**
  * Rental pool, by kind: is there one left.
  *
@@ -785,6 +792,8 @@ export interface PoolLine {
   out: number;
   down: number;
   units: LendableUnit[];
+  /** Every live (non-retired) unit of this kind, for managing the pool. */
+  inventory: PoolUnit[];
 }
 
 // ---------------------------------------------------------------------------

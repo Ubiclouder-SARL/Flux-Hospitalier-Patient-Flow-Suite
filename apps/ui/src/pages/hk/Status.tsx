@@ -13,6 +13,7 @@ import { api } from '../../api';
 import { useLive } from '../../hooks/useLive';
 import { liveMatcher } from '../../modules';
 import type { Bootstrap, HkUnitBoard } from '../../types';
+import { FilterBar } from '../../components/FilterBar';
 
 const COLUMNS = [
   { key: 'dirty', tone: 'var(--bed-blocked)' },
@@ -73,9 +74,10 @@ export function HkStatusPage({ boot }: Props) {
         <h1>{t('hk.status.title')}</h1>
         <div className="controls">
           <Link to="/wall/hygiene">{t('hk.status.openWall')}</Link>
-          <button onClick={() => void load()}>{t('common.retry')}</button>
         </div>
       </div>
+
+      <FilterBar onRefresh={() => void load()} />
 
       {error && <p className="error-text">{error}</p>}
 

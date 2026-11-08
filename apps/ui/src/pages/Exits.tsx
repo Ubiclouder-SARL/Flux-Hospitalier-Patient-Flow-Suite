@@ -13,6 +13,7 @@ import { liveMatcher } from '../modules';
 import type { Bootstrap, StayView } from '../types';
 import { useBedIndex } from '../hooks/useBedIndex';
 import { foldQuery } from '../components/StayPicker';
+import { FilterBar } from '../components/FilterBar';
 
 interface Props {
   boot: Bootstrap;
@@ -78,27 +79,32 @@ export function ExitsPage({ boot }: Props) {
     <>
       <div className="page-head">
         <h1>{t('exits.title')}</h1>
-        <div className="controls">
+      </div>
+
+      <FilterBar onRefresh={() => void load()}>
+        <div className="filter-group search-group">
+          <label htmlFor="exit-q">{t('common.search')}</label>
           <input
+            id="exit-q"
             type="search"
-            className="exits-search"
             value={query}
             placeholder={t('stayPicker.placeholder')}
             aria-label={t('stayPicker.searchAria')}
             onChange={(e) => setQuery(e.target.value)}
           />
-          <label style={{ marginBottom: 0 }}>{t('admin.blocks.ends')}</label>
+        </div>
+        <div className="filter-group">
+          <label htmlFor="exit-clean">{t('admin.blocks.ends')}</label>
           <input
+            id="exit-clean"
             type="number"
             min={0}
             step={15}
             value={cleaningMinutes}
-            style={{ width: 90 }}
             onChange={(e) => setCleaningMinutes(Number(e.target.value))}
           />
-          <button onClick={() => void load()}>{t('common.retry')}</button>
         </div>
-      </div>
+      </FilterBar>
 
       {error && <p className="error-text">{error}</p>}
 

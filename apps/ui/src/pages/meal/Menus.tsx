@@ -17,6 +17,7 @@ import { useLive } from '../../hooks/useLive';
 import { liveMatcher } from '../../modules';
 import { MEALS, defaultMeal, hospitalClock } from './shared';
 import type { Bootstrap, Meal, MealMenu, MenuOption } from '../../types';
+import { FilterBar } from '../../components/FilterBar';
 
 interface Props {
   boot: Bootstrap;
@@ -114,16 +115,20 @@ export function MealMenusPage({ boot }: Props) {
     <>
       <div className="page-head">
         <h1>{t('meal.menus.title')}</h1>
-        <div className="controls">
+      </div>
+
+      <FilterBar onRefresh={() => void load()}>
+        <div className="filter-group">
+          <label htmlFor="men-date">{t('common.date')}</label>
           <input
+            id="men-date"
             type="date"
             value={date}
             onChange={(e) => setDate(e.target.value)}
             aria-label={t('meal.orders.date')}
           />
-          <button onClick={() => void load()}>{t('common.retry')}</button>
         </div>
-      </div>
+      </FilterBar>
 
       {error && <p className="error-text">{error}</p>}
       {note && <p className="save-note">{note}</p>}

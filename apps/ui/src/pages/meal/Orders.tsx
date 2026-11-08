@@ -19,6 +19,7 @@ import { liveMatcher } from '../../modules';
 import { Icon } from '../../components/Icon';
 import { MEALS, defaultMeal, hospitalClock } from './shared';
 import type { Bootstrap, Cockpit, Meal, MealMenu, MealOrder, StayView } from '../../types';
+import { FilterBar } from '../../components/FilterBar';
 
 interface Props {
   boot: Bootstrap;
@@ -186,21 +187,32 @@ export function MealOrdersPage({ boot }: Props) {
     <>
       <div className="page-head">
         <h1>{t('meal.orders.title')}</h1>
-        <div className="controls">
+      </div>
+
+      <FilterBar onRefresh={() => void load()}>
+        <div className="filter-group">
+          <label htmlFor="ord-date">{t('common.date')}</label>
           <input
+            id="ord-date"
             type="date"
             value={date}
             onChange={(e) => setDate(e.target.value)}
             aria-label={t('meal.orders.date')}
           />
-          <select value={meal} onChange={(e) => setMeal(e.target.value as Meal)}>
+        </div>
+        <div className="filter-group">
+          <label htmlFor="ord-meal">{t('meal.menus.meal')}</label>
+          <select id="ord-meal" value={meal} onChange={(e) => setMeal(e.target.value as Meal)}>
             {MEALS.map((m) => (
               <option key={m} value={m}>
                 {t(`meal.meal.${m}`)}
               </option>
             ))}
           </select>
-          <select value={unitFilter} onChange={(e) => setUnitFilter(e.target.value)}>
+        </div>
+        <div className="filter-group">
+          <label htmlFor="ord-unit">{t('common.unit')}</label>
+          <select id="ord-unit" value={unitFilter} onChange={(e) => setUnitFilter(e.target.value)}>
             <option value="">{t('meal.orders.allUnits')}</option>
             {units.map((u) => (
               <option key={u.id} value={u.id}>
@@ -208,17 +220,19 @@ export function MealOrdersPage({ boot }: Props) {
               </option>
             ))}
           </select>
-          <label className="inline-check">
+        </div>
+        <div className="filter-group">
+          <label htmlFor="ord-missing">{t('meal.orders.onlyMissing')}</label>
+          <span className="filter-check">
             <input
+              id="ord-missing"
               type="checkbox"
               checked={onlyMissing}
               onChange={(e) => setOnlyMissing(e.target.checked)}
-            />{' '}
-            {t('meal.orders.onlyMissing')}
-          </label>
-          <button onClick={() => void load()}>{t('common.retry')}</button>
+            />
+          </span>
         </div>
-      </div>
+      </FilterBar>
 
       {error && <p className="error-text">{error}</p>}
 

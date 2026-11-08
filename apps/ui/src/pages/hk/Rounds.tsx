@@ -17,6 +17,7 @@ import { useLive } from '../../hooks/useLive';
 import { liveMatcher } from '../../modules';
 import { Icon } from '../../components/Icon';
 import type { Bootstrap, HkTurnover, HkTurnoverState } from '../../types';
+import { FilterBar } from '../../components/FilterBar';
 
 interface Props {
   boot: Bootstrap;
@@ -100,8 +101,12 @@ export function HkRoundsPage({ boot }: Props) {
     <>
       <div className="page-head">
         <h1>{t('hk.rounds.title')}</h1>
-        <div className="controls">
-          <select value={stateFilter} onChange={(e) => setStateFilter(e.target.value)}>
+      </div>
+
+      <FilterBar onRefresh={() => void load()}>
+        <div className="filter-group">
+          <label htmlFor="rnd-state">{t('common.state')}</label>
+          <select id="rnd-state" value={stateFilter} onChange={(e) => setStateFilter(e.target.value)}>
             <option value="">{t('hk.rounds.allStates')}</option>
             {['dirty', 'in_progress', 'cleaned', 'inspected'].map((s) => (
               <option key={s} value={s}>
@@ -109,7 +114,10 @@ export function HkRoundsPage({ boot }: Props) {
               </option>
             ))}
           </select>
-          <select value={unitFilter} onChange={(e) => setUnitFilter(e.target.value)}>
+        </div>
+        <div className="filter-group">
+          <label htmlFor="rnd-unit">{t('common.unit')}</label>
+          <select id="rnd-unit" value={unitFilter} onChange={(e) => setUnitFilter(e.target.value)}>
             <option value="">{t('hk.rounds.allUnits')}</option>
             {units.map((u) => (
               <option key={u.id} value={u.id}>
@@ -117,9 +125,8 @@ export function HkRoundsPage({ boot }: Props) {
               </option>
             ))}
           </select>
-          <button onClick={() => void load()}>{t('common.retry')}</button>
         </div>
-      </div>
+      </FilterBar>
 
       {error && <p className="error-text">{error}</p>}
 

@@ -16,6 +16,7 @@ import { api } from '../../api';
 import { useLive } from '../../hooks/useLive';
 import { liveMatcher } from '../../modules';
 import { Icon } from '../../components/Icon';
+import { FilterBar } from '../../components/FilterBar';
 import type { Asset, Bootstrap } from '../../types';
 
 interface Props {
@@ -66,14 +67,11 @@ export function AssetRegisterPage({ boot }: Props) {
     <>
       <div className="page-head">
         <h1>{t('asset.register.title')}</h1>
-        <div className="controls">
-          <button onClick={() => void load()}>{t('common.retry')}</button>
-        </div>
       </div>
 
       {error && <p className="error-text">{error}</p>}
 
-      <div className="filter-bar">
+      <FilterBar onRefresh={() => void load()}>
         <div className="filter-group search-group">
           <label htmlFor="asset-q">{t('common.search')}</label>
           <input
@@ -115,7 +113,7 @@ export function AssetRegisterPage({ boot }: Props) {
             {t('asset.register.rentableOnly')}
           </label>
         </div>
-      </div>
+      </FilterBar>
 
       <div className="card">
         <h2>

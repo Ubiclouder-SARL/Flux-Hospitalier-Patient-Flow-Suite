@@ -13,6 +13,7 @@ import { useLive } from '../../hooks/useLive';
 import { liveMatcher } from '../../modules';
 import { Icon } from '../../components/Icon';
 import type { Bootstrap, TransportRequest } from '../../types';
+import { FilterBar } from '../../components/FilterBar';
 
 interface Props {
   boot: Bootstrap;
@@ -59,10 +60,9 @@ export function TransportSchedulePage({ boot }: Props) {
     <>
       <div className="page-head">
         <h1>{t('transport.schedule.title')}</h1>
-        <div className="controls">
-          <button onClick={() => void load()}>{t('common.retry')}</button>
-        </div>
       </div>
+
+      <FilterBar onRefresh={() => void load()} />
 
       {error && <p className="error-text">{error}</p>}
 

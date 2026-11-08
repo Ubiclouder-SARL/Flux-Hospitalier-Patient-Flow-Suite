@@ -22,6 +22,7 @@ import { StayPicker } from '../../components/StayPicker';
 import { useBedIndex } from '../../hooks/useBedIndex';
 import { timeInZone } from '../../hospitalTime';
 import type { Bootstrap, Lobby, StayView, Visit } from '../../types';
+import { FilterBar } from '../../components/FilterBar';
 
 interface Props {
   boot: Bootstrap;
@@ -156,8 +157,12 @@ export function VisitLobbyPage({ boot }: Props) {
     <>
       <div className="page-head">
         <h1>{t('visit.lobby.title')}</h1>
-        <div className="controls">
-          <select value={unitFilter} onChange={(e) => setUnitFilter(e.target.value)}>
+      </div>
+
+      <FilterBar onRefresh={() => void load()}>
+        <div className="filter-group">
+          <label htmlFor="lob-unit">{t('common.unit')}</label>
+          <select id="lob-unit" value={unitFilter} onChange={(e) => setUnitFilter(e.target.value)}>
             <option value="">{t('visit.lobby.allUnits')}</option>
             {units.map((u) => (
               <option key={u.id} value={u.id}>
@@ -165,17 +170,19 @@ export function VisitLobbyPage({ boot }: Props) {
               </option>
             ))}
           </select>
-          <label className="inline-check">
+        </div>
+        <div className="filter-group">
+          <label htmlFor="lob-departed">{t('visit.lobby.showDeparted')}</label>
+          <span className="filter-check">
             <input
+              id="lob-departed"
               type="checkbox"
               checked={showClosed}
               onChange={(e) => setShowClosed(e.target.checked)}
-            />{' '}
-            {t('visit.lobby.showDeparted')}
-          </label>
-          <button onClick={() => void load()}>{t('common.retry')}</button>
+            />
+          </span>
         </div>
-      </div>
+      </FilterBar>
 
       {error && <p className="error-text">{error}</p>}
       {note && <p className="save-note">{note}</p>}

@@ -16,6 +16,7 @@ import { api } from '../../api';
 import { useLive } from '../../hooks/useLive';
 import { liveMatcher } from '../../modules';
 import { Icon } from '../../components/Icon';
+import { FilterBar } from '../../components/FilterBar';
 import type { Bootstrap, WorkOrder, WorkOrderStatus } from '../../types';
 
 interface Props {
@@ -103,8 +104,12 @@ export function AssetWorkordersPage({ boot }: Props) {
     <>
       <div className="page-head">
         <h1>{t('asset.workorders.title')}</h1>
-        <div className="controls">
-          <select value={statusFilter} onChange={(e) => setStatusFilter(e.target.value)}>
+      </div>
+
+      <FilterBar onRefresh={() => void load()}>
+        <div className="filter-group">
+          <label htmlFor="wo-state">{t('common.state')}</label>
+          <select id="wo-state" value={statusFilter} onChange={(e) => setStatusFilter(e.target.value)}>
             <option value="">{t('asset.workorders.openStates')}</option>
             {['open', 'in_progress', 'blocked', 'done', 'cancelled'].map((s) => (
               <option key={s} value={s}>
@@ -112,7 +117,14 @@ export function AssetWorkordersPage({ boot }: Props) {
               </option>
             ))}
           </select>
-          <select value={priorityFilter} onChange={(e) => setPriorityFilter(e.target.value)}>
+        </div>
+        <div className="filter-group">
+          <label htmlFor="wo-priority">{t('common.priority')}</label>
+          <select
+            id="wo-priority"
+            value={priorityFilter}
+            onChange={(e) => setPriorityFilter(e.target.value)}
+          >
             <option value="">{t('asset.workorders.allPriorities')}</option>
             {['urgent', 'high', 'medium', 'low'].map((p) => (
               <option key={p} value={p}>
@@ -120,7 +132,10 @@ export function AssetWorkordersPage({ boot }: Props) {
               </option>
             ))}
           </select>
-          <select value={unitFilter} onChange={(e) => setUnitFilter(e.target.value)}>
+        </div>
+        <div className="filter-group">
+          <label htmlFor="wo-unit">{t('common.unit')}</label>
+          <select id="wo-unit" value={unitFilter} onChange={(e) => setUnitFilter(e.target.value)}>
             <option value="">{t('asset.workorders.allUnits')}</option>
             {units.map((u) => (
               <option key={u.id} value={u.id}>
@@ -128,9 +143,8 @@ export function AssetWorkordersPage({ boot }: Props) {
               </option>
             ))}
           </select>
-          <button onClick={() => void load()}>{t('common.retry')}</button>
         </div>
-      </div>
+      </FilterBar>
 
       {error && <p className="error-text">{error}</p>}
       {released && <p className="save-note">{released}</p>}

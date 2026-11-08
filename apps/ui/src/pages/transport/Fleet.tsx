@@ -13,6 +13,7 @@ import { useLive } from '../../hooks/useLive';
 import { liveMatcher } from '../../modules';
 import { Icon } from '../../components/Icon';
 import type { Bootstrap, VehicleLoad } from '../../types';
+import { FilterBar } from '../../components/FilterBar';
 
 interface Props {
   boot: Bootstrap;
@@ -73,10 +74,9 @@ export function TransportFleetPage({ boot }: Props) {
     <>
       <div className="page-head">
         <h1>{t('transport.fleet.title')}</h1>
-        <div className="controls">
-          <button onClick={() => void load()}>{t('common.retry')}</button>
-        </div>
       </div>
+
+      <FilterBar onRefresh={() => void load()} />
 
       {error && <p className="error-text">{error}</p>}
       {note && <p className="save-note">{note}</p>}

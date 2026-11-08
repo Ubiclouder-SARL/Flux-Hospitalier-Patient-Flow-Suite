@@ -28,6 +28,7 @@ import type {
   Policy,
   PolicyView,
   PoolLine,
+  PoolUnit,
   ServiceBooking,
   ServiceLoan,
   StayView,
@@ -407,6 +408,21 @@ export const api = {
      */
     pendingDischarge: () => request<ServiceLoan[]>('/api/services/loans/pending-discharge'),
     pool: () => request<PoolLine[]>('/api/services/pool'),
+    /**
+     * The pool is managed here, not in the equipment register: the desk adds
+     * the new fridge and retires the broken one with the services grant.
+     * The number is the physical label, typed as written on the sticker,
+     * unique per device type — a duplicate comes back as a 409.
+     */
+    poolAdd: (body: { kind: string; label: string; notes?: string | null }) =>
+      request<PoolUnit>('/api/services/pool', { method: 'POST', body: JSON.stringify(body) }),
+    poolUpdate: (id: string, body: { kind?: string; label?: string; notes?: string | null }) =>
+      request<PoolUnit>(`/api/services/pool/${id}`, {
+        method: 'PATCH',
+        body: JSON.stringify(body),
+      }),
+    poolRetire: (id: string) =>
+      request<{ ok: boolean }>(`/api/services/pool/${id}/retire`, { method: 'POST' }),
   },
 
   visites: {

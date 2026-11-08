@@ -18,6 +18,7 @@ import { useLive } from '../../hooks/useLive';
 import { liveMatcher } from '../../modules';
 import { Icon } from '../../components/Icon';
 import type { Bootstrap, TransportRequest, TransportStatus, VehicleLoad } from '../../types';
+import { FilterBar } from '../../components/FilterBar';
 
 interface Props {
   boot: Bootstrap;
@@ -107,14 +108,21 @@ export function TransportQueuePage({ boot }: Props) {
     <>
       <div className="page-head">
         <h1>{t('transport.queue.title')}</h1>
-        <div className="controls">
-          <label className="inline-check">
-            <input type="checkbox" checked={showAll} onChange={(e) => setShowAll(e.target.checked)} />{' '}
-            {t('transport.queue.showClosed')}
-          </label>
-          <button onClick={() => void load()}>{t('common.retry')}</button>
-        </div>
       </div>
+
+      <FilterBar onRefresh={() => void load()}>
+        <div className="filter-group">
+          <label htmlFor="que-closed">{t('transport.queue.showClosed')}</label>
+          <span className="filter-check">
+            <input
+              id="que-closed"
+              type="checkbox"
+              checked={showAll}
+              onChange={(e) => setShowAll(e.target.checked)}
+            />
+          </span>
+        </div>
+      </FilterBar>
 
       {error && <p className="error-text">{error}</p>}
 
