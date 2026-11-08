@@ -49,11 +49,12 @@ export function LoginPage({ onSignedIn }: Props) {
   return (
     <div className="login-wrap">
       <form className="login-card" onSubmit={submit}>
-        <div className="row" style={{ justifyContent: 'space-between', marginBottom: '1rem' }}>
-          <BrandMark as="h1" />
+        <div className="login-head">
+          <BrandMark as="h1" size="lg" />
           <select
+            className="login-lang"
             value={i18n.language}
-            style={{ width: 'auto' }}
+            aria-label={t('auth.language')}
             onChange={(e) => {
               void i18n.changeLanguage(e.target.value);
               rememberLanguage(e.target.value);

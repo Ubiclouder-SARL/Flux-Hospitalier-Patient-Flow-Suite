@@ -1,7 +1,6 @@
 import { useTranslation } from 'react-i18next';
 import type { CurrentUser } from '../types';
 import { LANGUAGES, rememberLanguage } from '../i18n';
-import { BrandMark } from './BrandMark';
 
 interface Props {
   user: CurrentUser;
@@ -13,8 +12,9 @@ export function TopBar({ user, onSignOut }: Props) {
 
   return (
     <header className="topbar">
-      <BrandMark />
-
+      {/* No brand here on purpose: the sidebar owns it. Repeating the hospital
+          name twice on one screen is noise, and the page's own heading is
+          already one line below. */}
       <span className="spacer" />
 
       <label style={{ marginBottom: 0, display: 'flex', alignItems: 'center', gap: '0.4rem' }}>

@@ -17,6 +17,7 @@ import { useTranslation } from 'react-i18next';
 import { api, ApiError, getToken, setToken } from './api';
 import type { Bootstrap, CurrentUser, ModuleView } from './types';
 import { TopBar } from './components/TopBar';
+import { BrandMark } from './components/BrandMark';
 import { Icon } from './components/Icon';
 import { ModuleNotice } from './components/ModuleNotice';
 import { LoginPage } from './pages/Login';
@@ -139,10 +140,7 @@ export function Shell({
   return (
     <div className="app-shell">
       <div className="brand">
-        <div>
-          {boot.hospital?.name ?? t('app.title')}
-          <small>{t('app.subtitle')}</small>
-        </div>
+        <BrandMark as="strong" size="sm" fallbackName={boot.hospital?.name} />
       </div>
 
       <TopBar user={user} onSignOut={signOut} />
