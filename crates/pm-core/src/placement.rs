@@ -266,6 +266,7 @@ mod tests {
             sex,
             birth_date: CalDate::from_ymd(1980, 1, 1).unwrap(),
             specialty_id: None,
+            mobility_level: crate::mobility::Mobility::Autonomous,
             profile_tags: vec![],
             phone: None,
             notes: None,

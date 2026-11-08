@@ -20,6 +20,7 @@ import {
 import { BedTile } from '../components/BedTile';
 import { Legend } from '../components/Legend';
 import { FilterBar } from '../components/FilterBar';
+import { ScopePicker, unitInScope } from '../components/ScopePicker';
 
 // Board-level state filter options, in the order the legend shows them.
 const BED_STATES = [
@@ -139,7 +140,7 @@ export function CockpitPage({ boot, user }: Props) {
       filters.q
     );
     return src
-      .filter((b) => !filters.unit || b.unit_id === filters.unit)
+      .filter((b) => unitInScope(filters.unit ?? '', b.unit_id, boot))
       .map((b) => {
         if (!bedFiltered) return b;
         const rooms = b.rooms
@@ -201,17 +202,12 @@ export function CockpitPage({ boot, user }: Props) {
           )}
         </div>
 
-        <div className="filter-group">
-          <label>{t('cockpit.filterUnit')}</label>
-          <select value={filters.unit ?? ''} onChange={(e) => patchFilter('unit', e.target.value)}>
-            <option value="">{t('cockpit.allUnits')}</option>
-            {boot.units.map((u) => (
-              <option key={u.id} value={u.id}>
-                {u.name}
-              </option>
-            ))}
-          </select>
-        </div>
+        <ScopePicker
+          boot={boot}
+          value={filters.unit ?? ''}
+          onChange={(s) => patchFilter('unit', s)}
+          id="ck-scope"
+        />
 
         <div className="filter-group">
           <label>{t('cockpit.state')}</label>

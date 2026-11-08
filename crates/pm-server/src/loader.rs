@@ -684,6 +684,7 @@ struct PatientRow {
     sex: String,
     birth_date: chrono::NaiveDate,
     specialty_id: Option<Uuid>,
+    mobility_level: String,
     phone: Option<String>,
     notes: Option<String>,
     is_active: bool,
@@ -704,6 +705,11 @@ impl From<PatientRow> for Patient {
             birth_date: CalDate::from_ymd(r.birth_date.year(), r.birth_date.month(), r.birth_date.day())
                 .unwrap_or(CalDate::from_ymd(1970, 1, 1).unwrap()),
             specialty_id: r.specialty_id,
+            // A value the CHECK constraint allows is always parseable; falling
+            // back rather than panicking keeps one bad row from taking the whole
+            // snapshot down.
+            mobility_level: pm_core::mobility::Mobility::parse(&r.mobility_level)
+                .unwrap_or(pm_core::mobility::Mobility::Autonomous),
             profile_tags: Vec::new(),
             phone: r.phone,
             notes: r.notes,

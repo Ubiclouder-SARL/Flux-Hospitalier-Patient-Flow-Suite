@@ -17,6 +17,8 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { api } from '../api';
 import type { Bootstrap, ForecastResponse, ForecastUnit } from '../types';
+import { FilterBar } from '../components/FilterBar';
+import { ScopePicker, scopeUnitIds } from '../components/ScopePicker';
 
 interface Props {
   boot: Bootstrap;
@@ -51,18 +53,27 @@ export function ForecastPage({ boot }: Props) {
   const { t, i18n } = useTranslation();
   const [days, setDays] = useState(7);
   const [hour, setHour] = useState(14);
-  const [unitId, setUnitId] = useState('');
+  const [scope, setScope] = useState('');
   const [data, setData] = useState<ForecastResponse | null>(null);
   const [error, setError] = useState<string | null>(null);
 
   const load = useCallback(async () => {
     try {
-      setData(await api.forecast({ days, at: hour, unit_id: unitId || undefined }));
+      // The scope expands to its unit ids server-side, so the projection
+      // counts only the wards in view. An empty scope sends nothing, which
+      // the endpoint reads as "every unit" rather than "none".
+      setData(
+        await api.forecast({
+          days,
+          at: hour,
+          units: scope ? scopeUnitIds(scope, boot).join(',') : undefined,
+        }),
+      );
       setError(null);
     } catch (e) {
       setError(String(e));
     }
-  }, [days, hour, unitId]);
+  }, [days, hour, scope, boot]);
 
   useEffect(() => {
     void load();
@@ -106,42 +117,31 @@ export function ForecastPage({ boot }: Props) {
 
       {error && <p className="error-text">{error}</p>}
 
-      <div className="card">
-        <div className="grid-controls">
-          <div>
-            <label>{t('forecast.horizon')}</label>
-            <select value={days} onChange={(e) => setDays(Number(e.target.value))}>
-              {DAY_CHOICES.map((d) => (
-                <option key={d} value={d}>
-                  {d}
-                </option>
-              ))}
-            </select>
-          </div>
-          <div>
-            <label>{t('forecast.probeHour')}</label>
-            <select value={hour} onChange={(e) => setHour(Number(e.target.value))}>
-              {Array.from({ length: 24 }, (_, h) => (
-                <option key={h} value={h}>
-                  {String(h).padStart(2, '0')}:00
-                </option>
-              ))}
-            </select>
-          </div>
-          <div>
-            <label>{t('cockpit.filterUnit')}</label>
-            <select value={unitId} onChange={(e) => setUnitId(e.target.value)}>
-              <option value="">{t('cockpit.allUnits')}</option>
-              {boot.units.map((u) => (
-                <option key={u.id} value={u.id}>
-                  {u.name}
-                </option>
-              ))}
-            </select>
-          </div>
+      <FilterBar onRefresh={() => void load()}>
+        <div className="filter-group">
+          <label htmlFor="fc-horizon">{t('forecast.horizon')}</label>
+          <select id="fc-horizon" value={days} onChange={(e) => setDays(Number(e.target.value))}>
+            {DAY_CHOICES.map((d) => (
+              <option key={d} value={d}>
+                {d}
+              </option>
+            ))}
+          </select>
         </div>
-        <p className="muted forecast-note">{t('forecast.isAView')}</p>
-      </div>
+        <div className="filter-group">
+          <label htmlFor="fc-hour">{t('forecast.probeHour')}</label>
+          <select id="fc-hour" value={hour} onChange={(e) => setHour(Number(e.target.value))}>
+            {Array.from({ length: 24 }, (_, h) => (
+              <option key={h} value={h}>
+                {String(h).padStart(2, '0')}:00
+              </option>
+            ))}
+          </select>
+        </div>
+        <ScopePicker boot={boot} value={scope} onChange={setScope} id="fc-scope" />
+      </FilterBar>
+
+      <p className="muted forecast-note">{t('forecast.isAView')}</p>
 
       {data && (
         <div className="forecast-strip" role="list">

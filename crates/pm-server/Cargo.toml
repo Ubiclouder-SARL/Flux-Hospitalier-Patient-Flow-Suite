@@ -17,7 +17,7 @@ serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
 
-axum = { version = "0.8", features = ["ws", "macros"] }
+axum = { version = "0.8", features = ["ws", "macros", "multipart"] }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "signal", "fs", "process", "time", "sync"] }
 tower-http = { version = "0.7", features = ["trace", "cors", "set-header"] }
 sqlx = { version = "0.9", default-features = false, features = ["runtime-tokio", "postgres", "chrono", "uuid", "json", "migrate", "derive"] }
@@ -42,3 +42,4 @@ rustls = { version = "0.23", default-features = false, features = ["ring", "std"
 rustls-pemfile = "2"
 time = { version = "0.3", features = ["std"] }
 chrono-tz = "0.10.4"
+image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }

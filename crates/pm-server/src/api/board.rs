@@ -346,6 +346,10 @@ pub struct AvailabilityQuery {
     pub to: Option<String>,
     /// Restrict to one unit.
     pub unit_id: Option<Uuid>,
+    /// Restrict to a set of units — what a building or pole expands to.
+    /// Combined with `unit_id`, so an older caller is unaffected.
+    #[serde(default, deserialize_with = "crate::api::csv_opt_uuids")]
+    pub units: Option<Vec<Uuid>>,
     /// Only beds that can host this sex.
     pub sex: Option<String>,
     /// Only beds whose room accepts this band code.
@@ -432,6 +436,11 @@ async fn availability(
         }
         if let Some(unit_filter) = q.unit_id {
             if unit.id != unit_filter {
+                continue;
+            }
+        }
+        if let Some(wants) = &q.units {
+            if !wants.contains(&unit.id) {
                 continue;
             }
         }

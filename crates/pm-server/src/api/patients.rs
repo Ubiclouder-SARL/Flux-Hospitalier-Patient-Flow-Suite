@@ -43,6 +43,8 @@ pub struct PatientView {
     pub band_code: Option<String>,
     pub band_label: Option<String>,
     pub specialty_id: Option<Uuid>,
+    /// Ordered mobility scale — see `pm_core::mobility`.
+    pub mobility_level: String,
     pub profile_tags: Vec<String>,
     pub phone: Option<String>,
     pub notes: Option<String>,
@@ -108,6 +110,7 @@ async fn list(
             band_code: band.map(|b| b.code.clone()),
             band_label: band.map(|b| b.range_label()),
             specialty_id: patient.specialty_id,
+            mobility_level: patient.mobility_level.as_str().to_owned(),
             profile_tags: patient.profile_tags.clone(),
             phone: patient.phone.clone(),
             notes: patient.notes.clone(),
@@ -145,6 +148,7 @@ async fn one(State(state): State<AppState>, _user: AuthUser, Path(id): Path<Uuid
         band_code: band.map(|b| b.code.clone()),
         band_label: band.map(|b| b.range_label()),
         specialty_id: patient.specialty_id,
+        mobility_level: patient.mobility_level.as_str().to_owned(),
         profile_tags: patient.profile_tags.clone(),
         phone: patient.phone.clone(),
         notes: patient.notes.clone(),
@@ -162,10 +166,18 @@ pub struct CreatePatient {
     /// `YYYY-MM-DD`
     pub birth_date: String,
     pub specialty_id: Option<Uuid>,
+    /// Ordered mobility scale. Defaults to `autonomous` so a caller that does
+    /// not know about mobility still records something truthful.
+    #[serde(default = "default_mobility")]
+    pub mobility_level: String,
     #[serde(default)]
     pub profile_tags: Vec<String>,
     pub phone: Option<String>,
     pub notes: Option<String>,
+}
+
+fn default_mobility() -> String {
+    pm_core::mobility::Mobility::Autonomous.as_str().to_owned()
 }
 
 async fn create(
@@ -203,9 +215,15 @@ async fn create(
     let id = Uuid::now_v7();
     let mut tx = state.pool.begin().await?;
 
+    // Validated rather than passed through: the column has a CHECK, and a bad
+    // string arriving as a 500 from Postgres tells the caller nothing about
+    // which of the five levels they meant.
+    let mobility = pm_core::mobility::Mobility::parse(&body.mobility_level)
+        .ok_or_else(|| ApiError::BadRequest("unknown mobility level".into()))?;
+
     sqlx::query(
-        "INSERT INTO patients (id, external_ref, first_name, last_name, sex, birth_date, specialty_id, phone, notes)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)",
+        "INSERT INTO patients (id, external_ref, first_name, last_name, sex, birth_date, specialty_id, mobility_level, phone, notes)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)",
     )
     .bind(id)
     .bind(body.external_ref.trim())
@@ -214,6 +232,7 @@ async fn create(
     .bind(sex_str(sex))
     .bind(birth.naive())
     .bind(body.specialty_id)
+    .bind(mobility.as_str())
     .bind(body.phone.clone())
     .bind(body.notes.clone())
     .execute(&mut *tx)
@@ -261,6 +280,7 @@ async fn create(
         band_code: band.map(|b| b.code.clone()),
         band_label: band.map(|b| b.range_label()),
         specialty_id: patient.specialty_id,
+        mobility_level: patient.mobility_level.as_str().to_owned(),
         profile_tags: patient.profile_tags.clone(),
         phone: patient.phone.clone(),
         notes: patient.notes.clone(),

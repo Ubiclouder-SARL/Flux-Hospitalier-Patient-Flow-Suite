@@ -20,6 +20,8 @@ import { Icon } from '../../components/Icon';
 import { MEALS, defaultMeal, hospitalClock } from './shared';
 import type { Bootstrap, Cockpit, Meal, MealMenu, MealOrder, StayView } from '../../types';
 import { FilterBar } from '../../components/FilterBar';
+import { SummaryStrip } from '../../components/SummaryStrip';
+import { ScopePicker, unitInScope } from '../../components/ScopePicker';
 
 interface Props {
   boot: Bootstrap;
@@ -114,13 +116,8 @@ export function MealOrdersPage({ boot }: Props) {
     [menus, meal],
   );
 
-  const units = useMemo(
-    () => [...boot.units].sort((a, b) => a.name.localeCompare(b.name)),
-    [boot.units],
-  );
-
   const roster = useMemo(() => {
-    const rows = stays.filter((s) => !unitFilter || s.unit_id === unitFilter);
+    const rows = stays.filter((s) => unitInScope(unitFilter, s.unit_id, boot));
     return rows.sort((a, b) => {
       const ua = beds.get(a.bed_id)?.unit ?? '';
       const ub = beds.get(b.bed_id)?.unit ?? '';
@@ -130,7 +127,7 @@ export function MealOrdersPage({ boot }: Props) {
         (beds.get(a.bed_id)?.bed ?? '').localeCompare(beds.get(b.bed_id)?.bed ?? '')
       );
     });
-  }, [stays, beds, unitFilter]);
+  }, [stays, beds, unitFilter, boot]);
 
   const visible = onlyMissing ? roster.filter((s) => !orderFor.get(s.id)) : roster;
 
@@ -311,17 +308,7 @@ export function MealOrdersPage({ boot }: Props) {
             ))}
           </select>
         </div>
-        <div className="filter-group">
-          <label htmlFor="ord-unit">{t('common.unit')}</label>
-          <select id="ord-unit" value={unitFilter} onChange={(e) => setUnitFilter(e.target.value)}>
-            <option value="">{t('meal.orders.allUnits')}</option>
-            {units.map((u) => (
-              <option key={u.id} value={u.id}>
-                {u.name}
-              </option>
-            ))}
-          </select>
-        </div>
+        <ScopePicker boot={boot} value={unitFilter} onChange={setUnitFilter} id="ord-scope" />
         <div className="filter-group">
           <label htmlFor="ord-missing">{t('meal.orders.onlyMissing')}</label>
           <span className="filter-check">
@@ -337,22 +324,22 @@ export function MealOrdersPage({ boot }: Props) {
 
       {error && <p className="error-text">{error}</p>}
 
-      <div className="meal-summary">
-        <span className="meal-stat">
-          <b>{roster.length}</b> {t('meal.orders.inWard')}
-        </span>
-        <span className="meal-stat">
-          <b>{ordered.length}</b> {t('meal.orders.ordered')}
-        </span>
-        <span className={`meal-stat${notOrdered > 0 ? ' warn' : ''}`}>
-          <b>{notOrdered}</b> {t('meal.orders.notOrdered')}
-        </span>
-        {companionTrays > 0 && (
-          <span className="meal-stat">
-            <b>{companionTrays}</b> {t('meal.orders.companionTrays')}
-          </span>
-        )}
-      </div>
+      <SummaryStrip
+        stats={[
+          { value: roster.length, label: t('meal.orders.inWard') },
+          { value: ordered.length, label: t('meal.orders.ordered') },
+          {
+            value: notOrdered,
+            label: t('meal.orders.notOrdered'),
+            tone: notOrdered > 0 ? 'warn' : 'default',
+          },
+          {
+            value: companionTrays,
+            label: t('meal.orders.companionTrays'),
+            hideWhenZero: true,
+          },
+        ]}
+      />
 
       {note && <p className="save-note">{note}</p>}
 

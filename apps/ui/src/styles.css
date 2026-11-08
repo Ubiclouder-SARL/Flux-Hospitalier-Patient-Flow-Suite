@@ -2019,12 +2019,13 @@ tr.has-orders {
   white-space: nowrap;
 }
 
-/* The running total strip. It now borrows the cockpit's totals look rather
-   than its own grey band: the same raised white card surface and the same
-   compact type as `.totals-bar`, so a stats strip reads identically whether
-   it is counting beds or trays. The old `--surface-2` strip with 1.6rem
-   numbers made this screen feel like a different app next to the cockpit. */
-.meal-summary {
+/* The running total strip, shared by every module. It borrows the cockpit's
+   totals look rather than a grey band of its own: the same raised white card
+   surface and the same compact type as `.totals-bar`, so a stats strip reads
+   identically whether it is counting beds, trays or work orders. Named for
+   what it is rather than for the module that introduced it, because eight
+   screens now use it. */
+.summary-strip {
   display: flex;
   flex-wrap: wrap;
   align-items: baseline;
@@ -2038,19 +2039,19 @@ tr.has-orders {
   font-size: 0.8rem;
 }
 
-.meal-stat {
+.summary-stat {
   display: inline-flex;
   align-items: baseline;
   gap: 0.25rem;
   color: var(--text-muted);
 }
-.meal-stat b {
+.summary-stat b {
   font-size: 1.05rem;
   line-height: 1;
   font-variant-numeric: tabular-nums;
   color: var(--text);
 }
-.meal-stat.warn b {
+.summary-stat.warn b {
   color: var(--severity-warn);
 }
 
@@ -3354,6 +3355,10 @@ tr.inactive {
   gap: 0.6rem;
   overflow-x: auto;
   padding-bottom: 0.35rem;
+  /* The note above it has no bottom margin, so without this the day cards sit
+     hard against the text — the strip needs its own gap rather than relying
+     on whatever happens to precede it. */
+  margin-top: 1rem;
   margin-bottom: 1rem;
 }
 

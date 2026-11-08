@@ -28,6 +28,7 @@ use crate::auth::AuthUser;
 use crate::error::{ApiError, ApiResult};
 use crate::patterns::store;
 use crate::state::AppState;
+use crate::uploads;
 
 const MODULE: &str = "materiel";
 const VERROU_KIND: &str = "maintenance";
@@ -40,6 +41,11 @@ pub fn routes() -> Router<AppState> {
         .route("/workorders", get(list_orders).post(create_order))
         .route("/workorders/{id}/status", post(order_status))
         .route("/workorders/{id}/assign", post(order_assign))
+        .route(
+            "/workorders/{id}/photos",
+            get(list_photos).post(upload_photos),
+        )
+        .route("/photos/{stored}", get(get_photo))
         .route("/plans", get(list_plans).post(create_plan))
         .route("/plans/{id}/run", post(run_plan))
         .route("/plans/{id}/toggle", post(toggle_plan))
@@ -407,6 +413,11 @@ pub struct OrderQuery {
     pub status: Option<String>,
     pub priority: Option<String>,
     pub unit: Option<Uuid>,
+    /// The expanded unit set of a building or pole scope. Applied before the
+    /// LIMIT, which is the whole reason it exists here: filtering the rows
+    /// after the fact would quietly drop work orders that were never fetched.
+    #[serde(default, deserialize_with = "crate::api::csv_opt_uuids")]
+    pub units: Option<Vec<Uuid>>,
     pub mine: Option<bool>,
     pub limit: Option<i64>,
 }
@@ -443,10 +454,11 @@ async fn list_orders(
             AND ($3::uuid IS NULL OR w.unit_id = $3)
             AND ($4::uuid[] IS NULL OR w.unit_id IS NULL OR w.unit_id = ANY($4))
             AND ($5::bool = false OR w.assigned_to = $6)
+            AND ($7::uuid[] IS NULL OR w.unit_id = ANY($7))
           ORDER BY CASE w.priority WHEN 'urgent' THEN 0 WHEN 'high' THEN 1
                                  WHEN 'medium' THEN 2 ELSE 3 END,
                    w.due_at NULLS LAST
-          LIMIT $7",
+          LIMIT $8",
     )
     .bind(&statuses)
     .bind(&q.priority)
@@ -454,6 +466,7 @@ async fn list_orders(
     .bind(scope)
     .bind(q.mine.unwrap_or(false))
     .bind(user.id)
+    .bind(&q.units)
     .bind(q.limit.unwrap_or(200))
     .fetch_all(&state.pool)
     .await?;
@@ -605,6 +618,202 @@ async fn create_order(
     publish(&state, MODULE, "workorder.created", id);
 
     Ok(Json(load_order(&state.pool, id).await?))
+}
+
+// ---------------------------------------------------------------------------
+// Work order photos
+// ---------------------------------------------------------------------------
+
+#[derive(Serialize)]
+pub struct PhotoView {
+    pub id: Uuid,
+    pub stored_name: String,
+    pub original_name: String,
+    pub content_type: String,
+    pub byte_size: i32,
+    pub width: Option<i32>,
+    pub height: Option<i32>,
+    pub caption: Option<String>,
+    pub uploaded_by: Option<String>,
+    pub created_at: DateTime<Utc>,
+}
+
+async fn list_photos(
+    State(state): State<AppState>,
+    user: AuthUser,
+    Path(id): Path<Uuid>,
+) -> ApiResult<Json<Vec<PhotoView>>> {
+    crate::modules::require(&user, MODULE)?;
+    let order = load_order(&state.pool, id).await?;
+    check_order_access(&user, order.unit_id)?;
+
+    let rows = sqlx::query_as::<_, PhotoRow>(
+        "SELECT p.id, p.stored_name, p.original_name, p.content_type, p.byte_size,
+                p.width, p.height, p.caption, p.created_at, u.display_name AS uploaded_by
+           FROM work_order_photos p
+           LEFT JOIN users u ON u.id = p.uploaded_by
+          WHERE p.work_order_id = $1
+          ORDER BY p.created_at",
+    )
+    .bind(id)
+    .fetch_all(&state.pool)
+    .await?;
+
+    Ok(Json(
+        rows.into_iter()
+            .map(|r| PhotoView {
+                id: r.id,
+                stored_name: r.stored_name,
+                original_name: r.original_name,
+                content_type: r.content_type,
+                byte_size: r.byte_size,
+                width: r.width,
+                height: r.height,
+                caption: r.caption,
+                uploaded_by: r.uploaded_by,
+                created_at: r.created_at,
+            })
+            .collect(),
+    ))
+}
+
+/// Attach photos to an order.
+///
+/// The bytes are resized and re-encoded before they touch the disk, so what is
+/// stored is never what the browser sent. The name recorded is minted here;
+/// `original_name` is kept only as a caption-ish hint for whoever reads the
+/// order, and is never used to build a path.
+async fn upload_photos(
+    State(state): State<AppState>,
+    user: AuthUser,
+    Path(id): Path<Uuid>,
+    mut multipart: axum::extract::Multipart,
+) -> ApiResult<Json<Vec<PhotoView>>> {
+    crate::modules::require(&user, MODULE)?;
+    let order = load_order(&state.pool, id).await?;
+    check_order_access(&user, order.unit_id)?;
+
+    let existing: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM work_order_photos WHERE work_order_id = $1")
+            .bind(id)
+            .fetch_one(&state.pool)
+            .await?;
+    ApiError::ensure(
+        (existing as usize) < uploads::MAX_PHOTOS,
+        ApiError::BadRequest,
+        "this order already has the maximum number of photos",
+    )?;
+
+    let mut saved: Vec<PhotoView> = Vec::new();
+    while let Some(field) = multipart.next_field().await.map_err(|e| {
+        ApiError::BadRequest(format!("could not read the upload: {e}"))
+    })? {
+        // Only the `photos` field is read. Ignoring anything else keeps a
+        // confused client from having its metadata rows treated as images.
+        if field.name() != Some("photos") {
+            continue;
+        }
+        if saved.len() + existing as usize >= uploads::MAX_PHOTOS {
+            break;
+        }
+
+        let original_name = field.file_name().unwrap_or("photo").to_owned();
+        let bytes = field
+            .bytes()
+            .await
+            .map_err(|e| ApiError::BadRequest(format!("could not read the photo: {e}")))?;
+
+        let stored = uploads::store(&state.config, &bytes)?;
+
+        let pid = Uuid::now_v7();
+        sqlx::query(
+            "INSERT INTO work_order_photos (id, work_order_id, stored_name, original_name,
+                    content_type, byte_size, width, height, uploaded_by)
+             VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)",
+        )
+        .bind(pid)
+        .bind(id)
+        .bind(&stored.stored_name)
+        .bind(&original_name)
+        .bind(&stored.content_type)
+        .bind(stored.byte_size)
+        .bind(stored.width)
+        .bind(stored.height)
+        .bind(user.id)
+        .execute(&state.pool)
+        .await?;
+
+        saved.push(PhotoView {
+            id: pid,
+            stored_name: stored.stored_name,
+            original_name,
+            content_type: stored.content_type,
+            byte_size: stored.byte_size,
+            width: Some(stored.width),
+            height: Some(stored.height),
+            caption: None,
+            uploaded_by: Some(user.display_name.clone()),
+            created_at: Utc::now(),
+        });
+    }
+
+    ApiError::ensure(
+        !saved.is_empty(),
+        ApiError::BadRequest,
+        "no photo was received",
+    )?;
+    publish(&state, MODULE, "workorder.photos", id);
+
+    Ok(Json(saved))
+}
+
+/// Serve one stored photo.
+///
+/// Kept behind the same auth as the rest of the module rather than a public
+/// path: a photo of a ward's broken equipment is still inside the building's
+/// data.
+async fn get_photo(
+    State(state): State<AppState>,
+    _user: AuthUser,
+    Path(stored): Path<String>,
+) -> ApiResult<impl axum::response::IntoResponse> {
+    let bytes = uploads::read(&state.config, &stored)?;
+    Ok((
+        [
+            (axum::http::header::CONTENT_TYPE, "image/jpeg".to_owned()),
+            (
+                axum::http::header::CACHE_CONTROL,
+                "private, max-age=86400".to_owned(),
+            ),
+        ],
+        bytes,
+    ))
+}
+
+/// A photo belongs to an order, and an order belongs to a unit. The unit is
+/// what the access check is actually about.
+fn check_order_access(user: &AuthUser, unit_id: Option<Uuid>) -> Result<(), ApiError> {
+    match unit_id {
+        Some(u) => user
+            .can_access_unit_in(MODULE, u)
+            .then_some(())
+            .ok_or_else(|| ApiError::Forbidden("that order is outside your assigned units".into())),
+        None => Ok(()),
+    }
+}
+
+#[derive(sqlx::FromRow)]
+struct PhotoRow {
+    id: Uuid,
+    stored_name: String,
+    original_name: String,
+    content_type: String,
+    byte_size: i32,
+    width: Option<i32>,
+    height: Option<i32>,
+    caption: Option<String>,
+    created_at: DateTime<Utc>,
+    uploaded_by: Option<String>,
 }
 
 #[derive(Deserialize)]

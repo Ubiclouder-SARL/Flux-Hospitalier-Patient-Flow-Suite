@@ -10,6 +10,8 @@ import { useCallback, useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { api } from '../api';
 import type { AvailabilityResponse, Bootstrap } from '../types';
+import { FilterBar } from '../components/FilterBar';
+import { ScopePicker, scopeUnitIds } from '../components/ScopePicker';
 
 interface Props {
   boot: Bootstrap;
@@ -24,7 +26,7 @@ export function AvailabilityPage({ boot }: Props) {
     d.setDate(d.getDate() + 1);
     return d.toISOString().slice(0, 16);
   });
-  const [unitId, setUnitId] = useState('');
+  const [scope, setScope] = useState('');
   const [band, setBand] = useState('');
   const [specialtyId, setSpecialtyId] = useState('');
   const [minGrade, setMinGrade] = useState('');
@@ -38,7 +40,7 @@ export function AvailabilityPage({ boot }: Props) {
         await api.availability({
           from: new Date(from).toISOString(),
           to: new Date(to).toISOString(),
-          unit_id: unitId || undefined,
+          units: scope ? scopeUnitIds(scope, boot).join(',') : undefined,
           band: band || undefined,
           specialty_id: specialtyId || undefined,
           min_grade: minGrade || undefined,
@@ -49,7 +51,7 @@ export function AvailabilityPage({ boot }: Props) {
     } catch (e) {
       setError(String(e));
     }
-  }, [from, to, unitId, band, specialtyId, minGrade, singleOnly]);
+  }, [from, to, scope, band, specialtyId, minGrade, singleOnly, boot]);
 
   useEffect(() => {
     void load();
@@ -63,71 +65,71 @@ export function AvailabilityPage({ boot }: Props) {
 
       {error && <p className="error-text">{error}</p>}
 
-      <div className="card">
-        <div className="grid-controls">
-          <div>
-            <label>{t('common.from')}</label>
-            <input type="datetime-local" value={from} onChange={(e) => setFrom(e.target.value)} />
-          </div>
-          <div>
-            <label>{t('common.to')}</label>
-            <input type="datetime-local" value={to} onChange={(e) => setTo(e.target.value)} />
-          </div>
-          <div>
-            <label>{t('cockpit.filterUnit')}</label>
-            <select value={unitId} onChange={(e) => setUnitId(e.target.value)}>
-              <option value="">{t('cockpit.allUnits')}</option>
-              {boot.units.map((u) => (
-                <option key={u.id} value={u.id}>
-                  {u.name}
-                </option>
-              ))}
-            </select>
-          </div>
-          <div>
-            <label>{t('availability.band')}</label>
-            <select value={band} onChange={(e) => setBand(e.target.value)}>
-              <option value="">{t('common.all')}</option>
-              {boot.bands.map((b) => (
-                <option key={b.code} value={b.code}>
-                  {b.code}
-                </option>
-              ))}
-            </select>
-          </div>
-          <div>
-            <label>{t('availability.specialty')}</label>
-            <select value={specialtyId} onChange={(e) => setSpecialtyId(e.target.value)}>
-              <option value="">{t('common.all')}</option>
-              {boot.specialties.map((s) => (
-                <option key={s.id} value={s.id}>
-                  {s.code}
-                </option>
-              ))}
-            </select>
-          </div>
-          <div>
-            <label>{t('availability.minGrade')}</label>
-            <select value={minGrade} onChange={(e) => setMinGrade(e.target.value)}>
-              <option value="">{t('common.all')}</option>
-              {[1, 2, 3, 4, 5].map((g) => (
-                <option key={g} value={g}>
-                  ≥ {g}
-                </option>
-              ))}
-            </select>
-          </div>
-          <label style={{ display: 'flex', alignItems: 'center', gap: '0.4rem', marginTop: '1.4rem' }}>
+      <FilterBar onRefresh={() => void load()}>
+        <div className="filter-group">
+          <label htmlFor="av-from">{t('common.from')}</label>
+          <input
+            id="av-from"
+            type="datetime-local"
+            value={from}
+            onChange={(e) => setFrom(e.target.value)}
+          />
+        </div>
+        <div className="filter-group">
+          <label htmlFor="av-to">{t('common.to')}</label>
+          <input
+            id="av-to"
+            type="datetime-local"
+            value={to}
+            onChange={(e) => setTo(e.target.value)}
+          />
+        </div>
+        <ScopePicker boot={boot} value={scope} onChange={setScope} id="av-scope" />
+        <div className="filter-group">
+          <label htmlFor="av-band">{t('availability.band')}</label>
+          <select id="av-band" value={band} onChange={(e) => setBand(e.target.value)}>
+            <option value="">{t('common.all')}</option>
+            {boot.bands.map((b) => (
+              <option key={b.code} value={b.code}>
+                {b.code}
+              </option>
+            ))}
+          </select>
+        </div>
+        <div className="filter-group">
+          <label htmlFor="av-spec">{t('availability.specialty')}</label>
+          <select id="av-spec" value={specialtyId} onChange={(e) => setSpecialtyId(e.target.value)}>
+            <option value="">{t('common.all')}</option>
+            {boot.specialties.map((s) => (
+              <option key={s.id} value={s.id}>
+                {s.code}
+              </option>
+            ))}
+          </select>
+        </div>
+        <div className="filter-group">
+          <label htmlFor="av-grade">{t('availability.minGrade')}</label>
+          <select id="av-grade" value={minGrade} onChange={(e) => setMinGrade(e.target.value)}>
+            <option value="">{t('common.all')}</option>
+            {[1, 2, 3, 4, 5].map((g) => (
+              <option key={g} value={g}>
+                ≥ {g}
+              </option>
+            ))}
+          </select>
+        </div>
+        <div className="filter-group">
+          <label htmlFor="av-single">{t('availability.singleOnly')}</label>
+          <span className="filter-check">
             <input
+              id="av-single"
               type="checkbox"
-              style={{ width: 'auto' }}
               checked={singleOnly}
               onChange={(e) => setSingleOnly(e.target.checked)}
             />
-            {t('availability.singleOnly')}
-          </label>
+          </span>
         </div>
-      </div>
+      </FilterBar>
 
       {data && (
         <div className="card">

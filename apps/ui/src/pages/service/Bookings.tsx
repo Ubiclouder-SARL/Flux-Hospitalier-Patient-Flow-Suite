@@ -22,6 +22,8 @@ import { useBedIndex } from '../../hooks/useBedIndex';
 import { hospitalClock, hourInZone, timeInZone, zonedIso } from '../../hospitalTime';
 import type { Bootstrap, CatalogItem, ServiceBooking, StayView } from '../../types';
 import { FilterBar } from '../../components/FilterBar';
+import { ScopePicker, unitInScope } from '../../components/ScopePicker';
+import { SummaryStrip } from '../../components/SummaryStrip';
 
 interface Props {
   boot: Bootstrap;
@@ -78,19 +80,14 @@ export function ServiceBookingsPage({ boot }: Props) {
 
   useLive(liveMatcher(boot, 'services', () => void load(), ['bed.', 'stay.']), () => void load());
 
-  const units = useMemo(
-    () => [...boot.units].sort((a, b) => a.name.localeCompare(b.name)),
-    [boot.units],
-  );
-
   const visible = useMemo(() => {
     const rows = bookings.filter(
       (b) =>
-        (!unitFilter || b.unit_id === unitFilter) &&
+        unitInScope(unitFilter, b.unit_id, boot) &&
         (showClosed || !['cancelled', 'no_show'].includes(b.status)),
     );
     return rows.sort((a, b) => new Date(a.scheduled_at).getTime() - new Date(b.scheduled_at).getTime());
-  }, [bookings, unitFilter, showClosed]);
+  }, [bookings, unitFilter, showClosed, boot]);
 
   const hours = useMemo(() => {
     const m = new Map<string, ServiceBooking[]>();
@@ -169,17 +166,7 @@ export function ServiceBookingsPage({ boot }: Props) {
             aria-label={t('service.bookings.date')}
           />
         </div>
-        <div className="filter-group">
-          <label htmlFor="bkg-unit">{t('common.unit')}</label>
-          <select id="bkg-unit" value={unitFilter} onChange={(e) => setUnitFilter(e.target.value)}>
-            <option value="">{t('service.bookings.allUnits')}</option>
-            {units.map((u) => (
-              <option key={u.id} value={u.id}>
-                {u.name}
-              </option>
-            ))}
-          </select>
-        </div>
+        <ScopePicker boot={boot} value={unitFilter} onChange={setUnitFilter} id="bkg-scope" />
         <div className="filter-group">
           <label htmlFor="bkg-closed">{t('service.bookings.showClosed')}</label>
           <span className="filter-check">
@@ -196,17 +183,13 @@ export function ServiceBookingsPage({ boot }: Props) {
       {error && <p className="error-text">{error}</p>}
       {note && <p className="save-note">{note}</p>}
 
-      <div className="meal-summary">
-        <span className="meal-stat">
-          <b>{active.length}</b> {t('service.bookings.upcoming')}
-        </span>
-        <span className="meal-stat">
-          <b>{providers}</b> {t('service.bookings.providers')}
-        </span>
-        <span className="meal-stat">
-          <b>{visible.length}</b> {t('service.bookings.shown')}
-        </span>
-      </div>
+      <SummaryStrip
+        stats={[
+          { value: active.length, label: t('service.bookings.upcoming') },
+          { value: providers, label: t('service.bookings.providers') },
+          { value: visible.length, label: t('service.bookings.shown') },
+        ]}
+      />
 
       <div className="card booking-form">
         <h2>{t('service.bookings.newBooking')}</h2>

@@ -59,6 +59,10 @@ pub struct ForecastQuery {
     pub at: Option<u32>,
     /// Restrict the view to one unit.
     pub unit_id: Option<Uuid>,
+    /// Restrict the view to a set of units — what a building or pole expands to.
+    /// Combined with `unit_id`, so an older caller is unaffected.
+    #[serde(default, deserialize_with = "crate::api::csv_opt_uuids")]
+    pub units: Option<Vec<Uuid>>,
 }
 
 #[derive(Serialize)]
@@ -230,6 +234,11 @@ async fn forecast(
             }
             if let Some(want) = q.unit_id {
                 if unit.id != want {
+                    return None;
+                }
+            }
+            if let Some(wants) = &q.units {
+                if !wants.contains(&unit.id) {
                     return None;
                 }
             }

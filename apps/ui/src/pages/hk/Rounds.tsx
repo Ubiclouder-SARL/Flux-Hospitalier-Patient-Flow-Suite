@@ -18,6 +18,8 @@ import { liveMatcher } from '../../modules';
 import { Icon } from '../../components/Icon';
 import type { Bootstrap, HkTurnover, HkTurnoverState } from '../../types';
 import { FilterBar } from '../../components/FilterBar';
+import { ScopePicker, scopeUnitIds } from '../../components/ScopePicker';
+import { SummaryStrip } from '../../components/SummaryStrip';
 
 interface Props {
   boot: Bootstrap;
@@ -49,14 +51,14 @@ export function HkRoundsPage({ boot }: Props) {
       setJobs(
         await api.hygiene.turnovers({
           state: stateFilter || WORK_STATES,
-          unit: unitFilter || undefined,
+          units: unitFilter ? scopeUnitIds(unitFilter, boot).join(',') : undefined,
         }),
       );
       setError(null);
     } catch (e) {
       setError(String(e));
     }
-  }, [stateFilter, unitFilter]);
+  }, [stateFilter, unitFilter, boot]);
 
   useEffect(() => {
     void load();
@@ -65,10 +67,23 @@ export function HkRoundsPage({ boot }: Props) {
   // Another crew member ticking a room is this screen's business immediately.
   useLive(liveMatcher(boot, 'hygiene', () => void load(), ['bed.']), () => void load());
 
-  const units = useMemo(
-    () => [...boot.units].sort((a, b) => a.name.localeCompare(b.name)),
-    [boot.units],
-  );
+  /**
+   * The strip counts the jobs actually on screen, so it never disagrees with
+   * the list under it. `outstanding` is the one that earns the warning: it is
+   * the same number the server refuses sign-off on, so a crew that leaves it
+   * non-zero has a job it cannot close.
+   */
+  const counts = useMemo(() => {
+    const c = { dirty: 0, in_progress: 0, cleaned: 0, inspected: 0, outstanding: 0 };
+    for (const j of jobs) {
+      if (j.state === 'dirty') c.dirty += 1;
+      else if (j.state === 'in_progress') c.in_progress += 1;
+      else if (j.state === 'cleaned') c.cleaned += 1;
+      else if (j.state === 'inspected') c.inspected += 1;
+      c.outstanding += j.outstanding;
+    }
+    return c;
+  }, [jobs]);
 
   async function run(id: string, fn: () => Promise<unknown>) {
     setBusy(id);
@@ -115,20 +130,24 @@ export function HkRoundsPage({ boot }: Props) {
             ))}
           </select>
         </div>
-        <div className="filter-group">
-          <label htmlFor="rnd-unit">{t('common.unit')}</label>
-          <select id="rnd-unit" value={unitFilter} onChange={(e) => setUnitFilter(e.target.value)}>
-            <option value="">{t('hk.rounds.allUnits')}</option>
-            {units.map((u) => (
-              <option key={u.id} value={u.id}>
-                {u.name}
-              </option>
-            ))}
-          </select>
-        </div>
+        <ScopePicker boot={boot} value={unitFilter} onChange={setUnitFilter} id="rnd-scope" />
       </FilterBar>
 
       {error && <p className="error-text">{error}</p>}
+
+      <SummaryStrip
+        stats={[
+          { value: counts.dirty, label: t('hk.state.dirty') },
+          { value: counts.in_progress, label: t('hk.state.in_progress') },
+          { value: counts.cleaned, label: t('hk.state.cleaned') },
+          { value: counts.inspected, label: t('hk.state.inspected') },
+          {
+            value: counts.outstanding,
+            label: t('hk.rounds.outstandingShort'),
+            tone: counts.outstanding > 0 ? 'warn' : 'default',
+          },
+        ]}
+      />
 
       {jobs.length === 0 ? (
         <div className="card">

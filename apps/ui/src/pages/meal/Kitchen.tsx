@@ -19,6 +19,7 @@ import { Icon } from '../../components/Icon';
 import { MEALS, defaultMeal, hospitalClock } from './shared';
 import type { Bootstrap, KitchenUnit, Meal, MealOrder } from '../../types';
 import { FilterBar } from '../../components/FilterBar';
+import { SummaryStrip } from '../../components/SummaryStrip';
 
 interface Props {
   boot: Bootstrap;
@@ -124,17 +125,17 @@ export function MealKitchenPage({ boot }: Props) {
 
       {error && <p className="error-text">{error}</p>}
 
-      <div className="meal-summary">
-        <span className="meal-stat">
-          <b>{totalTrays}</b> {t('meal.kitchen.trays')}
-        </span>
-        <span className={`meal-stat${totalPending > 0 ? ' warn' : ''}`}>
-          <b>{totalPending}</b> {t('meal.kitchen.toCook')}
-        </span>
-        <span className="meal-stat">
-          <b>{totalPrepared}</b> {t('meal.kitchen.ready')}
-        </span>
-      </div>
+      <SummaryStrip
+        stats={[
+          { value: totalTrays, label: t('meal.kitchen.trays') },
+          {
+            value: totalPending,
+            label: t('meal.kitchen.toCook'),
+            tone: totalPending > 0 ? 'warn' : 'default',
+          },
+          { value: totalPrepared, label: t('meal.kitchen.ready') },
+        ]}
+      />
 
       {lines.length === 0 ? (
         <div className="card">

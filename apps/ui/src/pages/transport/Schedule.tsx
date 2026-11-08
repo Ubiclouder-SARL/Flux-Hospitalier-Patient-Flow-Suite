@@ -14,6 +14,9 @@ import { liveMatcher } from '../../modules';
 import { Icon } from '../../components/Icon';
 import type { Bootstrap, TransportRequest } from '../../types';
 import { FilterBar } from '../../components/FilterBar';
+import { ScopePicker } from '../../components/ScopePicker';
+import { SummaryStrip } from '../../components/SummaryStrip';
+import { transportInScope } from './scope';
 
 interface Props {
   boot: Bootstrap;
@@ -23,6 +26,7 @@ interface Props {
 export function TransportSchedulePage({ boot }: Props) {
   const { t } = useTranslation();
   const [requests, setRequests] = useState<TransportRequest[]>([]);
+  const [scope, setScope] = useState('');
   const [error, setError] = useState<string | null>(null);
 
   const load = useCallback(async () => {
@@ -40,9 +44,16 @@ export function TransportSchedulePage({ boot }: Props) {
 
   useLive(liveMatcher(boot, 'transports', () => void load(), ['bed.']), () => void load());
 
+  // Scoped before the hour buckets are built, so the timeline and the strip
+  // both describe the périmètre rather than the whole hospital.
+  const inScope = useMemo(
+    () => requests.filter((r) => transportInScope(scope, r, boot)),
+    [requests, scope, boot],
+  );
+
   const hours = useMemo(() => {
     const m = new Map<string, TransportRequest[]>();
-    for (const r of requests) {
+    for (const r of inScope) {
       const d = new Date(r.scheduled_at);
       const key = `${String(d.getHours()).padStart(2, '0')}:00`;
       const list = m.get(key) ?? [];
@@ -50,9 +61,9 @@ export function TransportSchedulePage({ boot }: Props) {
       m.set(key, list);
     }
     return [...m.entries()].sort((a, b) => a[0].localeCompare(b[0]));
-  }, [requests]);
+  }, [inScope]);
 
-  const active = requests.filter((r) =>
+  const active = inScope.filter((r) =>
     ['requested', 'scheduled', 'en_route'].includes(r.status),
   ).length;
 
@@ -62,21 +73,19 @@ export function TransportSchedulePage({ boot }: Props) {
         <h1>{t('transport.schedule.title')}</h1>
       </div>
 
-      <FilterBar onRefresh={() => void load()} />
+      <FilterBar onRefresh={() => void load()}>
+        <ScopePicker boot={boot} value={scope} onChange={setScope} id="sch-scope" />
+      </FilterBar>
 
       {error && <p className="error-text">{error}</p>}
 
-      <div className="meal-summary">
-        <span className="meal-stat">
-          <b>{requests.length}</b> {t('transport.schedule.total')}
-        </span>
-        <span className="meal-stat">
-          <b>{active}</b> {t('transport.schedule.active')}
-        </span>
-        <span className="meal-stat">
-          <b>{hours.length}</b> {t('transport.schedule.hours')}
-        </span>
-      </div>
+      <SummaryStrip
+        stats={[
+          { value: inScope.length, label: t('transport.schedule.total') },
+          { value: active, label: t('transport.schedule.active') },
+          { value: hours.length, label: t('transport.schedule.hours') },
+        ]}
+      />
 
       {hours.length === 0 ? (
         <div className="card">

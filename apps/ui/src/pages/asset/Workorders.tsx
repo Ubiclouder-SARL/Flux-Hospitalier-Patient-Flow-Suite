@@ -17,6 +17,8 @@ import { useLive } from '../../hooks/useLive';
 import { liveMatcher } from '../../modules';
 import { Icon } from '../../components/Icon';
 import { FilterBar } from '../../components/FilterBar';
+import { ScopePicker, scopeUnitIds } from '../../components/ScopePicker';
+import { SummaryStrip } from '../../components/SummaryStrip';
 import type { Bootstrap, WorkOrder, WorkOrderStatus } from '../../types';
 
 interface Props {
@@ -51,14 +53,14 @@ export function AssetWorkordersPage({ boot }: Props) {
         await api.materiel.workorders({
           status: statusFilter || undefined,
           priority: priorityFilter || undefined,
-          unit: unitFilter || undefined,
+          units: unitFilter ? scopeUnitIds(unitFilter, boot).join(',') : undefined,
         }),
       );
       setError(null);
     } catch (e) {
       setError(String(e));
     }
-  }, [statusFilter, priorityFilter, unitFilter]);
+  }, [statusFilter, priorityFilter, unitFilter, boot]);
 
   useEffect(() => {
     void load();
@@ -66,10 +68,21 @@ export function AssetWorkordersPage({ boot }: Props) {
 
   useLive(liveMatcher(boot, 'materiel', () => void load(), ['bed.']), () => void load());
 
-  const units = useMemo(
-    () => [...boot.units].sort((a, b) => a.name.localeCompare(b.name)),
-    [boot.units],
-  );
+  /**
+   * The strip counts the orders actually on screen, so it agrees with the
+   * list under it. Overdue gets the warning because it is the one that is
+   * already late rather than merely open.
+   */
+  const counts = useMemo(() => {
+    const c = { open: 0, in_progress: 0, blocked: 0, overdue: 0 };
+    for (const o of orders) {
+      if (o.status === 'open') c.open += 1;
+      else if (o.status === 'in_progress') c.in_progress += 1;
+      else if (o.status === 'blocked') c.blocked += 1;
+      if (o.overdue) c.overdue += 1;
+    }
+    return c;
+  }, [orders]);
 
   const sorted = useMemo(
     () =>
@@ -133,21 +146,28 @@ export function AssetWorkordersPage({ boot }: Props) {
             ))}
           </select>
         </div>
-        <div className="filter-group">
-          <label htmlFor="wo-unit">{t('common.unit')}</label>
-          <select id="wo-unit" value={unitFilter} onChange={(e) => setUnitFilter(e.target.value)}>
-            <option value="">{t('asset.workorders.allUnits')}</option>
-            {units.map((u) => (
-              <option key={u.id} value={u.id}>
-                {u.name}
-              </option>
-            ))}
-          </select>
-        </div>
+        <ScopePicker boot={boot} value={unitFilter} onChange={setUnitFilter} id="wo-scope" />
       </FilterBar>
 
       {error && <p className="error-text">{error}</p>}
       {released && <p className="save-note">{released}</p>}
+
+      <SummaryStrip
+        stats={[
+          { value: counts.open, label: t('asset.orderStatus.open') },
+          { value: counts.in_progress, label: t('asset.orderStatus.in_progress') },
+          {
+            value: counts.blocked,
+            label: t('asset.orderStatus.blocked'),
+            tone: counts.blocked > 0 ? 'warn' : 'default',
+          },
+          {
+            value: counts.overdue,
+            label: t('asset.workorders.overdueCount'),
+            tone: counts.overdue > 0 ? 'warn' : 'default',
+          },
+        ]}
+      />
 
       {sorted.length === 0 ? (
         <div className="card">

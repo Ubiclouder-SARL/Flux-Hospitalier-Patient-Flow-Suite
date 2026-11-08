@@ -97,6 +97,10 @@ async fn guard(user: &AuthUser, pool: &PgPool, room_id: Uuid) -> ApiResult<Uuid>
 pub struct TurnoverQuery {
     pub state: Option<String>,
     pub unit: Option<Uuid>,
+    /// The expanded unit set of a building or pole scope, applied before the
+    /// LIMIT so a narrowed view never silently loses rows.
+    #[serde(default, deserialize_with = "crate::api::csv_opt_uuids")]
+    pub units: Option<Vec<Uuid>>,
     pub limit: Option<i64>,
 }
 
@@ -130,12 +134,14 @@ async fn list(
           WHERE t.state = ANY($1)
             AND ($2::uuid[] IS NULL OR r.unit_id = ANY($2))
             AND ($3::uuid IS NULL OR r.unit_id = $3)
+            AND ($4::uuid[] IS NULL OR r.unit_id = ANY($4))
           ORDER BY t.created_at DESC
-          LIMIT $4",
+          LIMIT $5",
     )
     .bind(&statuses)
     .bind(scope.clone())
     .bind(q.unit)
+    .bind(&q.units)
     .bind(q.limit.unwrap_or(200))
     .fetch_all(&state.pool)
     .await?;

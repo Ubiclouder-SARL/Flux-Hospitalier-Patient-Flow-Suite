@@ -17,6 +17,8 @@ import { useLive } from '../../hooks/useLive';
 import { liveMatcher } from '../../modules';
 import { Icon } from '../../components/Icon';
 import { FilterBar } from '../../components/FilterBar';
+import { ScopePicker, unitInScope } from '../../components/ScopePicker';
+import { SummaryStrip } from '../../components/SummaryStrip';
 import type { Asset, Bootstrap } from '../../types';
 
 interface Props {
@@ -31,6 +33,7 @@ export function AssetRegisterPage({ boot }: Props) {
   const [status, setStatus] = useState('');
   const [search, setSearch] = useState('');
   const [rentableOnly, setRentableOnly] = useState(false);
+  const [scope, setScope] = useState('');
   const [error, setError] = useState<string | null>(null);
 
   const load = useCallback(async () => {
@@ -61,7 +64,23 @@ export function AssetRegisterPage({ boot }: Props) {
     return [...s].sort();
   }, [assets]);
 
-  const withOrders = assets.filter((a) => a.open_orders > 0).length;
+  // The périmètre narrows the register by place. The server has already cut
+  // the list down to what this user may see; this cuts within that, on the
+  // unit each row resolves through its bed.
+  const visible = useMemo(
+    () => assets.filter((a) => unitInScope(scope, a.unit_id, boot)),
+    [assets, scope, boot],
+  );
+
+  const counts = useMemo(() => {
+    const c = { in_service: 0, maintenance: 0, withOrders: 0 };
+    for (const a of visible) {
+      if (a.status === 'in_service') c.in_service += 1;
+      else if (a.status === 'maintenance') c.maintenance += 1;
+      if (a.open_orders > 0) c.withOrders += 1;
+    }
+    return c;
+  }, [visible]);
 
   return (
     <>
@@ -113,16 +132,32 @@ export function AssetRegisterPage({ boot }: Props) {
             {t('asset.register.rentableOnly')}
           </label>
         </div>
+        <ScopePicker boot={boot} value={scope} onChange={setScope} id="reg-scope" />
       </FilterBar>
+
+      <SummaryStrip
+        stats={[
+          { value: counts.in_service, label: t('asset.assetStatus.in_service') },
+          { value: counts.maintenance, label: t('asset.assetStatus.maintenance') },
+          {
+            value: counts.withOrders,
+            label: t('asset.register.openOrders'),
+            tone: counts.withOrders > 0 ? 'warn' : 'default',
+          },
+        ]}
+      />
 
       <div className="card">
         <h2>
-          {t('asset.register.count', { count: assets.length })}
-          {withOrders > 0 && (
-            <span className="muted"> · {t('asset.register.withOpenOrders', { count: withOrders })}</span>
+          {t('asset.register.count', { count: visible.length })}
+          {counts.withOrders > 0 && (
+            <span className="muted">
+              {' '}
+              · {t('asset.register.withOpenOrders', { count: counts.withOrders })}
+            </span>
           )}
         </h2>
-        {assets.length === 0 ? (
+        {visible.length === 0 ? (
           <div className="empty">{t('asset.register.empty')}</div>
         ) : (
           <table>
@@ -137,7 +172,7 @@ export function AssetRegisterPage({ boot }: Props) {
               </tr>
             </thead>
             <tbody>
-              {assets.map((a) => (
+              {visible.map((a) => (
                 <tr key={a.id} className={a.open_orders > 0 ? 'has-orders' : undefined}>
                   <td>
                     <strong>{a.label}</strong>

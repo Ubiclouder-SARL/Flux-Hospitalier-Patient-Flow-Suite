@@ -123,6 +123,10 @@ const fr = {
       unit: 'Unité',
       date: 'Date',
     },
+    scope: {
+      label: 'Périmètre',
+      all: 'Tout l’hôpital',
+    },
     stayPicker: {
       placeholder: 'Rechercher un patient — nom, lit ou unité',
       change: 'Changer',
@@ -270,6 +274,8 @@ const fr = {
       noCompanion: 'Aucun accompagnant',
       companionSex: 'Sexe de l’accompagnant',
       companionOvernight: 'Reste sur place la nuit',
+      bedsOffered: 'lits proposés',
+      unitsOffered: 'unités concernées',
     },
     exits: {
       title: 'Sorties',
@@ -278,6 +284,7 @@ const fr = {
       discharged: 'Sortie enregistrée. Le lit passe en nettoyage.',
       pending: 'Sorties en attente',
       noPending: 'Aucune sortie en attente.',
+      shown: 'sorties affichées',
     },
     hk: {
       rounds: {
@@ -288,6 +295,7 @@ const fr = {
         wholeRoom: 'chambre entière',
         departed: 'Patient sorti',
         outstanding: '{{count}} point(s) obligatoire(s) en attente',
+        outstandingShort: 'points obligatoires ouverts',
         required: 'obligatoire',
         start: 'Démarrer',
         signOff: 'Signifier la fin',
@@ -337,6 +345,7 @@ const fr = {
         allUnits: 'Toutes les unites',
         empty: 'Aucun ordre ouvert.',
         overdue: 'En retard',
+        overdueCount: 'en retard',
         unassigned: 'Non assigne',
         reportedBy: 'Signale par',
         due: 'Echeance',
@@ -849,6 +858,8 @@ const fr = {
       neededAt: 'Besoin le',
       requiredGrade: 'Confort requis',
       overdue: 'En retard',
+      requestsShown: 'demandes affichées',
+      proposalsShown: 'propositions affichées',
     },
     check: {
       title: 'Contrôle d’affectation',
@@ -1090,6 +1101,10 @@ const en: typeof fr = {
       unit: 'Unit',
       date: 'Date',
     },
+    scope: {
+      label: 'Scope',
+      all: 'Whole hospital',
+    },
     stayPicker: {
       placeholder: 'Search a patient — name, bed or unit',
       change: 'Change',
@@ -1231,6 +1246,8 @@ const en: typeof fr = {
       noCompanion: 'No companion',
       companionSex: 'Companion sex',
       companionOvernight: 'Stays overnight',
+      bedsOffered: 'beds offered',
+      unitsOffered: 'units involved',
     },
     exits: {
       title: 'Exits',
@@ -1239,6 +1256,7 @@ const en: typeof fr = {
       discharged: 'Discharge recorded. The bed goes to cleaning.',
       pending: 'Pending discharges',
       noPending: 'No pending discharge.',
+      shown: 'discharges shown',
     },
     hk: {
       rounds: {
@@ -1249,6 +1267,7 @@ const en: typeof fr = {
         wholeRoom: 'whole room',
         departed: 'Departed patient',
         outstanding: '{{count}} required item(s) outstanding',
+        outstandingShort: 'required items open',
         required: 'required',
         start: 'Start',
         signOff: 'Sign off',
@@ -1298,6 +1317,7 @@ const en: typeof fr = {
         allUnits: 'All units',
         empty: 'No open orders.',
         overdue: 'Overdue',
+        overdueCount: 'overdue',
         unassigned: 'Unassigned',
         reportedBy: 'Reported by',
         due: 'Due',
@@ -1807,6 +1827,8 @@ const en: typeof fr = {
       neededAt: 'Needed on',
       requiredGrade: 'Required comfort',
       overdue: 'Overdue',
+      requestsShown: 'requests shown',
+      proposalsShown: 'proposals shown',
     },
     check: {
       title: 'Assignment check',
@@ -2046,6 +2068,10 @@ const de: typeof fr = {
       unit: 'Einheit',
       date: 'Datum',
     },
+    scope: {
+      label: 'Bereich',
+      all: 'Ganzes Krankenhaus',
+    },
     stayPicker: {
       placeholder: 'Patient suchen — Name, Bett oder Einheit',
       change: 'Ändern',
@@ -2187,6 +2213,8 @@ const de: typeof fr = {
       noCompanion: 'Keine Begleitung',
       companionSex: 'Geschlecht der Begleitung',
       companionOvernight: 'Übernachtet vor Ort',
+      bedsOffered: 'angebotene Betten',
+      unitsOffered: 'betroffene Einheiten',
     },
     exits: {
       title: 'Entlassungen',
@@ -2195,6 +2223,7 @@ const de: typeof fr = {
       discharged: 'Entlassung erfasst. Das Bett geht in die Reinigung.',
       pending: 'Ausstehende Entlassungen',
       noPending: 'Keine ausstehende Entlassung.',
+      shown: 'angezeigte Entlassungen',
     },
     hk: {
       rounds: {
@@ -2205,6 +2234,7 @@ const de: typeof fr = {
         wholeRoom: 'ganzer Raum',
         departed: 'Entlassener Patient',
         outstanding: '{{count}} Pflichtposten offen',
+        outstandingShort: 'Pflichtposten offen',
         required: 'Pflicht',
         start: 'Starten',
         signOff: 'Abschließen',
@@ -2254,6 +2284,7 @@ const de: typeof fr = {
         allUnits: 'Alle Einheiten',
         empty: 'Keine offenen Auftrage.',
         overdue: 'Uberfallig',
+        overdueCount: 'uberfallig',
         unassigned: 'Nicht zugewiesen',
         reportedBy: 'Gemeldet von',
         due: 'Fallig',
@@ -2764,6 +2795,8 @@ const de: typeof fr = {
       neededAt: 'Bedarf am',
       requiredGrade: 'Erforderlicher Komfort',
       overdue: 'Im Verzug',
+      requestsShown: 'angezeigte Anfragen',
+      proposalsShown: 'angezeigte Vorschläge',
     },
     check: {
       title: 'Zuordnungsprüfung',

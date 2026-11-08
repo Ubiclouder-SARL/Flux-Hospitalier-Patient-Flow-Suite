@@ -23,6 +23,8 @@ import { useBedIndex } from '../../hooks/useBedIndex';
 import { timeInZone } from '../../hospitalTime';
 import type { Bootstrap, Lobby, StayView, Visit } from '../../types';
 import { FilterBar } from '../../components/FilterBar';
+import { ScopePicker, unitInScope } from '../../components/ScopePicker';
+import { SummaryStrip } from '../../components/SummaryStrip';
 
 interface Props {
   boot: Bootstrap;
@@ -69,8 +71,8 @@ export function VisitLobbyPage({ boot }: Props) {
   useLive(liveMatcher(boot, 'visites', () => void load(), ['bed.', 'stay.']), () => void load());
 
   const byFilter = useCallback(
-    (v: Visit) => !unitFilter || v.unit_id === unitFilter,
-    [unitFilter],
+    (v: Visit) => unitInScope(unitFilter, v.unit_id, boot),
+    [unitFilter, boot],
   );
 
   const present = useMemo(
@@ -148,11 +150,6 @@ export function VisitLobbyPage({ boot }: Props) {
     }
   }
 
-  const units = useMemo(
-    () => [...boot.units].sort((a, b) => a.name.localeCompare(b.name)),
-    [boot.units],
-  );
-
   return (
     <>
       <div className="page-head">
@@ -160,17 +157,7 @@ export function VisitLobbyPage({ boot }: Props) {
       </div>
 
       <FilterBar onRefresh={() => void load()}>
-        <div className="filter-group">
-          <label htmlFor="lob-unit">{t('common.unit')}</label>
-          <select id="lob-unit" value={unitFilter} onChange={(e) => setUnitFilter(e.target.value)}>
-            <option value="">{t('visit.lobby.allUnits')}</option>
-            {units.map((u) => (
-              <option key={u.id} value={u.id}>
-                {u.name}
-              </option>
-            ))}
-          </select>
-        </div>
+        <ScopePicker boot={boot} value={unitFilter} onChange={setUnitFilter} id="lob-scope" />
         <div className="filter-group">
           <label htmlFor="lob-departed">{t('visit.lobby.showDeparted')}</label>
           <span className="filter-check">
@@ -187,20 +174,19 @@ export function VisitLobbyPage({ boot }: Props) {
       {error && <p className="error-text">{error}</p>}
       {note && <p className="save-note">{note}</p>}
 
-      <div className="meal-summary">
-        <span className="meal-stat">
-          <b>{totalInside}</b> {t('visit.lobby.inside')}
-        </span>
-        <span className="meal-stat">
-          <b>{present.length}</b> {t('visit.lobby.partiesInside')}
-        </span>
-        <span className="meal-stat">
-          <b>{expected.length}</b> {t('visit.lobby.expected')}
-        </span>
-        <span className={`meal-stat${openUnits.length === 0 ? ' warn' : ''}`}>
-          <b>{openUnits.length}</b> / {lobby?.units.length ?? 0} {t('visit.lobby.unitsOpen')}
-        </span>
-      </div>
+      <SummaryStrip
+        stats={[
+          { value: totalInside, label: t('visit.lobby.inside') },
+          { value: present.length, label: t('visit.lobby.partiesInside') },
+          { value: expected.length, label: t('visit.lobby.expected') },
+          {
+            value: openUnits.length,
+            suffix: `/ ${lobby?.units.length ?? 0}`,
+            label: t('visit.lobby.unitsOpen'),
+            tone: openUnits.length === 0 ? 'warn' : 'default',
+          },
+        ]}
+      />
 
       {/* The doors. A receptionist who knows which wards are open before the
           phone rings answers differently. */}
@@ -378,7 +364,7 @@ export function VisitLobbyPage({ boot }: Props) {
           <div className="visit-section-head">
             <h2>{t('visit.lobby.closedVisits')}</h2>
           </div>
-          <ClosedVisits unitFilter={unitFilter} />
+          <ClosedVisits unitFilter={unitFilter} boot={boot} />
         </section>
       )}
     </>
@@ -386,16 +372,16 @@ export function VisitLobbyPage({ boot }: Props) {
 }
 
 /** Departed and cancelled visits, for the logbook trail. */
-function ClosedVisits({ unitFilter }: { unitFilter: string }) {
+function ClosedVisits({ unitFilter, boot }: { unitFilter: string; boot: Bootstrap }) {
   const { t } = useTranslation();
   const [rows, setRows] = useState<Visit[]>([]);
 
   useEffect(() => {
     void api.visites
       .visits({ status: 'departed,cancelled' })
-      .then((r) => setRows(r.filter((v) => !unitFilter || v.unit_id === unitFilter)))
+      .then((r) => setRows(r.filter((v) => unitInScope(unitFilter, v.unit_id, boot))))
       .catch(() => setRows([]));
-  }, [unitFilter]);
+  }, [unitFilter, boot]);
 
   if (rows.length === 0) {
     return (

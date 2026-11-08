@@ -25,6 +25,8 @@ import { StayPicker } from '../../components/StayPicker';
 import { useBedIndex } from '../../hooks/useBedIndex';
 import type { Bootstrap, PoolLine, PoolUnit, ServiceLoan, StayView } from '../../types';
 import { FilterBar } from '../../components/FilterBar';
+import { ScopePicker, unitInScope } from '../../components/ScopePicker';
+import { SummaryStrip } from '../../components/SummaryStrip';
 
 interface Props {
   boot: Bootstrap;
@@ -44,6 +46,7 @@ export function ServiceRentalsPage({ boot }: Props) {
   const [pool, setPool] = useState<PoolLine[]>([]);
   const [stays, setStays] = useState<StayView[]>([]);
   const [stateFilter, setStateFilter] = useState('out');
+  const [scope, setScope] = useState('');
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [note, setNote] = useState<string | null>(null);
@@ -95,7 +98,24 @@ export function ServiceRentalsPage({ boot }: Props) {
 
   useLive(liveMatcher(boot, 'services', () => void load(), ['bed.', 'stay.']), () => void load());
 
-  const overdue = useMemo(() => loans.filter((l) => l.state === 'overdue'), [loans]);
+  // A ward asking "what is out on my floor" and the services desk asking
+  // "what is out at all" are different questions, so the loan lists narrow
+  // with the périmètre. The pool does not: a spare fridge in the storeroom is
+  // hospital inventory, not the ward's, so the pool figures leave the strip
+  // once a scope is picked rather than pretending to narrow.
+  const scopedLoans = useMemo(
+    () => loans.filter((l) => unitInScope(scope, l.unit_id, boot)),
+    [loans, scope, boot],
+  );
+  const scopedPending = useMemo(
+    () => pending.filter((l) => unitInScope(scope, l.unit_id, boot)),
+    [pending, scope, boot],
+  );
+
+  const overdue = useMemo(
+    () => scopedLoans.filter((l) => l.state === 'overdue'),
+    [scopedLoans],
+  );
 
   async function lend() {
     if (!assetId || !stayId) return;
@@ -186,7 +206,6 @@ export function ServiceRentalsPage({ boot }: Props) {
   }
 
   const totalFree = pool.reduce((n, p) => n + p.free, 0);
-  const totalOut = pool.reduce((n, p) => n + p.out, 0);
 
   return (
     <>
@@ -195,6 +214,7 @@ export function ServiceRentalsPage({ boot }: Props) {
       </div>
 
       <FilterBar onRefresh={() => void load()}>
+        <ScopePicker boot={boot} value={scope} onChange={setScope} id="rnt-scope" />
         <div className="filter-group">
           <label htmlFor="rnt-state">{t('common.state')}</label>
           <select id="rnt-state" value={stateFilter} onChange={(e) => setStateFilter(e.target.value)}>
@@ -211,23 +231,32 @@ export function ServiceRentalsPage({ boot }: Props) {
       {error && <p className="error-text">{error}</p>}
       {note && <p className="save-note">{note}</p>}
 
-      <div className="meal-summary">
-        <span className={`meal-stat${pending.length > 0 ? ' warn' : ''}`}>
-          <b>{pending.length}</b> {t('service.rentals.pendingDischarge')}
-        </span>
-        <span className={`meal-stat${overdue.length > 0 ? ' warn' : ''}`}>
-          <b>{overdue.length}</b> {t('service.rentals.overdue')}
-        </span>
-        <span className="meal-stat">
-          <b>{totalOut}</b> {t('service.rentals.out')}
-        </span>
-        <span className="meal-stat">
-          <b>{totalFree}</b> {t('service.rentals.free')}
-        </span>
-      </div>
+      <SummaryStrip
+        stats={[
+          {
+            value: scopedPending.length,
+            label: t('service.rentals.pendingDischarge'),
+            tone: scopedPending.length > 0 ? 'warn' : 'default',
+          },
+          {
+            value: overdue.length,
+            label: t('service.rentals.overdue'),
+            tone: overdue.length > 0 ? 'warn' : 'default',
+          },
+          {
+            value: scopedLoans.filter((l) => l.state !== 'returned').length,
+            label: t('service.rentals.out'),
+          },
+          {
+            value: totalFree,
+            label: t('service.rentals.free'),
+            hideWhenZero: scope !== '',
+          },
+        ]}
+      />
 
       {/* The block that pays for the module. */}
-      {pending.length > 0 && (
+      {scopedPending.length > 0 && (
         <div className="card discharge-card">
           <h2>
             <Icon name="warn" size={16} /> {t('service.rentals.dischargeTitle')}
@@ -244,7 +273,7 @@ export function ServiceRentalsPage({ boot }: Props) {
               </tr>
             </thead>
             <tbody>
-              {pending.map((l) => (
+              {scopedPending.map((l) => (
                 <tr key={l.id} className="has-orders">
                   <td>
                     <strong>{l.patient_name}</strong>
@@ -444,7 +473,7 @@ export function ServiceRentalsPage({ boot }: Props) {
         )}
       </div>
 
-      {loans.length === 0 ? (
+      {scopedLoans.length === 0 ? (
         <div className="card">
           <div className="empty">{t('service.rentals.empty')}</div>
         </div>
@@ -463,7 +492,7 @@ export function ServiceRentalsPage({ boot }: Props) {
               </tr>
             </thead>
             <tbody>
-              {loans.map((l) => (
+              {scopedLoans.map((l) => (
                 <tr key={l.id} className={l.state === 'overdue' ? 'has-orders' : undefined}>
                   <td>
                     <Icon name="asset" size={14} /> <strong>{l.asset_label}</strong>

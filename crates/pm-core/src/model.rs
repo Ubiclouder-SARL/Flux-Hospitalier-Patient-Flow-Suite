@@ -243,6 +243,10 @@ pub struct Patient {
     pub sex: Sex,
     pub birth_date: CalDate,
     pub specialty_id: Option<Uuid>,
+    /// How the patient moves. Drives what transport and what room access need
+    /// to be ready; see [`crate::mobility`].
+    #[serde(default)]
+    pub mobility_level: crate::mobility::Mobility,
     /// Stay-profile tag codes (see [`crate::profiles`]).
     pub profile_tags: Vec<String>,
     pub phone: Option<String>,

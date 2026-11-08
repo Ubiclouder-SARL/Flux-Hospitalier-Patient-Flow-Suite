@@ -65,6 +65,12 @@ pub struct RequestView {
     pub to_unit_id: Option<Uuid>,
     pub to_unit: Option<String>,
     pub destination: Option<String>,
+    /// Snapshot of how the patient moved when the request was raised.
+    ///
+    /// Not joined through to the patient on read: mobility changes — a knee gets
+    /// operated on, a stroke lands — and the record of what the crew was told
+    /// to prepare for must say what was true at the time, not what is true now.
+    pub mobility_level: String,
     pub needs_wheelchair: bool,
     pub companion_seats: i32,
     pub status: String,
@@ -84,6 +90,11 @@ pub struct RequestView {
 pub struct RequestQuery {
     pub status: Option<String>,
     pub unit: Option<Uuid>,
+    /// Comma-separated unit ids — the périmètre cascade. Matched against
+    /// *either* end of the request: a ward needs its inbound transfers as much
+    /// as its outbound ones.
+    #[serde(default, deserialize_with = "crate::api::csv_opt_uuids")]
+    pub units: Option<Vec<Uuid>>,
     pub from: Option<String>,
     pub to: Option<String>,
     pub mine: Option<bool>,
@@ -95,7 +106,7 @@ const REQUEST_SELECT: &str = "
            p.first_name || ' ' || p.last_name AS patient_name,
            t.kind, t.reason, t.scheduled_at,
            t.from_unit_id, fu.name AS from_unit, t.to_unit_id, tu.name AS to_unit, t.destination,
-           t.needs_wheelchair, t.companion_seats, t.status,
+           t.needs_wheelchair, t.mobility_level, t.companion_seats, t.status,
            t.vehicle_id, v.label AS vehicle_label, t.crew_user_id, cu.display_name AS crew_name,
            t.completed_at, t.created_at
       FROM transport_requests t
@@ -132,8 +143,10 @@ async fn list(
              OR t.from_unit_id IS NULL AND t.to_unit_id IS NULL
              OR t.from_unit_id = ANY($5) OR t.to_unit_id = ANY($5))
         AND ($6::bool = false OR t.crew_user_id = $7)
+        AND ($8::uuid[] IS NULL
+             OR t.from_unit_id = ANY($8) OR t.to_unit_id = ANY($8))
       ORDER BY t.scheduled_at
-      LIMIT $8"
+      LIMIT $9"
     )))
     .bind(&statuses)
     .bind(from)
@@ -142,6 +155,7 @@ async fn list(
     .bind(scope)
     .bind(q.mine.unwrap_or(false))
     .bind(user.id)
+    .bind(q.units)
     .bind(q.limit.unwrap_or(200))
     .fetch_all(&state.pool)
     .await?;
@@ -168,6 +182,7 @@ fn to_view(r: RequestRow, now: DateTime<Utc>) -> RequestView {
         to_unit_id: r.to_unit_id,
         to_unit: r.to_unit,
         destination: r.destination,
+        mobility_level: r.mobility_level,
         needs_wheelchair: r.needs_wheelchair,
         companion_seats: r.companion_seats,
         status: r.status,
@@ -193,6 +208,13 @@ pub struct CreateRequest {
     pub from_unit_id: Option<Uuid>,
     pub to_unit_id: Option<Uuid>,
     pub destination: Option<String>,
+    /// The mobility the crew should prepare for. Omitted means "whatever the
+    /// patient's record says right now"; passing it explicitly is how a
+    /// dispatcher records that this particular trip differs — a patient who
+    /// normally walks but needs a wheelchair today, say.
+    pub mobility_level: Option<String>,
+    /// Ignored when `mobility_level` is set: the flag is derived from the
+    /// level so the two cannot contradict each other on the same row.
     #[serde(default)]
     pub needs_wheelchair: bool,
     /// Leave unset to derive from the stay's companion record.
@@ -259,10 +281,39 @@ async fn create(
     }
 
     let id = Uuid::now_v7();
+
+    // The level the crew prepares for: what the caller says if they say,
+    // otherwise what the patient's record says right now. Resolved here rather
+    // than joined at read time, so the request keeps a fixed copy of the answer
+    // even after the patient's mobility moves.
+    let mut mobility = match body.mobility_level.as_deref() {
+        Some(raw) => pm_core::mobility::Mobility::parse(raw)
+            .ok_or_else(|| ApiError::BadRequest("unknown mobility level".into()))?,
+        None => {
+            let stored: Option<String> =
+                sqlx::query_scalar("SELECT mobility_level FROM patients WHERE id = $1")
+                    .bind(patient_id)
+                    .fetch_optional(&state.pool)
+                    .await?;
+            stored
+                .as_deref()
+                .and_then(pm_core::mobility::Mobility::parse)
+                .unwrap_or_default()
+        }
+    };
+
+    // A caller that still only knows the old boolean gets a row that does not
+    // contradict itself: the flag is never allowed to outlive the level it came
+    // from, so pushing it up the ladder is the honest resolution.
+    if body.needs_wheelchair && !mobility.needs_wheelchair() {
+        mobility = pm_core::mobility::Mobility::Wheelchair;
+    }
+
     sqlx::query(
         "INSERT INTO transport_requests (id, stay_id, patient_id, kind, reason, scheduled_at,
-                from_unit_id, to_unit_id, destination, needs_wheelchair, companion_seats, status)
-         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,'requested')",
+                from_unit_id, to_unit_id, destination, needs_wheelchair, mobility_level,
+                companion_seats, status)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,'requested')",
     )
     .bind(id)
     .bind(body.stay_id)
@@ -273,7 +324,8 @@ async fn create(
     .bind(from_unit)
     .bind(body.to_unit_id)
     .bind(body.destination.clone())
-    .bind(body.needs_wheelchair)
+    .bind(mobility.needs_wheelchair())
+    .bind(mobility.as_str())
     .bind(companion_seats)
     .execute(&state.pool)
     .await?;
@@ -561,6 +613,7 @@ struct RequestRow {
     to_unit: Option<String>,
     destination: Option<String>,
     needs_wheelchair: bool,
+    mobility_level: String,
     companion_seats: i32,
     status: String,
     vehicle_id: Option<Uuid>,

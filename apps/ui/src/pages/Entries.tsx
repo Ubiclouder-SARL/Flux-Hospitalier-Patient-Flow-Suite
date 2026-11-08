@@ -7,11 +7,14 @@
  * is also why the Confirm button can be trusted — it cannot be reached with an
  * unreviewed conflict still on the table.
  */
-import { useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { api, ApiError } from '../api';
 import type { AvailableBed, Bootstrap, Evaluation, PatientView } from '../types';
 import { CheckDialog } from '../components/CheckDialog';
+import { FilterBar } from '../components/FilterBar';
+import { ScopePicker, scopeUnitIds } from '../components/ScopePicker';
+import { SummaryStrip } from '../components/SummaryStrip';
 
 interface Props {
   boot: Bootstrap;
@@ -36,6 +39,15 @@ export function EntriesPage({ boot }: Props) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [done, setDone] = useState<string | null>(null);
+  const [scope, setScope] = useState('');
+
+  // The offered beds are re-queried whenever the périmètre changes, so the
+  // list always reflects where the user is looking. `start` is read through a
+  // ref rather than a dependency: the arrival time is captured at query time,
+  // but nudging it should not fire a fresh availability call the way a scope
+  // change does.
+  const startRef = useRef(start);
+  startRef.current = start;
 
   async function search(q: string) {
     setQuery(q);
@@ -51,27 +63,42 @@ export function EntriesPage({ boot }: Props) {
     }
   }
 
-  async function loadBeds(p: PatientView) {
-    setPatient(p);
-    setBed(null);
-    setEvaluation(null);
-    try {
-      const res = await api.availability({
-        from: new Date(start).toISOString(),
-        sex: p.sex,
-        band: p.band_code ?? undefined,
-        specialty_id: p.specialty_id ?? undefined,
-      });
-      setBeds(res.results);
-    } catch (e) {
-      setError(String(e));
-    }
-  }
+  const loadBeds = useCallback(
+    async (p: PatientView) => {
+      setBed(null);
+      setEvaluation(null);
+      try {
+        const res = await api.availability({
+          from: new Date(startRef.current).toISOString(),
+          sex: p.sex,
+          band: p.band_code ?? undefined,
+          specialty_id: p.specialty_id ?? undefined,
+          units: scope ? scopeUnitIds(scope, boot).join(',') : undefined,
+        });
+        setBeds(res.results);
+      } catch (e) {
+        setError(String(e));
+      }
+    },
+    [scope, boot],
+  );
+
+  // Picking a patient and moving the périmètre both drive the same query, so
+  // the offered beds follow the scope without the user re-picking anyone.
+  useEffect(() => {
+    if (!patient) return;
+    void loadBeds(patient);
+  }, [patient, loadBeds]);
 
   const bandOf = useMemo(() => {
     const b = boot.bands.find((x) => x.code === patient?.band_code);
     return b ? `${b.code} (${b.min_age}–${b.max_age ?? '∞'})` : patient?.band_code ?? '—';
   }, [boot.bands, patient]);
+
+  // How many wards the offered beds are spread over — read off the rows the
+  // list actually shows, so the strip never quotes a number the user cannot
+  // see under it.
+  const offeredUnits = useMemo(() => new Set(beds.map((b) => b.unit_id)).size, [beds]);
 
   async function evaluateAndConfirm() {
     if (!patient || !bed) return;
@@ -126,6 +153,15 @@ export function EntriesPage({ boot }: Props) {
         <h1>{t('entries.title')}</h1>
       </div>
 
+      <FilterBar
+        onRefresh={() => {
+          if (patient) void loadBeds(patient);
+        }}
+        busy={busy}
+      >
+        <ScopePicker boot={boot} value={scope} onChange={setScope} id="ent-scope" />
+      </FilterBar>
+
       {done && <p className="ok-text">{done}</p>}
       {error && <p className="error-text">{error}</p>}
 
@@ -143,7 +179,7 @@ export function EntriesPage({ boot }: Props) {
           <table style={{ marginTop: '0.5rem' }}>
             <tbody>
               {patients.slice(0, 8).map((p) => (
-                <tr key={p.id} style={{ cursor: 'pointer' }} onClick={() => void loadBeds(p)}>
+                <tr key={p.id} style={{ cursor: 'pointer' }} onClick={() => setPatient(p)}>
                   <td>
                     {p.first_name} {p.last_name}
                   </td>
@@ -224,6 +260,14 @@ export function EntriesPage({ boot }: Props) {
           </div>
 
           <h3 style={{ marginTop: '1rem' }}>{t('entries.suggestedBeds')}</h3>
+          {beds.length > 0 && (
+            <SummaryStrip
+              stats={[
+                { value: beds.length, label: t('entries.bedsOffered') },
+                { value: offeredUnits, label: t('entries.unitsOffered') },
+              ]}
+            />
+          )}
           {beds.length === 0 ? (
             <div className="empty">{t('entries.noBedSuggested')}</div>
           ) : (

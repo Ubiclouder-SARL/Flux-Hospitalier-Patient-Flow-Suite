@@ -19,6 +19,9 @@ import { liveMatcher } from '../../modules';
 import { Icon } from '../../components/Icon';
 import type { Bootstrap, TransportRequest, TransportStatus, VehicleLoad } from '../../types';
 import { FilterBar } from '../../components/FilterBar';
+import { ScopePicker } from '../../components/ScopePicker';
+import { SummaryStrip } from '../../components/SummaryStrip';
+import { transportInScope } from './scope';
 
 interface Props {
   boot: Bootstrap;
@@ -41,6 +44,7 @@ export function TransportQueuePage({ boot }: Props) {
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [showAll, setShowAll] = useState(false);
+  const [scope, setScope] = useState('');
 
   const load = useCallback(async () => {
     try {
@@ -62,19 +66,25 @@ export function TransportQueuePage({ boot }: Props) {
 
   useLive(liveMatcher(boot, 'transports', () => void load(), ['bed.']), () => void load());
 
+  // The scope narrows here rather than at the render, so `late` and
+  // `unassigned` — which feed the strip — describe the same set the list
+  // shows. A strip computed off the unscoped array would disagree with the
+  // rows under it the moment a périmètre is picked.
   const sorted = useMemo(
     () =>
-      [...requests].sort(
-        (a, b) =>
-          Number(b.late) - Number(a.late) ||
-          a.minutes_to_pickup - b.minutes_to_pickup ||
-          new Date(a.scheduled_at).getTime() - new Date(b.scheduled_at).getTime(),
-      ),
-    [requests],
+      requests
+        .filter((r) => transportInScope(scope, r, boot))
+        .sort(
+          (a, b) =>
+            Number(b.late) - Number(a.late) ||
+            a.minutes_to_pickup - b.minutes_to_pickup ||
+            new Date(a.scheduled_at).getTime() - new Date(b.scheduled_at).getTime(),
+        ),
+    [requests, scope, boot],
   );
 
   const late = sorted.filter((r) => r.late);
-  const unassigned = requests.filter((r) => r.status === 'requested');
+  const unassigned = sorted.filter((r) => r.status === 'requested');
 
   async function assign(r: TransportRequest) {
     const vid = picks[r.id];
@@ -111,6 +121,7 @@ export function TransportQueuePage({ boot }: Props) {
       </div>
 
       <FilterBar onRefresh={() => void load()}>
+        <ScopePicker boot={boot} value={scope} onChange={setScope} id="que-scope" />
         <div className="filter-group">
           <label htmlFor="que-closed">{t('transport.queue.showClosed')}</label>
           <span className="filter-check">
@@ -126,18 +137,16 @@ export function TransportQueuePage({ boot }: Props) {
 
       {error && <p className="error-text">{error}</p>}
 
-      <div className="meal-summary">
-        <span className="meal-stat">
-          <b>{unassigned.length}</b> {t('transport.queue.unassigned')}
-        </span>
-        <span className={`meal-stat${late.length > 0 ? ' warn' : ''}`}>
-          <b>{late.length}</b> {t('transport.queue.late')}
-        </span>
-        <span className="meal-stat">
-          <b>{requests.filter((r) => r.status === 'en_route').length}</b>{' '}
-          {t('transport.status.en_route')}
-        </span>
-      </div>
+      <SummaryStrip
+        stats={[
+          { value: unassigned.length, label: t('transport.queue.unassigned') },
+          { value: late.length, label: t('transport.queue.late'), tone: late.length > 0 ? 'warn' : 'default' },
+          {
+            value: sorted.filter((r) => r.status === 'en_route').length,
+            label: t('transport.status.en_route'),
+          },
+        ]}
+      />
 
       {sorted.length === 0 ? (
         <div className="card">

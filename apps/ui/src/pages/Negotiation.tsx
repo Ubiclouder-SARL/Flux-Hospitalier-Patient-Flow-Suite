@@ -7,11 +7,14 @@
  * requirement is the point of the screen — it is what turns a refusal into
  * something the next shift can learn from.
  */
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { api, ApiError } from '../api';
 import { useLive } from '../hooks/useLive';
 import { liveMatcher } from '../modules';
+import { FilterBar } from '../components/FilterBar';
+import { ScopePicker, unitInScope } from '../components/ScopePicker';
+import { SummaryStrip } from '../components/SummaryStrip';
 import type { BedRequest, Bootstrap, PatientView } from '../types';
 
 interface Props {
@@ -25,6 +28,7 @@ export function NegotiationPage({ boot, user }: Props) {
   const [error, setError] = useState<string | null>(null);
   const [showNew, setShowNew] = useState(false);
   const [busyId, setBusyId] = useState<string | null>(null);
+  const [scope, setScope] = useState('');
 
   const load = useCallback(async () => {
     try {
@@ -45,6 +49,21 @@ export function NegotiationPage({ boot, user }: Props) {
   useLive(liveMatcher(boot, 'lits', () => void load()), () => void load());
 
   const canAct = user.role !== 'viewer';
+
+  // The périmètre here is the requesting unit — whose bedless patient this is —
+  // not where the proposals happen to land. A coordinator watching their own
+  // ward wants the asks that came out of it, wherever the beds were found.
+  const visible = useMemo(
+    () => requests.filter((r) => unitInScope(scope, r.origin_unit_id, boot)),
+    [requests, scope, boot],
+  );
+
+  const proposalsShown = useMemo(
+    () => visible.reduce((n, r) => n + r.proposals.length, 0),
+    [visible],
+  );
+
+  const overdueShown = useMemo(() => visible.filter((r) => r.overdue).length, [visible]);
 
   async function act(id: string, verb: 'accept' | 'decline' | 'escalate') {
     let reason: string | null = null;
@@ -80,6 +99,10 @@ export function NegotiationPage({ boot, user }: Props) {
         </div>
       </div>
 
+      <FilterBar onRefresh={() => void load()}>
+        <ScopePicker boot={boot} value={scope} onChange={setScope} id="neg-scope" />
+      </FilterBar>
+
       {error && <p className="error-text">{error}</p>}
 
       {showNew && (
@@ -92,12 +115,24 @@ export function NegotiationPage({ boot, user }: Props) {
         />
       )}
 
+      <SummaryStrip
+        stats={[
+          { value: visible.length, label: t('negotiation.requestsShown') },
+          { value: proposalsShown, label: t('negotiation.proposalsShown') },
+          {
+            value: overdueShown,
+            label: t('negotiation.overdue'),
+            tone: overdueShown > 0 ? 'warn' : 'default',
+          },
+        ]}
+      />
+
       <div className="card">
         <h2>{t('negotiation.openRequests')}</h2>
-        {requests.length === 0 ? (
+        {visible.length === 0 ? (
           <div className="empty">{t('negotiation.noRequests')}</div>
         ) : (
-          requests.map((r) => (
+          visible.map((r) => (
             <div className="card" key={r.id} style={{ borderLeft: '4px solid var(--accent)' }}>
               <div className="row wrap">
                 <strong>{r.patient_name}</strong>

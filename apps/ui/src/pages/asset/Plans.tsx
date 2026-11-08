@@ -15,8 +15,10 @@ import { useTranslation } from 'react-i18next';
 import { api } from '../../api';
 import { useLive } from '../../hooks/useLive';
 import { liveMatcher } from '../../modules';
-import type { Bootstrap, MaintenancePlan } from '../../types';
+import type { Asset, Bootstrap, MaintenancePlan } from '../../types';
 import { FilterBar } from '../../components/FilterBar';
+import { ScopePicker, unitInScope } from '../../components/ScopePicker';
+import { SummaryStrip } from '../../components/SummaryStrip';
 
 interface Props {
   boot: Bootstrap;
@@ -26,13 +28,24 @@ interface Props {
 export function AssetPlansPage({ boot }: Props) {
   const { t } = useTranslation();
   const [plans, setPlans] = useState<MaintenancePlan[]>([]);
+  const [assets, setAssets] = useState<Asset[]>([]);
+  const [scope, setScope] = useState('');
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [note, setNote] = useState<string | null>(null);
 
   const load = useCallback(async () => {
     try {
-      setPlans(await api.materiel.plans());
+      // The register comes along because a plan owns no périmètre: it is a
+      // rule over a kind, and whether it touches a building is a fact about
+      // where that kind happens to live. 2000 rather than the register's 300
+      // so a big hospital's coverage is not silently truncated.
+      const [p, a] = await Promise.all([
+        api.materiel.plans(),
+        api.materiel.assets({ limit: 2000 }),
+      ]);
+      setPlans(p);
+      setAssets(a);
       setError(null);
     } catch (e) {
       setError(String(e));
@@ -56,6 +69,37 @@ export function AssetPlansPage({ boot }: Props) {
       ),
     [plans],
   );
+
+  // A plan concerns the chosen périmètre when it covers something inside it:
+  // a pinned plan through its own asset, a kind plan through any live asset of
+  // that kind. The `covers` chip stays the server's global number below,
+  // because the run button still fires hospital-wide — a narrowed chip would
+  // promise a smaller blast radius than the button actually delivers.
+  const visible = useMemo(() => {
+    if (!scope) return sorted;
+    return sorted.filter((p) =>
+      p.asset_id
+        ? assets.some((a) => a.id === p.asset_id && unitInScope(scope, a.unit_id, boot))
+        : assets.some(
+            (a) =>
+              a.kind === p.asset_kind &&
+              a.status !== 'retired' &&
+              unitInScope(scope, a.unit_id, boot),
+          ),
+    );
+  }, [sorted, scope, assets, boot]);
+
+  const counts = useMemo(() => {
+    const c = { due: 0, active: 0, paused: 0 };
+    for (const p of visible) {
+      if (!p.is_active) c.paused += 1;
+      else {
+        c.active += 1;
+        if (p.due_now) c.due += 1;
+      }
+    }
+    return c;
+  }, [visible]);
 
   async function run(p: MaintenancePlan) {
     setBusy(p.id);
@@ -82,30 +126,42 @@ export function AssetPlansPage({ boot }: Props) {
     }
   }
 
-  const dueCount = plans.filter((p) => p.due_now && p.is_active).length;
-
   return (
     <>
       <div className="page-head">
         <h1>{t('asset.plans.title')}</h1>
         <div className="controls">
-          {dueCount > 0 && (
-            <span className="wo-overdue">{t('asset.plans.dueToday', { count: dueCount })}</span>
+          {counts.due > 0 && (
+            <span className="wo-overdue">{t('asset.plans.dueToday', { count: counts.due })}</span>
           )}
         </div>
       </div>
 
-      <FilterBar onRefresh={() => void load()} />
+      <FilterBar onRefresh={() => void load()}>
+        <ScopePicker boot={boot} value={scope} onChange={setScope} id="plan-scope" />
+      </FilterBar>
 
       {error && <p className="error-text">{error}</p>}
       {note && <p className="save-note">{note}</p>}
 
-      {sorted.length === 0 ? (
+      <SummaryStrip
+        stats={[
+          {
+            value: counts.due,
+            label: t('asset.plans.dueNow'),
+            tone: counts.due > 0 ? 'warn' : 'default',
+          },
+          { value: counts.active, label: t('asset.plans.active') },
+          { value: counts.paused, label: t('asset.plans.paused') },
+        ]}
+      />
+
+      {visible.length === 0 ? (
         <div className="card">
           <div className="empty">{t('asset.plans.empty')}</div>
         </div>
       ) : (
-        sorted.map((p) => (
+        visible.map((p) => (
           <div className={`card plan-card${p.due_now && p.is_active ? ' due' : ''}${p.is_active ? '' : ' paused'}`} key={p.id}>
             <div className="plan-head">
               <strong>{p.title}</strong>

@@ -14,6 +14,8 @@ import type { Bootstrap, StayView } from '../types';
 import { useBedIndex } from '../hooks/useBedIndex';
 import { foldQuery } from '../components/StayPicker';
 import { FilterBar } from '../components/FilterBar';
+import { ScopePicker, unitInScope } from '../components/ScopePicker';
+import { SummaryStrip } from '../components/SummaryStrip';
 
 interface Props {
   boot: Bootstrap;
@@ -28,6 +30,7 @@ export function ExitsPage({ boot }: Props) {
   const [error, setError] = useState<string | null>(null);
   const [cleaningMinutes, setCleaningMinutes] = useState(90);
   const [query, setQuery] = useState('');
+  const [scope, setScope] = useState('');
 
   const load = useCallback(async () => {
     try {
@@ -66,14 +69,15 @@ export function ExitsPage({ boot }: Props) {
   // to be sure they found them. Same folding as the picker, so "eugene" finds
   // "Eugène" here too.
   const visible = useMemo(() => {
+    const inScope = stays.filter((s) => unitInScope(scope, s.unit_id, boot));
     const q = foldQuery(query.trim());
-    if (!q) return stays;
+    if (!q) return inScope;
     const words = q.split(/\s+/);
-    return stays.filter((s) => {
+    return inScope.filter((s) => {
       const hay = foldQuery(`${s.patient_name} ${bedLabel(s.bed_id)} ${unitName(s.unit_id)}`);
       return words.every((w) => hay.includes(w));
     });
-  }, [stays, query, bedLabel]);
+  }, [stays, query, scope, boot, bedLabel]);
 
   return (
     <>
@@ -82,6 +86,7 @@ export function ExitsPage({ boot }: Props) {
       </div>
 
       <FilterBar onRefresh={() => void load()}>
+        <ScopePicker boot={boot} value={scope} onChange={setScope} id="exit-scope" />
         <div className="filter-group search-group">
           <label htmlFor="exit-q">{t('common.search')}</label>
           <input
@@ -107,6 +112,8 @@ export function ExitsPage({ boot }: Props) {
       </FilterBar>
 
       {error && <p className="error-text">{error}</p>}
+
+      <SummaryStrip stats={[{ value: visible.length, label: t('exits.shown') }]} />
 
       <div className="card">
         <h2>

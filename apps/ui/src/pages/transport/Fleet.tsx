@@ -14,6 +14,7 @@ import { liveMatcher } from '../../modules';
 import { Icon } from '../../components/Icon';
 import type { Bootstrap, VehicleLoad } from '../../types';
 import { FilterBar } from '../../components/FilterBar';
+import { SummaryStrip } from '../../components/SummaryStrip';
 
 interface Props {
   boot: Bootstrap;
@@ -81,17 +82,13 @@ export function TransportFleetPage({ boot }: Props) {
       {error && <p className="error-text">{error}</p>}
       {note && <p className="save-note">{note}</p>}
 
-      <div className="meal-summary">
-        <span className="meal-stat">
-          <b>{active.length}</b> {t('transport.fleet.vehicles')}
-        </span>
-        <span className="meal-stat">
-          <b>{totalSeats}</b> {t('transport.fleet.totalSeats')}
-        </span>
-        <span className="meal-stat">
-          <b>{totalRuns}</b> {t('transport.fleet.runsPending')}
-        </span>
-      </div>
+      <SummaryStrip
+        stats={[
+          { value: active.length, label: t('transport.fleet.vehicles') },
+          { value: totalSeats, label: t('transport.fleet.totalSeats') },
+          { value: totalRuns, label: t('transport.fleet.runsPending') },
+        ]}
+      />
 
       <div className="card fleet-form">
         <h2>{t('transport.fleet.addVehicle')}</h2>

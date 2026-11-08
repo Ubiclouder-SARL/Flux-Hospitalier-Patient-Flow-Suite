@@ -14,6 +14,8 @@ import { useLive } from '../../hooks/useLive';
 import { liveMatcher } from '../../modules';
 import type { Bootstrap, HkUnitBoard } from '../../types';
 import { FilterBar } from '../../components/FilterBar';
+import { ScopePicker, unitInScope } from '../../components/ScopePicker';
+import { SummaryStrip } from '../../components/SummaryStrip';
 
 const COLUMNS = [
   { key: 'dirty', tone: 'var(--bed-blocked)' },
@@ -30,6 +32,7 @@ interface Props {
 export function HkStatusPage({ boot }: Props) {
   const { t } = useTranslation();
   const [rows, setRows] = useState<HkUnitBoard[]>([]);
+  const [scope, setScope] = useState('');
   const [error, setError] = useState<string | null>(null);
 
   const load = useCallback(async () => {
@@ -47,14 +50,22 @@ export function HkStatusPage({ boot }: Props) {
 
   useLive(liveMatcher(boot, 'hygiene', () => void load(), ['bed.']), () => void load());
 
+  // The périmètre cuts the board by place; every number below — the sort, the
+  // footer, the strip — reads the cut list, so the board never shows a total
+  // for units the reader has filtered away.
+  const visible = useMemo(
+    () => rows.filter((r) => unitInScope(scope, r.unit_id, boot)),
+    [rows, scope, boot],
+  );
+
   const sorted = useMemo(
     () =>
-      [...rows].sort(
+      [...visible].sort(
         (a, b) =>
           b.dirty + b.in_progress + b.awaiting_inspection -
             (a.dirty + a.in_progress + a.awaiting_inspection) || a.name.localeCompare(b.name),
       ),
-    [rows],
+    [visible],
   );
 
   const totals = useMemo(() => {
@@ -64,9 +75,9 @@ export function HkStatusPage({ boot }: Props) {
       cleaned: 0,
       awaiting_inspection: 0,
     };
-    for (const r of rows) for (const c of COLUMNS) acc[c.key] += r[c.key];
+    for (const r of visible) for (const c of COLUMNS) acc[c.key] += r[c.key];
     return acc;
-  }, [rows]);
+  }, [visible]);
 
   return (
     <>
@@ -77,9 +88,24 @@ export function HkStatusPage({ boot }: Props) {
         </div>
       </div>
 
-      <FilterBar onRefresh={() => void load()} />
+      <FilterBar onRefresh={() => void load()}>
+        <ScopePicker boot={boot} value={scope} onChange={setScope} id="hks-scope" />
+      </FilterBar>
 
       {error && <p className="error-text">{error}</p>}
+
+      <SummaryStrip
+        stats={[
+          { value: totals.dirty, label: t('hk.board.dirty') },
+          { value: totals.in_progress, label: t('hk.board.in_progress') },
+          { value: totals.cleaned, label: t('hk.board.cleaned') },
+          {
+            value: totals.awaiting_inspection,
+            label: t('hk.board.awaiting_inspection'),
+            tone: totals.awaiting_inspection > 0 ? 'warn' : 'default',
+          },
+        ]}
+      />
 
       <div className="card">
         <h2>{t('hk.status.byUnit')}</h2>

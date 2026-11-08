@@ -12,6 +12,7 @@ import { useLive } from '../hooks/useLive';
 import { liveMatcher } from '../modules';
 import type { Bootstrap, PlanningResponse } from '../types';
 import { FilterBar } from '../components/FilterBar';
+import { ScopePicker, unitInScope } from '../components/ScopePicker';
 
 interface Props {
   boot: Bootstrap;
@@ -43,7 +44,7 @@ export function PlanningPage({ boot }: Props) {
   // Admissions, moves and discharges all change the future grid; redraw it live.
   useLive(liveMatcher(boot, 'lits', () => void load()), () => void load());
 
-  const rows = (data?.rows ?? []).filter((r) => !unitId || r.unit_id === unitId);
+  const rows = (data?.rows ?? []).filter((r) => unitInScope(unitId, r.unit_id, boot));
 
   return (
     <>
@@ -52,17 +53,7 @@ export function PlanningPage({ boot }: Props) {
       </div>
 
       <FilterBar onRefresh={() => void load()}>
-        <div className="filter-group">
-          <label htmlFor="pln-unit">{t('cockpit.filterUnit')}</label>
-          <select id="pln-unit" value={unitId} onChange={(e) => setUnitId(e.target.value)}>
-            <option value="">{t('cockpit.allUnits')}</option>
-            {boot.units.map((u) => (
-              <option key={u.id} value={u.id}>
-                {u.name}
-              </option>
-            ))}
-          </select>
-        </div>
+        <ScopePicker boot={boot} value={unitId} onChange={setUnitId} id="pln-scope" />
         <div className="filter-group">
           <label htmlFor="pln-horizon">{t('planning.horizon')}</label>
           <select id="pln-horizon" value={days} onChange={(e) => setDays(Number(e.target.value))}>

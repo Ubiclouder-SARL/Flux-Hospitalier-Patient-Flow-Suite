@@ -126,7 +126,7 @@ export const api = {
     ).toString();
     return request<AvailabilityResponse>(`/api/availability${qs ? `?${qs}` : ''}`);
   },
-  forecast: (params: { days?: number; at?: number; unit_id?: string } = {}) =>
+  forecast: (params: { days?: number; at?: number; unit_id?: string; units?: string } = {}) =>
     request<ForecastResponse>(`/api/forecast${qs(params)}`),
 
   patients: (q: string = '') =>
@@ -172,7 +172,7 @@ export const api = {
     }),
 
   hygiene: {
-    turnovers: (params: { state?: string; unit?: string; limit?: number } = {}) =>
+    turnovers: (params: { state?: string; unit?: string; units?: string; limit?: number } = {}) =>
       request<HkTurnover[]>(`/api/hygiene/turnovers${qs(params)}`),
     create: (body: {
       room_id: string;
@@ -225,7 +225,7 @@ export const api = {
       request<Asset>(`/api/materiel/assets/${id}`, { method: 'PATCH', body: JSON.stringify(body) }),
     forBed: (bedId: string) => request<Asset[]>(`/api/materiel/assets/for-bed/${bedId}`),
 
-    workorders: (params: { status?: string; priority?: string; unit?: string; mine?: boolean; limit?: number } = {}) =>
+    workorders: (params: { status?: string; priority?: string; unit?: string; units?: string; mine?: boolean; limit?: number } = {}) =>
       request<WorkOrder[]>(`/api/materiel/workorders${qs(params)}`),
     createWorkorder: (body: {
       title: string;

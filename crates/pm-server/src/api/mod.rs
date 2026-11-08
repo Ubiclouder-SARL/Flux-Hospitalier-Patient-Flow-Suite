@@ -34,6 +34,31 @@ pub fn parse_time(raw: &str) -> Result<chrono::DateTime<chrono::Utc>, crate::err
         .map_err(|_| crate::error::ApiError::BadRequest(format!("`{raw}` is not a valid timestamp")))
 }
 
+/// Deserialize an optional comma-separated list of UUIDs.
+///
+/// A scope filter arrives as `units=<id>,<id>,...`, the same shape the
+/// status filters already use. An absent parameter stays `None` so that
+/// "no filter" remains distinguishable from "a filter matching nothing":
+/// collapsing the two would let a malformed scope quietly widen the view
+/// to the whole hospital instead of failing.
+pub fn csv_opt_uuids<'de, D>(d: D) -> Result<Option<Vec<uuid::Uuid>>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    use serde::de::Error as _;
+    let raw = Option::<String>::deserialize(d)?;
+    let Some(raw) = raw else { return Ok(None) };
+    let mut out = Vec::new();
+    for part in raw.split(',') {
+        let part = part.trim();
+        if part.is_empty() {
+            continue;
+        }
+        out.push(uuid::Uuid::parse_str(part).map_err(D::Error::custom)?);
+    }
+    Ok(Some(out))
+}
+
 /// Parse the upper bound of a time range.
 ///
 /// A bare date means *through that day*, not up to its first instant. Reading

@@ -27,6 +27,7 @@ pub mod bands;
 pub mod defaults;
 pub mod error;
 pub mod grade;
+pub mod mobility;
 pub mod model;
 pub mod placement;
 pub mod profiles;
@@ -41,6 +42,7 @@ pub use model::{
     Bed, BedBlock, BlockKind, Building, Hospital, Movement, MovementStatus, MovementType, Patient,
     Pole, Room, RoomGenderPolicy, Sex, Specialty, Stay, StayStatus, TimeRange, Unit,
 };
+pub use mobility::{vehicle_can_carry, Mobility, VehicleCapability};
 pub use placement::{rank_candidates, Candidate, Origin, Reason, ScoreWeights};
 pub use profiles::{CompatibilityMatrix, Verdict};
 pub use rules::{

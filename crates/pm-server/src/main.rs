@@ -17,6 +17,7 @@ mod seed;
 mod state;
 mod tls;
 mod update;
+mod uploads;
 mod web;
 mod ws;
 
