@@ -37,7 +37,10 @@ pub async fn serve_frontend(uri: Uri) -> Response {
             .unwrap_or("application/octet-stream");
         return (
             StatusCode::OK,
-            [(header::CONTENT_TYPE, HeaderValue::from_static(mime))],
+            [
+                (header::CONTENT_TYPE, HeaderValue::from_static(mime)),
+                (header::CACHE_CONTROL, HeaderValue::from_static(cache_for(path))),
+            ],
             file.data,
         )
             .into_response();
@@ -50,8 +53,41 @@ pub async fn serve_frontend(uri: Uri) -> Response {
     }
 }
 
+/// Cache policy per asset.
+///
+/// This was missing entirely, and the way it fails is easy to mistake for a
+/// failed deploy: `index.html` is the file that names the JavaScript
+/// bundle, so a browser holding an old copy of it keeps running the old
+/// application quietly, with nothing telling anyone that anything was
+/// deployed. With no `Cache-Control` and no `ETag` there was also nothing
+/// for the browser to revalidate against, leaving a 420-byte file to
+/// heuristic caching.
+///
+/// Vite hashes asset filenames with their contents, so `assets/index-DLta7.js`
+/// cannot change without becoming a different URL: a year of freshness there
+/// is correctness, not a gamble. The shell is the opposite — its whole job
+/// is to point at whatever is current, so it must be re-fetched, and at 420
+/// bytes that costs nothing.
+///
+/// The split is by directory rather than by filename pattern because Vite
+/// puts nothing but content-hashed files under `assets/`; anything a human
+/// named by hand lands at the root and gets the shell's policy, which is
+/// the safe side to be on.
+fn cache_for(path: &str) -> &'static str {
+    if path.starts_with("assets/") {
+        "public, max-age=31536000, immutable"
+    } else {
+        "no-cache"
+    }
+}
+
 fn html_response(data: std::borrow::Cow<'static, [u8]>) -> Response {
-    Html(String::from_utf8_lossy(&data).into_owned()).into_response()
+    (
+        StatusCode::OK,
+        [(header::CACHE_CONTROL, HeaderValue::from_static("no-cache"))],
+        Html(String::from_utf8_lossy(&data).into_owned()),
+    )
+        .into_response()
 }
 
 fn shell_missing() -> Response {
