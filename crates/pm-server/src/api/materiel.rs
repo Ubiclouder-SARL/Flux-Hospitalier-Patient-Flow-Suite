@@ -549,22 +549,50 @@ async fn create_order(
     let due = body.due_at.as_ref().map(|s| parse_time(s)).transpose()?;
 
     // A work order on an asset installed in a bed inherits that bed.
+    //
+    // `assets.bed_id` is nullable, and `fetch_optional` already spends its
+    // `Option` on "is there a row", so the column's own nullability needs a
+    // second one on the decode type. Reading the row-presence Option as if it
+    // were the column's made every asset that is not bolted to a bed — a
+    // fridge, a TV, a wheelchair in the storeroom — answer 500 with
+    // "unexpected null", and the transaction rolled back so no order existed.
     let bed_id = match (body.bed_id, body.asset_id) {
         (Some(b), _) => Some(b),
-        (None, Some(a)) => {
-            let b: Option<Uuid> = sqlx::query_scalar("SELECT bed_id FROM assets WHERE id = $1")
+        (None, Some(a)) => sqlx::query_scalar::<_, Option<Uuid>>(
+            "SELECT bed_id FROM assets WHERE id = $1",
+        )
+        .bind(a)
+        .fetch_optional(&state.pool)
+        .await?
+        .flatten(),
+        (None, None) => None,
+    };
+    // Where the thing actually is. A bed wins, because the bed is what the
+    // ward sees; failing that, the asset's own recorded location stands.
+    //
+    // Falling through to `None` when there was no bed left the order with no
+    // unit at all, and the guard below only fires on `Some`, so it was
+    // skipped entirely: a technician scoped to Chirurgie could raise an
+    // order on Cardiologie's fridge, and Cardiologie would never see that
+    // order on their own board either.
+    let asset_loc: Option<(Option<Uuid>, Option<Uuid>)> = match body.asset_id {
+        Some(a) => {
+            sqlx::query_as("SELECT unit_id, room_id FROM assets WHERE id = $1")
                 .bind(a)
                 .fetch_optional(&state.pool)
-                .await?;
-            b
+                .await?
         }
-        (None, None) => None,
+        None => None,
     };
-    let unit_id = match (body.unit_id, bed_id) {
-        (Some(u), _) => Some(u),
-        (None, Some(b)) => bed_unit(&state.pool, b).await?,
-        (None, None) => None,
+    let from_bed = match bed_id {
+        Some(b) => bed_unit(&state.pool, b).await?,
+        None => None,
     };
+    let unit_id = body
+        .unit_id
+        .or(from_bed)
+        .or_else(|| asset_loc.as_ref().and_then(|l| l.0));
+    let room_id = body.room_id.or_else(|| asset_loc.as_ref().and_then(|l| l.1));
     if let Some(u) = unit_id {
         ApiError::ensure(
             user.can_access_unit_in(MODULE, u),
@@ -584,7 +612,7 @@ async fn create_order(
     .bind(id)
     .bind(body.asset_id)
     .bind(unit_id)
-    .bind(body.room_id)
+    .bind(room_id)
     .bind(bed_id)
     .bind(body.target_label.clone())
     .bind(&kind)
@@ -1156,7 +1184,12 @@ async fn record_inspection(
     Json(body): Json<InspectionBody>,
 ) -> ApiResult<Json<serde_json::Value>> {
     crate::modules::require(&user, MODULE)?;
-    let unit: Option<Uuid> = sqlx::query_scalar(
+    // The COALESCE is allowed to come back empty — an asset with neither a
+    // unit of its own nor a bed has no location to authorise against, and
+    // `required` below is what should say so. That only happens if the
+    // decode admits the column can be null; otherwise the missing location
+    // surfaces as a 500 instead of the refusal it is.
+    let unit: Option<Uuid> = sqlx::query_scalar::<_, Option<Uuid>>(
         "SELECT COALESCE(a.unit_id, br.unit_id) FROM assets a
            LEFT JOIN beds b ON b.id = a.bed_id
            LEFT JOIN rooms br ON br.id = b.room_id
@@ -1164,7 +1197,8 @@ async fn record_inspection(
     )
     .bind(body.asset_id)
     .fetch_optional(&state.pool)
-    .await?;
+    .await?
+    .flatten();
     let unit = ApiError::required(unit, "asset location")?;
     ApiError::ensure(
         user.can_access_unit_in(MODULE, unit),
