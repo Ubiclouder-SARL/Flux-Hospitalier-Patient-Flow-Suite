@@ -19,6 +19,10 @@ pub fn routes() -> Router<AppState> {
         // is administration of a different kind from the policy engine, so it
         // lives in its own file behind the same admin grant.
         .merge(crate::api::structure::routes())
+        // The two vocabularies the hospital owns — why a bed is out of
+        // service, and what kind of room a room is — are administration of
+        // the same kind, and are merged the same way.
+        .merge(crate::api::vocab::routes())
         .route("/bands", get(list_bands).post(create_band))
         .route("/bands/{id}", put(update_band).delete(delete_band))
         .route("/bands/validate", post(validate_bands))
@@ -30,8 +34,6 @@ pub fn routes() -> Router<AppState> {
         )
         .route("/compat/hard", put(set_hard_flag))
         .route("/users", get(list_users).post(create_user))
-        .route("/blocks", post(create_block))
-        .route("/blocks/{id}", delete(delete_block))
         .route("/audit", get(list_audit))
 }
 
@@ -775,115 +777,8 @@ async fn create_user(
 }
 
 // ---------------------------------------------------------------------------
-// Blocks
+// Audit
 // ---------------------------------------------------------------------------
-
-#[derive(Deserialize)]
-pub struct BlockInput {
-    pub bed_id: Uuid,
-    /// `maintenance`, `cleaning`, `out_of_service` or `buffer`
-    pub kind: String,
-    pub starts_at: String,
-    pub ends_at: Option<String>,
-    pub reason: Option<String>,
-}
-
-async fn create_block(
-    State(state): State<AppState>,
-    user: AuthUser,
-    Json(body): Json<BlockInput>,
-) -> ApiResult<Json<serde_json::Value>> {
-    user.require(Role::UnitCoordinator)?;
-    ApiError::ensure(
-        matches!(
-            body.kind.as_str(),
-            "maintenance" | "cleaning" | "out_of_service" | "buffer"
-        ),
-        ApiError::BadRequest,
-        "unknown block kind",
-    )?;
-
-    let starts = crate::api::parse_time(&body.starts_at)?;
-    let ends = body.ends_at.as_ref().map(|s| crate::api::parse_time(s)).transpose()?;
-
-    let id = Uuid::now_v7();
-    sqlx::query(
-        "INSERT INTO bed_blocks (id, bed_id, kind, starts_at, ends_at, reason, created_by)
-         VALUES ($1,$2,$3,$4,$5,$6,$7)",
-    )
-    .bind(id)
-    .bind(body.bed_id)
-    .bind(&body.kind)
-    .bind(starts)
-    .bind(ends)
-    .bind(body.reason.clone())
-    .bind(user.id)
-    .execute(&state.pool)
-    .await?;
-
-    crate::audit::record(
-        &state.pool,
-        Some(&user),
-        "block.created",
-        "bed_block",
-        Some(id),
-        serde_json::json!({ "bed_id": body.bed_id, "kind": body.kind }),
-    )
-    .await;
-    state
-        .hub
-        .publish(crate::ws::WsEvent::new(crate::modules::topics::BED_CHANGED, serde_json::json!({ "bed_id": body.bed_id })));
-
-    Ok(Json(serde_json::json!({ "id": id })))
-}
-
-/// Lift a block. Only the person who placed it, or an admin, may remove it:
-/// a maintenance hold should not be quietly released by whoever is short of beds.
-async fn delete_block(
-    State(state): State<AppState>,
-    user: AuthUser,
-    Path(id): Path<Uuid>,
-) -> ApiResult<Json<serde_json::Value>> {
-    let row: Option<(Uuid, Uuid, String, Option<Uuid>)> = sqlx::query_as(
-        "SELECT id, bed_id, kind, created_by FROM bed_blocks WHERE id = $1",
-    )
-    .bind(id)
-    .fetch_optional(&state.pool)
-    .await?;
-
-    let Some((_, bed_id, kind, created_by)) = row else {
-        return Err(ApiError::NotFound("block not found".into()));
-    };
-
-    if !user.is_admin() && created_by != Some(user.id) {
-        return Err(ApiError::Forbidden(
-            "only the person who placed this block, or an administrator, can lift it".into(),
-        ));
-    }
-
-    sqlx::query("DELETE FROM bed_blocks WHERE id = $1")
-        .bind(id)
-        .execute(&state.pool)
-        .await?;
-
-    crate::audit::record(
-        &state.pool,
-        Some(&user),
-        "block.lifted",
-        "bed_block",
-        Some(id),
-        serde_json::json!({ "bed_id": bed_id, "kind": kind }),
-    )
-    .await;
-    state
-        .hub
-        .publish(crate::ws::WsEvent::new(
-            crate::modules::topics::BED_CHANGED,
-            serde_json::json!({ "bed_id": bed_id }),
-        ));
-
-    Ok(Json(serde_json::json!({ "deleted": id })))
-}
 
 #[derive(Debug, Deserialize)]
 pub struct AuditQuery {

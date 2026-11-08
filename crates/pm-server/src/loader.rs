@@ -33,6 +33,14 @@ pub struct Snapshot {
     pub specialties: HashMap<Uuid, Specialty>,
     pub units: HashMap<Uuid, Unit>,
     pub rooms: HashMap<Uuid, Room>,
+    /// Comfort adjustment each room's type carries, keyed by room.
+    ///
+    /// Kept beside the rooms rather than folded into `Room` because the type
+    /// is a classification the hospital owns, not a physical attribute of
+    /// the room, and pm-core's `RoomAttributes` is the latter. An open space
+    /// pays a negative delta here: it cannot give the privacy a single does,
+    /// and that belongs in the score the same way `attr_quiet` already is.
+    pub room_type_delta: HashMap<Uuid, i16>,
     pub beds: HashMap<Uuid, Bed>,
     pub patients: HashMap<Uuid, Patient>,
     pub stays: Vec<Stay>,
@@ -113,6 +121,17 @@ impl Snapshot {
         let room_rows: Vec<RoomRow> =
             sqlx::query_as("SELECT * FROM rooms ORDER BY label").fetch_all(pool).await?;
 
+        let room_type_delta: Vec<(Uuid, i16)> = sqlx::query_as(
+            // The literal is cast to smallint, not left bare. Postgres resolves
+            // COALESCE to the widest argument's type, and an unadorned `0` is
+            // `integer`, so the whole expression comes back INT4 against an
+            // i16 and the decode fails on every room that has no type.
+            "SELECT r.id, COALESCE(t.grade_delta, 0::smallint)
+               FROM rooms r LEFT JOIN room_types t ON t.code = r.type_code",
+        )
+        .fetch_all(pool)
+        .await?;
+
         let bed_rows: Vec<BedRow> =
             sqlx::query_as("SELECT * FROM beds ORDER BY label").fetch_all(pool).await?;
 
@@ -159,6 +178,7 @@ impl Snapshot {
             specialties: specialty_rows.into_iter().map(|r| (r.id, r.into())).collect(),
             units: unit_rows.into_iter().map(|r| (r.id, r.into())).collect(),
             rooms: room_rows.into_iter().map(|r| (r.id, r.into())).collect(),
+            room_type_delta: room_type_delta.into_iter().collect(),
             beds: bed_rows.into_iter().map(|r| (r.id, r.into())).collect(),
             patients,
             stays: stay_rows.into_iter().map(Into::into).collect(),
@@ -223,17 +243,30 @@ impl Snapshot {
         self.bands.band_for_birthdate(patient.birth_date, Self::caldate_of(at))
     }
 
-    /// Effective grade of a bed: room attributes, bed adjustment, override.
+    /// Effective grade of a bed: room attributes, the room type's comfort
+    /// delta, bed adjustment, override.
     pub fn grade_of_bed(&self, bed_id: Uuid) -> u8 {
         let Some(bed) = self.beds.get(&bed_id) else {
             return 1;
         };
-        let attrs = self
-            .rooms
-            .get(&bed.room_id)
-            .map(|r| r.attributes)
-            .unwrap_or_default();
-        effective_grade(&attrs, &self.weights, bed.grade_adjust, bed.grade_override)
+        let Some(room) = self.rooms.get(&bed.room_id) else {
+            return effective_grade(
+                &RoomAttributes::default(),
+                &self.weights,
+                bed.grade_adjust,
+                bed.grade_override,
+            );
+        };
+        // The type's delta rides with the bed adjustment rather than the
+        // attributes: it is not a physical thing about the room, it is what
+        // the room is arranged to be.
+        let type_delta = self.room_type_delta.get(&room.id).copied().unwrap_or(0);
+        effective_grade(
+            &room.attributes,
+            &self.weights,
+            bed.grade_adjust + type_delta,
+            bed.grade_override,
+        )
     }
 
     pub fn stays_on_bed(&self, bed_id: Uuid) -> Vec<&Stay> {

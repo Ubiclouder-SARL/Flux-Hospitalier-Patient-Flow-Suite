@@ -47,6 +47,11 @@ pub fn routes() -> Router<AppState> {
         .route("/structure/poles/{id}", put(update_pole).delete(delete_pole))
         .route("/structure/units", post(create_unit))
         .route("/structure/units/{id}", put(update_unit).delete(delete_unit))
+        .route("/structure/rooms", post(create_room))
+        .route(
+            "/structure/rooms/{id}",
+            put(update_room).delete(delete_room),
+        )
         .route("/structure/specialties", post(create_specialty))
         .route(
             "/structure/specialties/{id}",
@@ -103,6 +108,19 @@ pub struct StructureNode {
     pub allowed_overflow_specialty_ids: Option<Vec<Uuid>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub allowed_band_codes: Option<Vec<String>>,
+    /// Room-only: the raw `rooms.capacity`, not the type's band. The edit
+    /// form prefills from this rather than sending a number it made up —
+    /// a capacity written blind is exactly the thing the type check exists
+    /// to catch, and a form that cannot show the current value has no
+    /// choice but to write blind.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub capacity: Option<i16>,
+    /// Room-only: the raw `rooms.type_code`, nullable because an untyped
+    /// room is a real state, not a missing one. The select wants the code
+    /// the row actually carries, not the French label it resolves to —
+    /// two types could share a label and the form would pick the wrong one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub type_code: Option<String>,
     /// Specialty-only: the translated names.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub labels: Option<HashMap<String, String>>,
@@ -169,6 +187,56 @@ async fn get_tree(State(state): State<AppState>, user: AuthUser) -> ApiResult<Js
     .fetch_all(&state.pool)
     .await?;
 
+    // Rooms and beds, so the admin can edit the whole way down instead of
+    // stopping at the unit and being sent to look for a screen that does not
+    // exist. The whole hospital is a few hundred rows; correlated counts
+    // keep it one pass each.
+    let rooms: Vec<RoomRow> = sqlx::query_as(
+        "SELECT r.id, r.unit_id, r.label, r.capacity, r.type_code, r.is_active,
+                (SELECT count(*) FROM beds b WHERE b.room_id = r.id) AS beds,
+                (SELECT count(*) FROM stays s
+                  WHERE s.room_id = r.id AND s.status IN ('planned','active')) AS stays
+           FROM rooms r ORDER BY r.label",
+    )
+    .fetch_all(&state.pool)
+    .await?;
+
+    let beds: Vec<BedRow> = sqlx::query_as(
+        "SELECT b.id, b.room_id, b.label, b.is_active,
+                (SELECT count(*) FROM stays s
+                  WHERE s.bed_id = b.id AND s.status IN ('planned','active')) AS stays
+           FROM beds b ORDER BY b.label",
+    )
+    .fetch_all(&state.pool)
+    .await?;
+
+    let type_fr: Vec<(String, Option<String>, Option<String>)> = sqlx::query_as(
+        "SELECT t.code,
+                (SELECT label FROM room_type_translations WHERE type_id = t.id AND locale = 'fr'),
+                (SELECT label FROM room_type_translations WHERE type_id = t.id AND locale = 'en')
+           FROM room_types t",
+    )
+    .fetch_all(&state.pool)
+    .await?;
+    let type_fr: HashMap<String, String> = type_fr
+        .into_iter()
+        .map(|(code, fr, en)| (code.clone(), fr.or(en).unwrap_or(code)))
+        .collect();
+
+    let mut beds_by_room: HashMap<Uuid, Vec<BedRow>> = HashMap::new();
+    for b in beds {
+        beds_by_room.entry(b.room_id).or_default().push(b);
+    }
+
+    let mut rooms_by_unit: HashMap<Uuid, Vec<StructureNode>> = HashMap::new();
+    for r in rooms {
+        let kids = beds_by_room.remove(&r.id).unwrap_or_default();
+        rooms_by_unit
+            .entry(r.unit_id)
+            .or_default()
+            .push(room_node(&r, &kids, &type_fr));
+    }
+
     // Specialty usage: a specialty is claimed by a unit either as its primary
     // or inside the overflow array, and both count. A specialty that is only
     // in the overflow list is still load-bearing — removing it would silently
@@ -222,8 +290,16 @@ async fn get_tree(State(state): State<AppState>, user: AuthUser) -> ApiResult<Js
             primary_specialty_id: None,
             allowed_overflow_specialty_ids: None,
             allowed_band_codes: None,
+            capacity: None,
+            type_code: None,
             labels: None,
-            children_nodes: mine.into_iter().map(unit_node).collect(),
+            children_nodes: mine
+                .into_iter()
+                .map(|u| {
+                    let rooms = rooms_by_unit.remove(&u.id).unwrap_or_default();
+                    unit_node(u, rooms)
+                })
+                .collect(),
         }
     });
 
@@ -268,6 +344,8 @@ async fn get_tree(State(state): State<AppState>, user: AuthUser) -> ApiResult<Js
                 primary_specialty_id: None,
                 allowed_overflow_specialty_ids: None,
                 allowed_band_codes: None,
+                capacity: None,
+                type_code: None,
                 labels: None,
                 children_nodes: kids,
             }
@@ -315,6 +393,8 @@ async fn get_tree(State(state): State<AppState>, user: AuthUser) -> ApiResult<Js
                 primary_specialty_id: None,
                 allowed_overflow_specialty_ids: None,
                 allowed_band_codes: None,
+                capacity: None,
+                type_code: None,
                 labels: Some(labels),
                 children_nodes: Vec::new(),
             }
@@ -342,6 +422,8 @@ async fn get_tree(State(state): State<AppState>, user: AuthUser) -> ApiResult<Js
             primary_specialty_id: None,
             allowed_overflow_specialty_ids: None,
             allowed_band_codes: None,
+            capacity: None,
+            type_code: None,
             labels: None,
             children_nodes: hospital_children,
         },
@@ -367,7 +449,7 @@ struct UnitRow {
     stays: i64,
 }
 
-fn unit_node(u: &UnitRow) -> StructureNode {
+fn unit_node(u: &UnitRow, rooms: Vec<StructureNode>) -> StructureNode {
     let counts = NodeCounts {
         children: u.rooms,
         beds: u.beds,
@@ -387,9 +469,100 @@ fn unit_node(u: &UnitRow) -> StructureNode {
         primary_specialty_id: u.primary_specialty_id,
         allowed_overflow_specialty_ids: Some(u.allowed_overflow.clone()),
         allowed_band_codes: u.allowed_bands.clone(),
+        capacity: None,
+        type_code: None,
+        labels: None,
+        children_nodes: rooms,
+    }
+}
+
+/// A room node. Its `code` is the room's own label — the identifier the ward
+/// says out loud — and its `name` is the type's French label, which is what
+/// the room is *for*. Two different things, and the editor wants both.
+fn room_node(r: &RoomRow, kids: &[BedRow], type_fr: &HashMap<String, String>) -> StructureNode {
+    let counts = NodeCounts {
+        children: r.beds,
+        beds: r.beds,
+        stays: r.stays,
+        unit_links: 0,
+    };
+    let name = r
+        .type_code
+        .as_deref()
+        .and_then(|c| type_fr.get(c))
+        .cloned()
+        .unwrap_or_else(|| "non typée".into());
+    StructureNode {
+        id: r.id,
+        code: r.label.clone(),
+        name,
+        // Rooms have no sort_order column; they order by label, which is
+        // already the order they were fetched in.
+        sort_order: 0,
+        is_active: r.is_active,
+        deletable: r.beds == 0,
+        counts,
+        color: None,
+        parent_id: Some(r.unit_id),
+        primary_specialty_id: None,
+        allowed_overflow_specialty_ids: None,
+        allowed_band_codes: None,
+        capacity: Some(r.capacity),
+        type_code: r.type_code.clone(),
+        labels: None,
+        children_nodes: kids.iter().map(bed_node).collect(),
+    }
+}
+
+/// A bed is a leaf. A live stay is the only thing that can be riding on it,
+/// and there is no bed delete behind this tree, so `deletable` stays false
+/// rather than offering a button that would 404.
+fn bed_node(b: &BedRow) -> StructureNode {
+    let counts = NodeCounts {
+        children: 0,
+        beds: 1,
+        stays: b.stays,
+        unit_links: 0,
+    };
+    StructureNode {
+        id: b.id,
+        code: b.label.clone(),
+        name: b.label.clone(),
+        sort_order: 0,
+        is_active: b.is_active,
+        deletable: false,
+        counts,
+        color: None,
+        parent_id: Some(b.room_id),
+        primary_specialty_id: None,
+        allowed_overflow_specialty_ids: None,
+        allowed_band_codes: None,
+        capacity: None,
+        type_code: None,
         labels: None,
         children_nodes: Vec::new(),
     }
+}
+
+#[derive(sqlx::FromRow)]
+struct RoomRow {
+    id: Uuid,
+    unit_id: Uuid,
+    label: String,
+    capacity: i16,
+    type_code: Option<String>,
+    is_active: bool,
+    beds: i64,
+    stays: i64,
+}
+
+#[derive(sqlx::FromRow)]
+struct BedRow {
+    id: Uuid,
+    room_id: Uuid,
+    label: String,
+    is_active: bool,
+    stays: i64,
 }
 
 fn group<'a>(it: impl Iterator<Item = (Uuid, &'a UnitRow)>) -> HashMap<Uuid, Vec<&'a UnitRow>> {
@@ -818,6 +991,353 @@ async fn delete_unit(
     Ok(Json(serde_json::json!({ "ok": true })))
 }
 
+// ---------------------------------------------------------------------------
+// Rooms
+// ---------------------------------------------------------------------------
+
+/// A room is the only node in this tree that carries a *number* people act on.
+/// `capacity` is what `rules.rs` enforces when a third occupant is proposed
+/// for a two-bed room, so it is not decoration — and the type next to it is
+/// the claim about what the room is for. The two have to agree.
+///
+/// That agreement is the whole reason `room_types` carries `min_beds` and
+/// `max_beds` rather than just a label and a colour. A type that the number
+/// beside it can contradict is a sticker, not a type: the admin could mark a
+/// three-bed ward "chambre simple", the cockpit would say single, and the
+/// engine would go on placing three people in it. So the check runs on the
+/// way in, on create and on update, against the type that is *resulting* from
+/// the write — not merely the one that was sent.
+#[derive(Deserialize)]
+pub struct RoomInput {
+    /// Rooms have no code column: the label is the identifier, unique inside
+    /// the unit. Accepted so the same admin form shape posts here as to the
+    /// other registries, and ignored thereafter. Read off the wire by
+    /// serde and dropped, which is the whole of its job — hence the allow.
+    #[allow(dead_code)]
+    pub code: Option<String>,
+    /// Mapped onto `rooms.label`.
+    pub name: String,
+    /// The unit this room belongs to.
+    pub parent_id: Option<Uuid>,
+    pub type_code: Option<String>,
+    pub capacity: Option<i16>,
+    pub gender_policy: Option<String>,
+    pub is_active: Option<bool>,
+    /// Rooms have no sort_order column; they order by label. Accepted for
+    /// shape parity and deliberately not written.
+    #[allow(dead_code)]
+    pub sort_order: Option<i32>,
+}
+
+#[derive(sqlx::FromRow)]
+struct RoomTypeDef {
+    code: String,
+    min_beds: i16,
+    max_beds: i16,
+    is_active: bool,
+    label_fr: Option<String>,
+}
+
+/// `allow_retired` is true only when the code came from the room's own row
+/// rather than from the caller. Retiring a type stops it being *applied* to
+/// a room; it does not freeze the rooms that already carry one. Otherwise a
+/// rename of a ten-year-old room would fail because of something the admin
+/// did to the registry afterwards, and the retirement would quietly become
+/// a lock on rows nobody meant to lock.
+async fn load_room_type(
+    pool: &sqlx::PgPool,
+    code: &str,
+    allow_retired: bool,
+) -> ApiResult<RoomTypeDef> {
+    let t: Option<RoomTypeDef> = sqlx::query_as(
+        "SELECT t.code, t.min_beds, t.max_beds, t.is_active,
+                (SELECT label FROM room_type_translations WHERE type_id = t.id AND locale = 'fr') AS label_fr
+           FROM room_types t WHERE t.code = $1",
+    )
+    .bind(code)
+    .fetch_optional(pool)
+    .await?;
+    // 400 rather than 404: the caller is not looking for a room type, they
+    // are naming one on the way into a write, and a wrong name is their
+    // mistake, not a missing resource.
+    let Some(t) = t else {
+        return Err(ApiError::BadRequest(format!(
+            "`{code}` is not a room type this hospital knows"
+        )));
+    };
+    // An inactive type is refused rather than silently accepted: the type is
+    // retired precisely because it should stop being applied to rooms, and a
+    // caller who typed the code by hand would otherwise keep using it.
+    if !allow_retired {
+        ApiError::ensure(
+            t.is_active,
+            ApiError::BadRequest,
+            format!("the room type `{code}` is retired and cannot be applied to a room"),
+        )?;
+    }
+    Ok(t)
+}
+
+/// The consistency rule, in one place so create and update cannot drift apart.
+fn check_capacity(t: &RoomTypeDef, capacity: i16) -> Result<(), ApiError> {
+    if capacity >= t.min_beds && capacity <= t.max_beds {
+        return Ok(());
+    }
+    let label = t
+        .label_fr
+        .clone()
+        .unwrap_or_else(|| t.code.clone())
+        .to_lowercase();
+    let holds = if t.min_beds == t.max_beds {
+        format!("{} bed{}", t.min_beds, if t.min_beds == 1 { "" } else { "s" })
+    } else {
+        format!("{} to {} beds", t.min_beds, t.max_beds)
+    };
+    Err(ApiError::BadRequest(format!(
+        "a {label} holds {holds}, not {capacity}"
+    )))
+}
+
+/// The range the column itself admits. The database enforces this too, but
+/// its idea of a failed check is a 500 quoting a constraint name, and a
+/// capacity of zero is a thing a form with an empty number box sends.
+fn check_capacity_range(capacity: i16) -> Result<(), ApiError> {
+    ApiError::ensure(
+        (1..=24).contains(&capacity),
+        ApiError::BadRequest,
+        format!("capacity has to be between 1 and 24, not {capacity}"),
+    )?;
+    Ok(())
+}
+
+/// The same lie, one level down.
+///
+/// The type bounds what a room of that kind may hold; the beds standing in
+/// the room bound what this room holds. A capacity below the second says the
+/// room has fewer places than there are frames bolted to the floor, and the
+/// consequence is worse than a number being untidy: the extra bed cannot be
+/// assigned to anybody, because the placement engine stops at the number
+/// rather than at the furniture. A room quietly holding one bed nobody can
+/// reach is worse than a room that cannot be saved.
+///
+/// Every bed counts, not only the active ones. Nothing in the running API
+/// moves a bed into or out of a room — they arrive with the seed and stay
+/// where they were put — so a rule that looked only at active beds would
+/// not be a finer distinction, it would be a door left open for the day
+/// somebody adds one.
+fn check_capacity_against_beds(beds: i64, capacity: i16) -> Result<(), ApiError> {
+    ApiError::ensure(
+        capacity as i64 >= beds,
+        ApiError::BadRequest,
+        format!(
+            "{beds} {} already in this room, it cannot hold {capacity}",
+            if beds == 1 { "bed is" } else { "beds are" }
+        ),
+    )?;
+    Ok(())
+}
+
+fn clean_gender_policy(raw: &str) -> Result<String, ApiError> {
+    ApiError::ensure(
+        matches!(
+            raw,
+            "same_sex" | "any" | "female_only" | "male_only"
+        ),
+        ApiError::BadRequest,
+        "gender_policy is same_sex, any, female_only or male_only",
+    )?;
+    Ok(raw.to_string())
+}
+
+async fn create_room(
+    State(state): State<AppState>,
+    user: AuthUser,
+    Json(body): Json<RoomInput>,
+) -> ApiResult<Json<serde_json::Value>> {
+    user.require(Role::Admin)?;
+    let unit = ApiError::required(body.parent_id, "the unité it belongs to")?;
+    let label = clean(&body.name, "a room needs a label")?;
+
+    let unit_exists: Option<(String,)> = sqlx::query_as("SELECT name FROM units WHERE id = $1")
+        .bind(unit)
+        .fetch_optional(&state.pool)
+        .await?;
+    ApiError::required(unit_exists, "unité")?;
+
+    let rtype = match &body.type_code {
+        Some(c) => Some(load_room_type(&state.pool, c, false).await?),
+        None => None,
+    };
+
+    // With no number given, the type's own floor is the only honest default:
+    // it is by definition inside the band the type admits.
+    let capacity = body
+        .capacity
+        .or_else(|| rtype.as_ref().map(|t| t.min_beds))
+        .unwrap_or(1);
+    check_capacity_range(capacity)?;
+    if let Some(t) = &rtype {
+        check_capacity(t, capacity)?;
+    }
+
+    let gender = clean_gender_policy(
+        body.gender_policy.as_deref().unwrap_or("same_sex"),
+    )?;
+
+    let id = Uuid::now_v7();
+    sqlx::query(
+        "INSERT INTO rooms (id, unit_id, label, capacity, gender_policy, type_code, is_active)
+         VALUES ($1,$2,$3,$4,$5,$6,$7)",
+    )
+    .bind(id)
+    .bind(unit)
+    .bind(&label)
+    .bind(capacity)
+    .bind(&gender)
+    .bind(rtype.as_ref().map(|t| t.code.clone()))
+    .bind(body.is_active.unwrap_or(true))
+    .execute(&state.pool)
+    .await
+    .map_err(unique_as_conflict(
+        "a room with that label already exists in that unité",
+    ))?;
+
+    audit_room(&state, &user, "room.created", id, &body).await;
+    Ok(Json(serde_json::json!({ "ok": true, "id": id })))
+}
+
+async fn update_room(
+    State(state): State<AppState>,
+    user: AuthUser,
+    Path(id): Path<Uuid>,
+    Json(body): Json<RoomInput>,
+) -> ApiResult<Json<serde_json::Value>> {
+    user.require(Role::Admin)?;
+    let label = clean(&body.name, "a room needs a label")?;
+
+    let existing: Option<(i16, Option<String>, String)> = sqlx::query_as(
+        "SELECT capacity, type_code, gender_policy FROM rooms WHERE id = $1",
+    )
+    .bind(id)
+    .fetch_optional(&state.pool)
+    .await?;
+    let (cur_capacity, cur_type, cur_gender) = ApiError::required(existing, "room")?;
+
+    // Absent means *unchanged*, not *defaulted*. A form that posts only the
+    // fields it showed would otherwise reset a twelve-bed open space to one
+    // bed because nobody rendered the capacity box.
+    let capacity = body.capacity.unwrap_or(cur_capacity);
+    check_capacity_range(capacity)?;
+
+    // The type that *results* from this write: the one that was sent, or the
+    // one the room already carries if nothing was sent. Getting this right
+    // matters twice over. Bind only what was sent, and a PUT that leaves the
+    // type out wipes the room's type to null. Check only what was sent, and a
+    // PUT that leaves the type out skips the check outright — so
+    // `PUT {name, capacity: 3}` walks straight past a `double`'s ceiling of
+    // two, which is the blind write this whole check exists to stop, coming
+    // in through the door the tree prefill just opened.
+    let resulting_code = match &body.type_code {
+        Some(c) => Some(c.clone()),
+        None => cur_type.clone(),
+    };
+
+    // Worth checking only when the write can actually move the pair. A pure
+    // rename touches neither the capacity nor the type, and a room carrying a
+    // contradiction left over from before is not that rename's to answer for.
+    if body.capacity.is_some() || body.type_code.is_some() {
+        if let Some(code) = &resulting_code {
+            // A code the caller named has to be a live one; a code the room
+            // already had is allowed to be retired. See `load_room_type`.
+            let t = load_room_type(&state.pool, code, body.type_code.is_none()).await?;
+            check_capacity(&t, capacity)?;
+        }
+        // The type bounds what a room of that kind may hold; the beds
+        // standing in the room bound what this room holds. A capacity below
+        // the second is the same lie one level down: the room claims fewer
+        // places than there are frames on the floor, and the extra bed
+        // becomes unplaceable.
+        if body.capacity.is_some() {
+            let beds: i64 = sqlx::query_scalar("SELECT count(*) FROM beds WHERE room_id = $1")
+                .bind(id)
+                .fetch_one(&state.pool)
+                .await?;
+            check_capacity_against_beds(beds, capacity)?;
+        }
+    }
+
+    let gender = match &body.gender_policy {
+        Some(g) => clean_gender_policy(g)?,
+        None => cur_gender,
+    };
+
+    let res = sqlx::query(
+        "UPDATE rooms SET label = $2, capacity = $3, gender_policy = $4,
+                type_code = $5, is_active = $6
+         WHERE id = $1",
+    )
+    .bind(id)
+    .bind(&label)
+    .bind(capacity)
+    .bind(&gender)
+    .bind(resulting_code)
+    .bind(body.is_active.unwrap_or(true))
+    .execute(&state.pool)
+    .await?;
+    ApiError::ensure(
+        res.rows_affected() > 0,
+        ApiError::NotFound,
+        "that room was not found",
+    )?;
+
+    audit_room(&state, &user, "room.updated", id, &body).await;
+    Ok(Json(serde_json::json!({ "ok": true, "id": id })))
+}
+
+async fn delete_room(
+    State(state): State<AppState>,
+    user: AuthUser,
+    Path(id): Path<Uuid>,
+) -> ApiResult<Json<serde_json::Value>> {
+    user.require(Role::Admin)?;
+
+    // Any bed at all, not merely any *occupied* bed. The schema would have
+    // cascaded the beds away and left their stays pointing at rows that no
+    // longer exist; and even an empty bed is a thing somebody built on
+    // purpose. Deleting the beds is a separate deliberate act, so the room
+    // does not do it by accident.
+    let beds: i64 = sqlx::query_scalar("SELECT count(*) FROM beds WHERE room_id = $1")
+        .bind(id)
+        .fetch_one(&state.pool)
+        .await?;
+    ApiError::ensure(
+        beds == 0,
+        ApiError::Conflict,
+        format!("{beds} lits sont encore dans cette chambre"),
+    )?;
+
+    let res = sqlx::query("DELETE FROM rooms WHERE id = $1")
+        .bind(id)
+        .execute(&state.pool)
+        .await?;
+    ApiError::ensure(
+        res.rows_affected() > 0,
+        ApiError::NotFound,
+        "that room was not found",
+    )?;
+
+    crate::audit::record(
+        &state.pool,
+        Some(&user),
+        "room.deleted",
+        "room",
+        Some(id),
+        serde_json::json!({}),
+    )
+    .await;
+    Ok(Json(serde_json::json!({ "ok": true })))
+}
+
 async fn create_specialty(
     State(state): State<AppState>,
     user: AuthUser,
@@ -972,6 +1492,32 @@ async fn audit(
             "name": body.name,
             "parent": body.parent_id,
             "specialty": body.primary_specialty_id,
+        }),
+    )
+    .await;
+}
+
+/// The room audit names the number and the type, because those are the two
+/// fields whose disagreement is the thing worth finding in the log later.
+async fn audit_room(
+    state: &AppState,
+    user: &AuthUser,
+    action: &str,
+    id: Uuid,
+    body: &RoomInput,
+) {
+    crate::audit::record(
+        &state.pool,
+        Some(user),
+        action,
+        "room",
+        Some(id),
+        serde_json::json!({
+            "name": body.name,
+            "parent": body.parent_id,
+            "type_code": body.type_code,
+            "capacity": body.capacity,
+            "gender_policy": body.gender_policy,
         }),
     )
     .await;

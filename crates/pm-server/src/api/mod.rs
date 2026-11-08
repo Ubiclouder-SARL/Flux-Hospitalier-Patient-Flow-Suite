@@ -2,6 +2,7 @@
 
 pub mod admin;
 pub mod auth_routes;
+pub mod blocks;
 pub mod board;
 pub mod forecast;
 pub mod hygiene;
@@ -16,6 +17,7 @@ pub mod settings;
 pub mod stays;
 pub mod structure;
 pub mod transports;
+pub mod vocab;
 pub mod visites;
 
 use axum::routing::get;
@@ -161,6 +163,9 @@ pub fn router(state: AppState) -> Router {
         .nest("/api/auth", auth_routes::routes())
         .nest("/api", board::routes())
         .nest("/api", forecast::routes())
+        // Blocks are operational, not administrative: the ward reads and
+        // places them without opening the admin screens.
+        .nest("/api", blocks::routes())
         // Branding is readable without a session: the login screen has to be
         // branded before anyone has a token to ask with.
         .nest("/api", settings::public_routes())
