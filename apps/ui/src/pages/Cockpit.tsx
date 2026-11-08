@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import { api } from '../api';
+import { PrintButton } from '../print';
 import { useLive } from '../hooks/useLive';
 import { liveMatcher } from '../modules';
 import type { BedTile as BedTileModel, Bootstrap, Cockpit, CurrentUser } from '../types';
@@ -169,6 +170,41 @@ export function CockpitPage({ boot, user }: Props) {
     <>
       <div className="page-head">
         <h1>{t('cockpit.title')}</h1>
+        <div className="controls">
+          <PrintButton
+            doc={() => ({
+              title: t('print.beds.title', 'État des lits'),
+              subtitle: `${t('cockpit.occupancy', 'Taux d’occupation')} : ${Math.round((data?.occupancy_rate ?? 0) * 100)} %`,
+              landscape: true,
+              tables: boards.map((unit) => ({
+                heading: `${unit.code} — ${unit.name} · ${t('print.beds.free', { free: unit.totals.free, total: unit.totals.total })}`,
+                columns: [
+                  t('common.room'),
+                  t('common.bed'),
+                  t('common.state'),
+                  t('common.patient'),
+                  t('common.age'),
+                  t('common.sex'),
+                  t('common.specialty'),
+                  t('common.notes'),
+                ],
+                rows: unit.rooms.flatMap((room) =>
+                  room.beds.map((bed) => [
+                    room.label,
+                    bed.label,
+                    t(`bedState.${bed.state}`, bed.state),
+                    bed.patient?.display ?? '—',
+                    bed.patient ? String(bed.patient.age) : '—',
+                    bed.patient ? t(`sex.${bed.patient.sex}`, bed.patient.sex) : '—',
+                    bed.patient?.specialty_code ?? '—',
+                    bed.flags.length ? bed.flags.join(', ') : '',
+                  ]),
+                ),
+              })),
+              signature: t('print.beds.signature', 'Coordination'),
+            })}
+          />
+        </div>
       </div>
 
       <FilterBar onRefresh={() => void load()}>

@@ -6,6 +6,7 @@ import { App } from './App';
 import { api } from './api';
 import { loadBranding } from './theme';
 import './styles.css';
+import './print.css';
 
 // Applied before the app mounts and before anyone has a token: the login
 // screen belongs to the hospital too.

@@ -18,6 +18,7 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useNavigate } from 'react-router-dom';
 import { api } from '../../api';
+import { PrintButton } from '../../print';
 import { useLive } from '../../hooks/useLive';
 import { liveMatcher } from '../../modules';
 import { hospitalClock } from '../../hospitalTime';
@@ -120,6 +121,51 @@ export function ServicePlanningPage({ boot }: Props) {
       <div className="page-head">
         <h1>{t('service.planning.title')}</h1>
         <p className="muted">{t('service.planning.subtitle')}</p>
+        <div className="controls">
+          <PrintButton
+            doc={() => {
+              const dayFmt = (iso: string) =>
+                new Date(`${iso}T12:00:00`).toLocaleDateString(i18n.language, {
+                  weekday: 'short',
+                  day: '2-digit',
+                  month: '2-digit',
+                });
+              const providers = (data?.providers ?? [])
+                .map((p) => ({
+                  p,
+                  rows: p.days.flatMap((d) =>
+                    shownAppts(d, scope, boot).map((a) => [
+                      dayFmt(d.date),
+                      a.time,
+                      a.patient_name,
+                      a.unit_name ?? '—',
+                      a.item_label,
+                      t(`service.bookingStatus.${a.status}`),
+                    ]),
+                  ),
+                }))
+                .filter((x) => x.rows.length > 0);
+              return {
+                title: t('print.planning.title', 'Planning hebdomadaire des prestataires'),
+                subtitle: `${t('service.planning.weekOf', { date: weekLabel })} · ${t('print.planning.appts', { n: totals.appts })}`,
+                landscape: true,
+                tables: providers.map((x) => ({
+                  heading: `${x.p.name} · ${x.p.services.join(', ')}`,
+                  columns: [
+                    t('common.day'),
+                    t('common.time'),
+                    t('common.patient'),
+                    t('common.unit'),
+                    t('print.planning.service', 'Prestation'),
+                    t('common.state'),
+                  ],
+                  rows: x.rows,
+                })),
+                signature: t('print.planning.signature', 'Coordination'),
+              };
+            }}
+          />
+        </div>
       </div>
 
       <FilterBar onRefresh={() => void load()} busy={busy}>

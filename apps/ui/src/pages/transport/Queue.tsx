@@ -19,6 +19,7 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { api } from '../../api';
+import { PrintButton, printStamp } from '../../print';
 import { useLive } from '../../hooks/useLive';
 import { liveMatcher } from '../../modules';
 import { Icon } from '../../components/Icon';
@@ -245,6 +246,46 @@ export function TransportQueuePage({ boot }: Props) {
       <div className="page-head">
         <h1>{t('transport.queue.title')}</h1>
         <div className="controls">
+          <PrintButton
+            doc={() => ({
+              title: t('print.transports.title', 'Fiche de transport'),
+              subtitle: `${sorted.length} · ${t('print.transports.inQueue', 'transports à effectuer')}`,
+              landscape: true,
+              tables: [
+                {
+                  columns: [
+                    t('print.transports.when', 'Quand'),
+                    t('common.patient'),
+                    t('print.transports.kind', 'Type'),
+                    t('print.transports.from', 'Depuis'),
+                    t('print.transports.to', 'Vers'),
+                    t('mobility.label'),
+                    t('print.transports.seats', 'Places'),
+                    t('common.vehicle', 'Véhicule'),
+                    t('print.transports.crew', 'Équipe'),
+                    t('common.state'),
+                  ],
+                  rows: sorted.map((r) => [
+                    printStamp(r.scheduled_at),
+                    r.patient_name,
+                    t(`transport.kind.${r.kind}`),
+                    r.from_unit ?? '—',
+                    r.to_unit ?? r.destination ?? '—',
+                    t(`mobility.${r.mobility_level}`),
+                    r.companion_seats > 0 ? String(r.companion_seats) : '—',
+                    r.vehicle_label ?? '—',
+                    r.crew_name ?? '—',
+                    t(`transport.status.${r.status}`),
+                  ]),
+                },
+              ],
+              notes: sorted
+                .filter((r) => r.reason)
+                .map((r) => `${r.patient_name} : ${r.reason}`)
+                .join('\n'),
+              signature: t('print.transports.signature', 'Conducteur'),
+            })}
+          />
           <button className="primary" onClick={() => setShowCreate((v) => !v)}>
             {t('transport.create.title')}
           </button>

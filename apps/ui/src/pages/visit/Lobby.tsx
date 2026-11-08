@@ -15,6 +15,7 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { api } from '../../api';
+import { PrintButton } from '../../print';
 import { useLive } from '../../hooks/useLive';
 import { liveMatcher } from '../../modules';
 import { Icon } from '../../components/Icon';
@@ -154,6 +155,37 @@ export function VisitLobbyPage({ boot }: Props) {
     <>
       <div className="page-head">
         <h1>{t('visit.lobby.title')}</h1>
+        <div className="controls">
+          <PrintButton
+            doc={() => ({
+              title: t('print.visits.roster', 'Registre des visiteurs présents'),
+              subtitle: `${t('visit.lobby.partyCount', { count: present.length })}`,
+              tables: [
+                {
+                  columns: [
+                    t('print.visits.entered', 'Entrée'),
+                    t('print.visits.visitor', 'Visiteur'),
+                    t('print.visits.relation', 'Lien'),
+                    t('common.patient'),
+                    t('common.unit'),
+                    t('print.visits.badge', 'Badge'),
+                    t('print.visits.time', 'Présence'),
+                  ],
+                  rows: present.map((v) => [
+                    v.arrived_at ? timeInZone(v.arrived_at, tz) : '—',
+                    v.visitor_name,
+                    v.visitor_relation ?? '—',
+                    v.patient_name,
+                    [v.unit_name, v.room_label].filter(Boolean).join(' · ') || '—',
+                    v.badge_code ?? '—',
+                    t('visit.lobby.minutesInside', { minutes: v.minutes_present }),
+                  ]),
+                },
+              ],
+              signature: t('print.visits.signature', 'Accueil'),
+            })}
+          />
+        </div>
       </div>
 
       <FilterBar onRefresh={() => void load()}>
@@ -294,6 +326,33 @@ export function VisitLobbyPage({ boot }: Props) {
                   {t('visit.lobby.minutesInside', { minutes: v.minutes_present })}
                 </span>
                 <span className="svc-actions">
+                  <PrintButton
+                    label={t('print.visits.badgeButton', 'Badge')}
+                    doc={() => ({
+                      kind: 'badge',
+                      title: v.visitor_name,
+                      subtitle:
+                        v.party_size > 1
+                          ? t('visit.lobby.partyCount', { count: v.party_size })
+                          : v.visitor_relation ?? '',
+                      fields: [
+                        {
+                          label: t('print.visits.visiting', 'Visite'),
+                          value: v.patient_name,
+                          strong: true,
+                        },
+                        {
+                          label: t('print.visits.where', 'Se trouve'),
+                          value: [v.unit_name, v.room_label].filter(Boolean).join(' · ') || '—',
+                        },
+                        { label: t('print.visits.badge', 'Badge'), value: v.badge_code ?? '—' },
+                        {
+                          label: t('print.visits.entered', 'Entrée'),
+                          value: v.arrived_at ? timeInZone(v.arrived_at, tz) : '—',
+                        },
+                      ],
+                    })}
+                  />
                   <button className="primary" disabled={busy === v.id} onClick={() => void depart(v)}>
                     {t('visit.actions.depart')}
                   </button>

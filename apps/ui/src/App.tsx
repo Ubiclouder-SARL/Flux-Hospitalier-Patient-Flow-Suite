@@ -20,6 +20,7 @@ import { TopBar } from './components/TopBar';
 import { BrandMark } from './components/BrandMark';
 import { Icon } from './components/Icon';
 import { ModuleNotice } from './components/ModuleNotice';
+import { PrintProvider } from './print';
 import { LoginPage } from './pages/Login';
 import {
   MODULE_PAGES,
@@ -105,7 +106,9 @@ export function App() {
 
   return (
     <HashRouter>
-      <Shell boot={boot} user={user} signOut={signOut} />
+      <PrintProvider hospitalName={boot.hospital?.name} timezone={boot.hospital?.timezone}>
+        <Shell boot={boot} user={user} signOut={signOut} />
+      </PrintProvider>
     </HashRouter>
   );
 }

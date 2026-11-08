@@ -19,6 +19,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { api } from '../../api';
+import { PrintButton, printStamp } from '../../print';
 import { useLive } from '../../hooks/useLive';
 import { liveMatcher } from '../../modules';
 import { Icon } from '../../components/Icon';
@@ -373,6 +374,38 @@ export function AssetWorkordersPage({ boot }: Props) {
         <h1>{t('asset.workorders.title')}</h1>
         {!creating && (
           <div className="controls">
+            <PrintButton
+              doc={() => ({
+                title: t('print.workorders.title', 'Ordres de travail'),
+                subtitle: unitFilter
+                  ? boot.units.find((u) => u.id === unitFilter)?.name ?? ''
+                  : t('print.allUnits', 'Toutes unités'),
+                landscape: true,
+                tables: [
+                  {
+                    columns: [
+                      t('common.priority'),
+                      t('common.state'),
+                      t('print.workorders.asset', 'Équipement'),
+                      t('common.unit'),
+                      t('print.workorders.due', 'Échéance'),
+                      t('print.workorders.reported', 'Signalé par'),
+                      t('print.workorders.detail', 'Détail'),
+                    ],
+                    rows: sorted.map((o) => [
+                      t(`asset.priority.${o.priority}`),
+                      t(`asset.orderStatus.${o.status}`),
+                      o.asset_label ?? o.target_label ?? '—',
+                      o.unit_name ?? '—',
+                      o.due_at ? printStamp(o.due_at) : '—',
+                      o.reported_by ?? '—',
+                      o.detail ?? '',
+                    ]),
+                  },
+                ],
+                signature: t('print.workorders.signature', 'Technicien'),
+              })}
+            />
             <button className="primary" onClick={openCreate}>
               <Icon name="plus" size={13} /> {t('asset.workorders.create')}
             </button>

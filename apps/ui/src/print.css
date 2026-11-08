@@ -1,0 +1,318 @@
+/*
+ * Printing.
+ *
+ * Two paths, because people do both.
+ *
+ * With a document loaded (a work order, a transport sheet, a badge), that
+ * document is the only thing that prints. The application is hidden at
+ * the body level rather than by listing components, because a list of
+ * things to hide is out of date the moment someone adds a toolbar, and
+ * the failure is silent: the sidebar comes out on the sheet and nobody
+ * notices until the ward complains.
+ *
+ * Without one, a plain Ctrl+P on a screen should still produce something
+ * readable rather than the whole chrome. That path is best-effort, which
+ * is why the real documents are worth building.
+ *
+ * Colour is data in this application. A bed board printed in greyscale
+ * says nothing at all, so `print-color-adjust: exact` is not vanity here
+ * — it is the difference between a usable page and a blank one.
+ */
+
+/* Never visible on screen. It exists for the paper. */
+.print-area {
+  display: none;
+}
+
+@page {
+  size: A4 portrait;
+  margin: 14mm 12mm;
+}
+
+@page landscape-page {
+  size: A4 landscape;
+  margin: 12mm 10mm;
+}
+
+@media print {
+  * {
+    -webkit-print-color-adjust: exact !important;
+    print-color-adjust: exact !important;
+  }
+
+  .print-landscape {
+    page: landscape-page;
+  }
+
+  /* --- a document is loaded: it prints alone ------------------------- */
+
+  html.has-print-doc body > *:not(.print-area) {
+    display: none !important;
+  }
+
+  html.has-print-doc,
+  html.has-print-doc body {
+    height: auto !important;
+    overflow: visible !important;
+    background: #fff !important;
+    color: #000 !important;
+  }
+
+  .print-area {
+    display: block;
+    font-family: system-ui, 'Segoe UI', Arial, sans-serif;
+    font-size: 10.5pt;
+    line-height: 1.45;
+    color: #000;
+  }
+
+  /* --- the document itself ----------------------------------------- */
+
+  .print-head {
+    display: flex;
+    align-items: flex-start;
+    gap: 1rem;
+    border-bottom: 2px solid #000;
+    padding-bottom: 0.4rem;
+    margin-bottom: 0.9rem;
+  }
+
+  .print-hospital {
+    font-weight: 700;
+    font-size: 11pt;
+    text-transform: uppercase;
+    letter-spacing: 0.03em;
+    flex: 0 0 auto;
+    max-width: 34%;
+  }
+
+  .print-titles {
+    flex: 1 1 auto;
+    text-align: center;
+  }
+
+  .print-titles h1 {
+    margin: 0;
+    font-size: 15pt;
+    font-weight: 700;
+  }
+
+  .print-subtitle {
+    margin: 0.1rem 0 0;
+    font-size: 10pt;
+    color: #333;
+  }
+
+  .print-stamp {
+    flex: 0 0 auto;
+    max-width: 22%;
+    text-align: right;
+    font-size: 8.5pt;
+    color: #444;
+  }
+
+  .print-fields {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 0.3rem 1.2rem;
+    margin: 0 0 0.9rem;
+  }
+
+  .print-field {
+    display: flex;
+    gap: 0.45rem;
+    border-bottom: 1px solid #ccc;
+    padding: 0.15rem 0;
+    break-inside: avoid;
+  }
+
+  .print-field dt {
+    flex: 0 0 40%;
+    font-weight: 600;
+    color: #333;
+    font-size: 9pt;
+    text-transform: uppercase;
+    letter-spacing: 0.02em;
+  }
+
+  .print-field dd {
+    flex: 1 1 auto;
+    margin: 0;
+  }
+
+  .print-field.strong dd {
+    font-size: 13pt;
+    font-weight: 700;
+  }
+
+  .print-table-wrap {
+    margin-bottom: 0.9rem;
+  }
+
+  .print-heading {
+    font-size: 10pt;
+    font-weight: 700;
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+    margin: 0 0 0.25rem;
+  }
+
+  .print-table {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: 9pt;
+  }
+
+  .print-table th,
+  .print-table td {
+    border: 1px solid #999;
+    padding: 0.22rem 0.35rem;
+    text-align: left;
+    vertical-align: top;
+  }
+
+  .print-table thead th {
+    background: #e8e8e8 !important;
+    font-weight: 700;
+  }
+
+  /* A row that splits across a page is worse than a row that does not
+     appear at all: the two halves land on sheets that get separated. */
+  .print-table tr {
+    break-inside: avoid;
+  }
+
+  .print-table thead {
+    display: table-header-group;
+  }
+
+  .print-empty {
+    font-style: italic;
+    color: #555;
+    margin: 0.2rem 0 0;
+  }
+
+  .print-notes {
+    margin-bottom: 0.9rem;
+    break-inside: avoid;
+  }
+
+  .print-notes-body {
+    border: 1px solid #999;
+    min-height: 22mm;
+    padding: 0.35rem 0.45rem;
+    white-space: pre-wrap;
+  }
+
+  .print-signature {
+    margin-top: 1.4rem;
+    display: flex;
+    flex-direction: column;
+    align-items: flex-end;
+    width: 62mm;
+    margin-left: auto;
+    break-inside: avoid;
+  }
+
+  .print-signature-line {
+    display: block;
+    width: 100%;
+    border-bottom: 1px solid #000;
+    height: 12mm;
+  }
+
+  .print-signature-label {
+    font-size: 8.5pt;
+    color: #333;
+    padding-top: 0.15rem;
+  }
+
+  /* --- a badge is cut out and worn, not read at arm's length --------- */
+
+  .print-badge {
+    max-width: 90mm;
+    margin: 0 auto;
+    border: 2px solid #000;
+    border-radius: 3mm;
+    padding: 6mm 5mm;
+    text-align: center;
+    break-inside: avoid;
+  }
+
+  .print-badge .print-head {
+    border-bottom-width: 1px;
+    flex-direction: column;
+    align-items: center;
+    gap: 0.2rem;
+  }
+
+  .print-badge .print-hospital,
+  .print-badge .print-stamp {
+    max-width: 100%;
+    text-align: center;
+  }
+
+  .print-badge .print-stamp {
+    order: 3;
+  }
+
+  .print-badge .print-fields {
+    grid-template-columns: 1fr;
+    gap: 0.15rem;
+  }
+
+  .print-badge .print-field {
+    flex-direction: column;
+    gap: 0;
+    border-bottom: none;
+  }
+
+  .print-badge .print-field dt {
+    flex: none;
+    font-size: 7.5pt;
+  }
+
+  .print-badge .print-field dd {
+    font-size: 12pt;
+    font-weight: 600;
+  }
+
+  .print-badge .print-field.strong dd {
+    font-size: 18pt;
+    font-weight: 800;
+    letter-spacing: 0.02em;
+  }
+
+  /* --- no document: a plain Ctrl+P on the current screen ------------ */
+
+  html:not(.has-print-doc) .brand,
+  html:not(.has-print-doc) .topbar,
+  html:not(.has-print-doc) .sidenav,
+  html:not(.has-print-doc) .nav-scrim,
+  html:not(.has-print-doc) .nav-toggle,
+  html:not(.has-print-doc) .module-rail,
+  html:not(.has-print-doc) .module-nav,
+  html:not(.has-print-doc) .filter-bar,
+  html:not(.has-print-doc) .modal-backdrop,
+  html:not(.has-print-doc) .modal,
+  html:not(.has-print-doc) button,
+  html:not(.has-print-doc) input,
+  html:not(.has-print-doc) select,
+  html:not(.has-print-doc) textarea {
+    display: none !important;
+  }
+
+  html:not(.has-print-doc) .app-shell,
+  html:not(.has-print-doc) .main {
+    display: block !important;
+    height: auto !important;
+    overflow: visible !important;
+    padding: 0 !important;
+  }
+
+  html:not(.has-print-doc),
+  html:not(.has-print-doc) body {
+    height: auto !important;
+    overflow: visible !important;
+  }
+}
