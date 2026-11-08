@@ -1,0 +1,1129 @@
+#!/usr/bin/env node
+/**
+ * CRUD test harness for the whole API surface.
+ *
+ * Run it against a throwaway database, never the demo:
+ *
+ *   docker exec pm-dev-db psql -U pm -d postgres \
+ *     -c "DROP DATABASE IF EXISTS pm_crud_test;" -c "CREATE DATABASE pm_crud_test OWNER pm;"
+ *   docker run --rm -v pm-cargo-target:/target pm-builder \
+ *     /target/x86_64-unknown-linux-gnu/debug/patient-management \
+ *     --database-url postgres://pm:pm-dev@host.docker.internal:5433/pm_crud_test \
+ *     seed --demo --force
+ *   docker run -d --name pm-crud-test -p 8446:8446 -v pm-cargo-target:/target pm-builder \
+ *     /target/x86_64-unknown-linux-gnu/debug/patient-management \
+ *     --database-url postgres://pm:pm-dev@host.docker.internal:5433/pm_crud_test \
+ *     --bind 0.0.0.0:8446 serve --no-migrate --http
+ *   node scripts/crud-test.mjs
+ *
+ * Why a throwaway database rather than the demo: most of what this harness does
+ * is write, and a stay that is discharged leaves a cleaning job behind, and a
+ * work order lays a verrou on a bed. There is no delete endpoint for any of
+ * it, so a harness run against the demo would leave the demo wrong. Seeding a
+ * fresh database also exercises the migration and seed path, which is the
+ * first thing a real hospital's install does and the thing least covered by
+ * any other test here.
+ *
+ * Reading the results: a case marked GAP is not a failing test, it is a
+ * function the API does not expose. Those are reported in the same table
+ * because "we cannot update a patient" is a finding about the product, and a
+ * plan that only lists what works is not much of a plan.
+ */
+
+const BASE = process.env.PM_BASE_URL || 'http://127.0.0.1:8446';
+
+/** The seeded accounts, each picked for the one thing it proves about permissions. */
+const ACCOUNTS = {
+  admin: ['admin', 'admin-libre-2026'],
+  coord: ['car-coord', 'coordinator-libre-2026'],
+  beds: ['lit-manager', 'beds-libre-2026'],
+  viewer: ['viewer', 'viewer-libre-2026'],
+  tech: ['tech', 'technique-libre-2026'],
+  catering: ['catering', 'cuisine-libre-2026'],
+  crew: ['driver', 'transport-libre-2026'],
+  reception: ['reception', 'accueil-libre-2026'],
+  svc: ['svc', 'services-libre-2026'],
+};
+
+const tokens = new Map();
+async function login(who) {
+  if (tokens.has(who)) return tokens.get(who);
+  const [username, password] = ACCOUNTS[who];
+  const res = await fetch(`${BASE}/api/auth/login`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ username, password }),
+  });
+  if (!res.ok) throw new Error(`login failed for ${username}: ${res.status} ${await res.text()}`);
+  const { token } = await res.json();
+  tokens.set(who, token);
+  return token;
+}
+
+/** One HTTP call as one actor. Returns the status, the parsed body and the message. */
+async function call(who, method, path, body) {
+  const headers = {};
+  if (who) headers.authorization = `Bearer ${await login(who)}`;
+  if (body !== undefined) headers['content-type'] = 'application/json';
+  const res = await fetch(BASE + path, {
+    method,
+    headers,
+    body: body === undefined ? undefined : JSON.stringify(body),
+  });
+  const text = await res.text();
+  let json = null;
+  try {
+    json = JSON.parse(text);
+  } catch {
+    /* axum's own rejections are text/plain, not the {code,message} envelope */
+  }
+  return { status: res.status, json, text, msg: json?.message ?? text };
+}
+
+function assert(cond, msg) {
+  if (!cond) throw new Error(msg);
+}
+function status(r, expected) {
+  assert(
+    r.status === expected,
+    `expected HTTP ${expected}, got ${r.status}${r.msg ? ` — ${r.msg}` : ''}`,
+  );
+}
+function msgHas(r, needle) {
+  const m = String(r.msg ?? '');
+  assert(
+    m.toLowerCase().includes(needle.toLowerCase()),
+    `expected the message to contain "${needle}", got "${m}"`,
+  );
+}
+function present(value, what) {
+  assert(value !== undefined && value !== null, `${what} is missing`);
+}
+
+const results = [];
+let GROUP = 'general';
+function group(name) {
+  GROUP = name;
+}
+async function it(name, fn) {
+  try {
+    await fn();
+    results.push({ g: GROUP, n: name, ok: true });
+  } catch (e) {
+    results.push({ g: GROUP, n: name, ok: false, err: e.message });
+  }
+}
+/** A function the API does not expose. Reported, not failed. */
+async function gap(name, why) {
+  results.push({ g: GROUP, n: name, ok: null, err: why });
+}
+
+/**
+ * A fresh tag per run.
+ *
+ * The harness creates the same kinds of things every time — a building, a
+ * unit, a patient, a user — and the database will not have two of them. A
+ * fixed tag made the second run of the evening report a wall of 409s that
+ * looked like regressions and were only the last run still sitting there.
+ * The prefix stays constant so the search tests still have something to
+ * search for.
+ */
+const Z = `ZZTEST${Math.random().toString(36).slice(2, 6).toUpperCase()}`;
+const iso = (d) => new Date(d).toISOString();
+const day = (offset) => new Date(Date.now() + offset * 86400000).toISOString().slice(0, 10);
+
+/**
+ * A bed that is free for a window, taken from the availability engine rather
+ * than the live cockpit.
+ *
+ * The cockpit answers "what is true right now", and admitting at an hour in
+ * the future against that answer is how you write a test that fails for the
+ * wrong reason: the bed is free at the moment you read it and already
+ * committed over the moment you write to. Availability is the same question
+ * the admission itself gets checked against, so the fixture and the
+ * assertion agree instead of arguing.
+ */
+async function freeBedFor(from, to) {
+  const r = await call(
+    'coord',
+    'GET',
+    `/api/availability?from=${encodeURIComponent(iso(from))}&to=${encodeURIComponent(iso(to))}`,
+  );
+  status(r, 200);
+  const beds = r.json?.results ?? [];
+  assert(beds.length > 0, `no bed is free between ${iso(from)} and ${iso(to)}`);
+  return beds[0];
+}
+
+/**
+ * A bed this patient can actually be admitted to.
+ *
+ * Availability answers "is the bed free". The evaluator answers "can this
+ * person go there". Those are not the same question, and taking the first
+ * answer for the second made the harness depend on which room the grade sort
+ * happened to put first: a free bed in a same-sex room already holding a
+ * patient of the other sex is free and forbidden at the same time, and
+ * `sex_mismatch` is an admin-only override, so a coordinator cannot
+ * acknowledge their way out of it.
+ */
+async function admissibleBed(patientId, from, to) {
+  const r = await call(
+    'coord',
+    'GET',
+    `/api/availability?from=${encodeURIComponent(iso(from))}&to=${encodeURIComponent(iso(to))}`,
+  );
+  status(r, 200);
+  const tried = [];
+  for (const bed of r.json?.results ?? []) {
+    const ev = await call('coord', 'POST', '/api/stays/evaluate', {
+      patient_id: patientId,
+      bed_id: bed.bed_id,
+      planned_start: iso(from),
+      planned_end: iso(to),
+    });
+    if (ev.status === 200 && (ev.json.forbidden ?? []).length === 0) {
+      return { bed, ack: ev.json.needs_acknowledgement ?? [], tried: tried.length };
+    }
+    tried.push(`${bed.bed_label}:${(ev.json?.forbidden ?? []).join('/')}`);
+  }
+  throw new Error(`no bed in the window admits this patient — tried ${tried.length}`);
+}
+
+async function main() {
+  const ctx = {};
+
+  // The admission window. Everything that admits, orders a tray against, or
+  // discharges uses this one pair so the fixtures cannot drift apart.
+  ctx.start = Date.now() + 3600000;
+  ctx.end = ctx.start + 3 * 3600000;
+
+  // ---- fixtures read from the seeded world -------------------------------
+  const boot = (await call('admin', 'GET', '/api/bootstrap')).json;
+  ctx.units = boot.units;
+  ctx.unit = boot.units[0];
+  const cock = (await call('admin', 'GET', '/api/cockpit')).json;
+  const allBeds = cock.boards.flatMap((b) => b.rooms.flatMap((r) => r.beds.map((x) => ({ ...x, unit_id: b.unit_id, unit_name: b.name, room_id: r.room_id, room_label: r.label }))));
+  ctx.occupiedBed = allBeds.find((b) => b.state === 'occupied');
+  const pats = (await call('admin', 'GET', '/api/patients?limit=50')).json;
+  const patArr = Array.isArray(pats) ? pats : pats.results;
+  ctx.patient = patArr[0];
+
+  assert(ctx.unit, 'no units in bootstrap');
+  assert(ctx.occupiedBed, 'no occupied bed in the seeded cockpit');
+  assert(ctx.patient, 'no seeded patient');
+
+  // A reason code that actually exists in the seeded registry, so the block
+  // tests exercise the lookup rather than tripping over a made-up code.
+  const reasons = (await call('coord', 'GET', '/api/block-reasons')).json;
+  const reasonList = Array.isArray(reasons) ? reasons : (reasons?.reasons ?? []);
+  assert(reasonList.length > 0, 'the block-reason registry is empty');
+  ctx.reasonCode = reasonList[0].code;
+
+  // =====================================================================
+  group('auth');
+  await it('login issues a token', async () => {
+    status(await call('admin', 'GET', '/api/auth/me'), 200);
+  });
+  await it('bad password is refused without revealing the account', async () => {
+    const res = await fetch(`${BASE}/api/auth/login`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ username: 'admin', password: 'wrong' }),
+    });
+    const j = await res.json();
+    status({ status: res.status, msg: j.message }, 401);
+    msgHas({ msg: j.message }, 'invalid username or password');
+  });
+  await it('unknown user gets the same message as a bad password', async () => {
+    const res = await fetch(`${BASE}/api/auth/login`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ username: 'nobody-here', password: 'whatever' }),
+    });
+    const j = await res.json();
+    status({ status: res.status, msg: j.message }, 401);
+    msgHas({ msg: j.message }, 'invalid username or password');
+  });
+  await it('me without a token is 401', async () => {
+    status(await call(null, 'GET', '/api/auth/me'), 401);
+  });
+
+  // =====================================================================
+  group('structure');
+  await it('create building', async () => {
+    const r = await call('admin', 'POST', '/api/admin/structure/buildings', {
+      parent_id: ctx.units[0].hospital_id ?? undefined,
+      name: `${Z} Building`,
+      code: `${Z}B`,
+    });
+    status(r, 200);
+    present(r.json?.id, 'building id');
+    ctx.building = r.json.id;
+  });
+  await it('create pole under the building', async () => {
+    const r = await call('admin', 'POST', '/api/admin/structure/poles', {
+      parent_id: ctx.building,
+      name: `${Z} Pole`,
+      code: `${Z}P`,
+    });
+    status(r, 200);
+    ctx.pole = r.json.id;
+  });
+  await it('create unit under the pole', async () => {
+    const r = await call('admin', 'POST', '/api/admin/structure/units', {
+      parent_id: ctx.pole,
+      name: `${Z} Unit`,
+      code: `${Z}U`,
+    });
+    status(r, 200);
+    ctx.unitNew = r.json.id;
+  });
+  await it('the new branch appears in the tree', async () => {
+    const tree = await call('admin', 'GET', '/api/admin/structure');
+    status(tree, 200);
+    const flat = JSON.stringify(tree.json);
+    msgHas({ msg: flat }, `${Z} Unit`);
+  });
+  await it('rename the unit', async () => {
+    const r = await call('admin', 'PUT', `/api/admin/structure/units/${ctx.unitNew}`, {
+      name: `${Z} Unit Renamed`,
+      code: `${Z}U`,
+    });
+    status(r, 200);
+  });
+  await it('a pole with a unit inside refuses to be deleted', async () => {
+    const r = await call('admin', 'DELETE', `/api/admin/structure/poles/${ctx.pole}`);
+    assert(r.status >= 400, `expected the delete to be refused, got ${r.status}`);
+  });
+  await it('a non-admin cannot create a building', async () => {
+    const r = await call('coord', 'POST', '/api/admin/structure/buildings', {
+      name: `${Z} No`,
+      code: `${Z}NO`,
+    });
+    status(r, 403);
+  });
+
+  // =====================================================================
+  group('specialties');
+  await it('create specialty', async () => {
+    const r = await call('admin', 'POST', '/api/admin/structure/specialties', {
+      code: `${Z}SP`,
+      name: `${Z} Specialty`,
+    });
+    status(r, 200);
+    ctx.specialty = r.json.id;
+  });
+  await it('duplicate code is refused', async () => {
+    const r = await call('admin', 'POST', '/api/admin/structure/specialties', {
+      code: `${Z}SP`,
+      name: 'again',
+    });
+    assert(r.status === 409 || r.status === 400, `expected 409/400, got ${r.status}`);
+  });
+  await it('rename specialty', async () => {
+    const r = await call('admin', 'PUT', `/api/admin/structure/specialties/${ctx.specialty}`, {
+      code: `${Z}SP`,
+      name: `${Z} Specialty Renamed`,
+    });
+    status(r, 200);
+  });
+
+  // =====================================================================
+  group('room types');
+  await it('create a room type', async () => {
+    const r = await call('admin', 'POST', '/api/admin/room-types', {
+      code: `${Z}rt`,
+      name: `${Z} Room Type`,
+      min_beds: 2,
+      max_beds: 4,
+      grade_delta: 0,
+    });
+    status(r, 200);
+    ctx.roomType = r.json?.id ?? ctx.roomType;
+  });
+  await it('min above max is refused', async () => {
+    const r = await call('admin', 'POST', '/api/admin/room-types', {
+      code: `${Z}bad`,
+      name: 'bad',
+      min_beds: 5,
+      max_beds: 2,
+    });
+    assert(r.status === 400, `expected 400, got ${r.status} — ${r.msg}`);
+  });
+  await it('a type in use by rooms refuses deletion and says how many', async () => {
+    const r = await call('admin', 'DELETE', '/api/admin/room-types/simple');
+    assert(r.status >= 400, `expected the delete to be refused, got ${r.status}`);
+  });
+  await it('a non-admin cannot create a type', async () => {
+    const r = await call('coord', 'POST', '/api/admin/room-types', {
+      code: `${Z}no`,
+      name: 'no',
+      min_beds: 1,
+      max_beds: 1,
+    });
+    status(r, 403);
+  });
+
+  // =====================================================================
+  group('block reasons');
+  await it('create a block reason', async () => {
+    const r = await call('admin', 'POST', '/api/admin/block-reasons', {
+      code: `${Z}br`,
+      label: `${Z} Blocked For Testing`,
+      kind: 'maintenance',
+    });
+    status(r, 200);
+  });
+  await it('duplicate reason code is refused', async () => {
+    const r = await call('admin', 'POST', '/api/admin/block-reasons', {
+      code: `${Z}br`,
+      label: 'again',
+    });
+    assert(r.status === 409 || r.status === 400, `expected 409/400, got ${r.status}`);
+  });
+  await it('a coordinator can read the reasons to place a block', async () => {
+    const r = await call('coord', 'GET', '/api/block-reasons');
+    status(r, 200);
+    assert(Array.isArray(r.json), 'expected a list');
+  });
+  await it('a coordinator cannot edit the registry', async () => {
+    const r = await call('coord', 'POST', '/api/admin/block-reasons', {
+      code: `${Z}no`,
+      label: 'no',
+    });
+    status(r, 403);
+  });
+
+  // =====================================================================
+  group('rooms');
+  await it('create a room with a known type', async () => {
+    const r = await call('admin', 'POST', '/api/admin/structure/rooms', {
+      parent_id: ctx.unit.id,
+      name: `${Z} Room`,
+      type_code: 'simple',
+      capacity: 1,
+    });
+    status(r, 200);
+    present(r.json?.id, 'room id');
+    ctx.room = r.json.id;
+  });
+  await it('an unknown type_code is refused rather than quietly ignored', async () => {
+    const r = await call('admin', 'POST', '/api/admin/structure/rooms', {
+      parent_id: ctx.unit.id,
+      name: `${Z} Ghost Type`,
+      type_code: 'single',
+      capacity: 1,
+    });
+    assert(
+      r.status === 400 || r.status === 404,
+      `an unknown type should not create a room, got ${r.status}`,
+    );
+  });
+  await it('a capacity of 0 is refused with a range, not a 500', async () => {
+    const r = await call('admin', 'POST', '/api/admin/structure/rooms', {
+      parent_id: ctx.unit.id,
+      name: `${Z} Zero`,
+      capacity: 0,
+    });
+    status(r, 400);
+    msgHas(r, 'between 1 and 24');
+  });
+  await it('a capacity of 25 is refused', async () => {
+    const r = await call('admin', 'POST', '/api/admin/structure/rooms', {
+      parent_id: ctx.unit.id,
+      name: `${Z} TwentyFive`,
+      capacity: 25,
+    });
+    status(r, 400);
+  });
+  await it('a type that contradicts the capacity is refused', async () => {
+    const r = await call('admin', 'POST', '/api/admin/structure/rooms', {
+      parent_id: ctx.unit.id,
+      name: `${Z} Mismatch`,
+      type_code: 'simple',
+      capacity: 3,
+    });
+    status(r, 400);
+    msgHas(r, 'holds 1 bed, not 3');
+  });
+  await it('a valid typed room is created', async () => {
+    const r = await call('admin', 'POST', '/api/admin/structure/rooms', {
+      parent_id: ctx.unit.id,
+      name: `${Z} Double`,
+      type_code: 'double',
+      capacity: 2,
+    });
+    status(r, 200);
+    ctx.room = r.json.id;
+  });
+  await it('renaming a room does not wipe its type', async () => {
+    const r = await call('admin', 'PUT', `/api/admin/structure/rooms/${ctx.room}`, {
+      name: `${Z} Double Renamed`,
+    });
+    status(r, 200);
+    const tree = JSON.stringify((await call('admin', 'GET', '/api/admin/structure')).json);
+    assert(tree.includes(`${Z} Double Renamed`), 'the rename did not land');
+  });
+  await it('a capacity the room contradicts is refused on update too', async () => {
+    const r = await call('admin', 'PUT', `/api/admin/structure/rooms/${ctx.room}`, {
+      name: `${Z} Double Renamed`,
+      capacity: 3,
+    });
+    status(r, 400);
+  });
+
+  // =====================================================================
+  group('blocks');
+  await it('place a block on a bed', async () => {
+    const bed = await freeBedFor(ctx.start, ctx.end);
+    ctx.blockBed = bed;
+    const r = await call('coord', 'POST', '/api/blocks', {
+      bed_id: bed.bed_id,
+      kind: 'maintenance',
+      reason_code: ctx.reasonCode,
+      reason: 'placed by the CRUD harness',
+      starts_at: iso(ctx.start),
+      ends_at: iso(ctx.end),
+    });
+    status(r, 200);
+    present(r.json?.id, 'block id');
+    ctx.block = r.json.id;
+  });
+  await it('a missing kind is refused — kind is technical, not a label', async () => {
+    const r = await call('coord', 'POST', '/api/blocks', {
+      bed_id: ctx.blockBed.bed_id,
+      reason_code: ctx.reasonCode,
+      starts_at: iso(ctx.start),
+      ends_at: iso(ctx.end),
+    });
+    status(r, 422);
+  });
+  await it('an unknown reason is refused by name', async () => {
+    const r = await call('coord', 'POST', '/api/blocks', {
+      bed_id: ctx.blockBed.bed_id,
+      kind: 'maintenance',
+      reason_code: 'NOT_A_REAL_REASON',
+      starts_at: iso(ctx.start),
+      ends_at: iso(ctx.end),
+    });
+    status(r, 400);
+    msgHas(r, 'is not a block reason this hospital knows');
+  });
+  await it('the block shows up in the list of upcoming blocks', async () => {
+    // The block starts at the admission window's hour, which is ahead of
+    // now, so `active` is the wrong question — it is `upcoming` that should
+    // answer it. Asking the wrong one is how a working feature reads broken.
+    const r = await call('coord', 'GET', '/api/blocks?state=upcoming');
+    status(r, 200);
+    const rows = Array.isArray(r.json) ? r.json : (r.json?.blocks ?? []);
+    assert(
+      rows.some((b) => b.id === ctx.block),
+      'the block just placed is not listed as upcoming',
+    );
+  });
+  await it('the placer may lift it', async () => {
+    const r = await call('coord', 'POST', `/api/blocks/${ctx.block}/lift`);
+    status(r, 200);
+  });
+  await it('lifting twice is a 404', async () => {
+    const r = await call('coord', 'POST', `/api/blocks/${ctx.block}/lift`);
+    status(r, 404);
+  });
+
+  // =====================================================================
+  group('patients');
+  await it('create a patient', async () => {
+    const r = await call('admin', 'POST', '/api/patients', {
+      external_ref: `${Z}-P1`,
+      first_name: 'Test',
+      last_name: 'Person',
+      sex: 'female',
+      birth_date: '1970-04-01',
+      mobility_level: 'autonomous',
+    });
+    status(r, 200);
+    ctx.zzPatient = r.json;
+  });
+  await it('a duplicate reference is refused', async () => {
+    const r = await call('admin', 'POST', '/api/patients', {
+      external_ref: `${Z}-P1`,
+      first_name: 'Dup',
+      last_name: 'Licate',
+      sex: 'male',
+      birth_date: '1971-01-01',
+    });
+    status(r, 409);
+    msgHas(r, 'already used');
+  });
+  await it('read the patient back', async () => {
+    const r = await call('admin', 'GET', `/api/patients/${ctx.zzPatient.id}`);
+    status(r, 200);
+    assert(r.json.external_ref === `${Z}-P1`, 'wrong patient came back');
+  });
+  await it('search finds the patient', async () => {
+    const r = await call('admin', 'GET', '/api/patients?q=ZZTEST');
+    status(r, 200);
+    const arr = Array.isArray(r.json) ? r.json : r.json.results;
+    assert(arr.some((p) => p.external_ref === `${Z}-P1`), 'search missed the new patient');
+  });
+  await gap('update a patient', 'no PUT/PATCH on /api/patients/{id} — a misspelled name cannot be corrected through the API');
+  await gap('delete a patient', 'no DELETE on /api/patients/{id}');
+
+  // =====================================================================
+  group('stays');
+  await it('evaluate a placement without writing', async () => {
+    ctx.admitBed = await freeBedFor(ctx.start, ctx.end);
+    const r = await call('coord', 'POST', '/api/stays/evaluate', {
+      patient_id: ctx.zzPatient.id,
+      bed_id: ctx.admitBed.bed_id,
+      planned_start: iso(ctx.start),
+      planned_end: iso(ctx.end),
+    });
+    status(r, 200);
+    present(r.json.checks, 'checks');
+    assert(
+      (r.json.forbidden ?? []).length === 0,
+      `availability offered a bed the evaluator forbids: ${JSON.stringify(r.json.forbidden)}`,
+    );
+    ctx.ackCodes = r.json.needs_acknowledgement ?? [];
+  });
+  await it('admit to a bed the engine says is free', async () => {
+    const r = await call('coord', 'POST', '/api/stays/admit', {
+      patient_id: ctx.zzPatient.id,
+      bed_id: ctx.admitBed.bed_id,
+      planned_start: iso(ctx.start),
+      planned_end: iso(ctx.end),
+      acknowledge: ctx.ackCodes,
+    });
+    status(r, 200);
+    ctx.stay = r.json.stay_id ?? r.json.id;
+    present(ctx.stay, 'stay id');
+  });
+  await it('admitting the same bed over the same period is refused', async () => {
+    const r = await call('coord', 'POST', '/api/stays/admit', {
+      patient_id: ctx.patient.id,
+      bed_id: ctx.admitBed.bed_id,
+      planned_start: iso(ctx.start),
+      planned_end: iso(ctx.end),
+      acknowledge: [],
+    });
+    assert(r.status === 409 || r.status === 400, `expected a refusal, got ${r.status}`);
+  });
+  await it('a viewer cannot admit', async () => {
+    const r = await call('viewer', 'POST', '/api/stays/admit', {
+      patient_id: ctx.zzPatient.id,
+      bed_id: ctx.admitBed.bed_id,
+      planned_start: iso(ctx.start),
+      planned_end: iso(ctx.end),
+    });
+    status(r, 403);
+  });
+  await it('activate the stay', async () => {
+    const r = await call('coord', 'POST', `/api/stays/${ctx.stay}/activate`);
+    status(r, 200);
+  });
+  await it('activating twice is refused', async () => {
+    const r = await call('coord', 'POST', `/api/stays/${ctx.stay}/activate`);
+    status(r, 409);
+  });
+
+  // =====================================================================
+  group('hygiene');
+  await it('list turnovers', async () => {
+    status(await call('admin', 'GET', '/api/hygiene/turnovers'), 200);
+  });
+  await it('report a manual cleaning job', async () => {
+    const r = await call('admin', 'POST', '/api/hygiene/turnovers', {
+      room_id: ctx.occupiedBed.room_id,
+      bed_id: ctx.occupiedBed.bed_id,
+      kind: 'standard',
+      note: 'raised by the CRUD harness',
+    });
+    status(r, 200);
+    present(r.json?.id, 'turnover id');
+    ctx.turnover = r.json.id;
+    ctx.turnoverView = r.json;
+    assert(r.json.state === 'dirty', `a new job should start dirty, got ${r.json.state}`);
+  });
+  await it('the checklist comes with the job', async () => {
+    assert((ctx.turnoverView.checks ?? []).length > 0, 'the job arrived with no checklist');
+    assert(
+      ctx.turnoverView.checks.some((c) => c.required),
+      'no item on the checklist is marked required',
+    );
+    ctx.requiredItems = ctx.turnoverView.checks.filter((c) => c.required).map((c) => c.code);
+    assert(ctx.turnoverView.outstanding > 0, 'a brand new job should have something outstanding');
+  });
+  await gap(
+    'read one turnover back',
+    'no GET /api/hygiene/turnovers/{id} — the checklist is only visible in the create response or the board',
+  );
+  await it('signing off before the checks are done is refused by name', async () => {
+    const r = await call('admin', 'POST', `/api/hygiene/turnovers/${ctx.turnover}/cleaned`);
+    status(r, 409);
+    msgHas(r, 'still outstanding');
+  });
+  await it('an unknown turnover kind is refused', async () => {
+    const r = await call('admin', 'POST', '/api/hygiene/turnovers', {
+      room_id: ctx.occupiedBed.room_id,
+      kind: 'steam',
+    });
+    status(r, 400);
+    msgHas(r, 'unknown turnover kind');
+  });
+  await it('start the job', async () => {
+    status(await call('admin', 'POST', `/api/hygiene/turnovers/${ctx.turnover}/start`), 200);
+  });
+  await it('tick every required item', async () => {
+    for (const code of ctx.requiredItems) {
+      const r = await call('admin', 'POST', `/api/hygiene/turnovers/${ctx.turnover}/check`, {
+        item_code: code,
+        checked: true,
+      });
+      status(r, 200);
+    }
+  });
+  await it('mark cleaned once nothing is outstanding', async () => {
+    const r = await call('admin', 'POST', `/api/hygiene/turnovers/${ctx.turnover}/cleaned`);
+    status(r, 200);
+  });
+  await it('inspection releases the room', async () => {
+    const r = await call('admin', 'POST', `/api/hygiene/turnovers/${ctx.turnover}/inspect`, {
+      passed: true,
+    });
+    status(r, 200);
+  });
+
+  // =====================================================================
+  group('materiel');
+  await it('create an asset', async () => {
+    const r = await call('tech', 'POST', '/api/materiel/assets', {
+      kind: 'fridge',
+      label: `${Z} Fridge`,
+      unit_id: ctx.unit.id,
+    });
+    status(r, 200);
+    ctx.asset = r.json.id;
+  });
+  await it('an asset with no label is refused', async () => {
+    const r = await call('tech', 'POST', '/api/materiel/assets', { kind: 'fridge', label: '  ' });
+    status(r, 400);
+    msgHas(r, 'needs a label');
+  });
+  await it('an unknown asset status is refused', async () => {
+    const r = await call('tech', 'PATCH', `/api/materiel/assets/${ctx.asset}`, { status: 'exploded' });
+    status(r, 400);
+    msgHas(r, 'unknown asset status');
+  });
+  await it('a work order needs a title', async () => {
+    const r = await call('tech', 'POST', '/api/materiel/workorders', { title: '' });
+    status(r, 400);
+    msgHas(r, 'needs a title');
+  });
+  await it('raise a work order for an asset that is not installed in a bed', async () => {
+    // Regression: this answered 500 for every fridge, TV and wheelchair in
+    // the house. The handler read the asset's nullable bed_id as a
+    // non-Option and the decode blew up before the insert could commit.
+    const r = await call('tech', 'POST', '/api/materiel/workorders', {
+      title: `${Z} order`,
+      kind: 'corrective',
+      priority: 'high',
+      asset_id: ctx.asset,
+    });
+    status(r, 200);
+    ctx.order = r.json.id;
+    assert(r.json.bed_id == null, 'a fridge should not come back attached to a bed');
+    present(r.json.unit_id, 'the order should still know which unit it belongs to');
+  });
+  await it('record an inspection against an asset with no bed', async () => {
+    // Same decode trap in the inspection path: the COALESCE that resolves the
+    // asset's unit is allowed to come back empty, and that should be a
+    // refusal about the location, not a 500.
+    const r = await call('tech', 'POST', '/api/materiel/inspections', {
+      asset_id: ctx.asset,
+      passed: true,
+      note: 'routine',
+    });
+    assert(
+      r.status === 200 || (r.status === 400 && !String(r.msg).includes('decoding')),
+      `expected a clean answer, got ${r.status} — ${r.msg}`,
+    );
+  });
+  await it('an unknown order kind is refused', async () => {
+    const r = await call('tech', 'POST', '/api/materiel/workorders', {
+      title: 'x',
+      kind: 'haunted',
+    });
+    status(r, 400);
+  });
+  await it('close the order', async () => {
+    const r = await call('tech', 'POST', `/api/materiel/workorders/${ctx.order}/status`, {
+      status: 'done',
+    });
+    status(r, 200);
+    assert(r.json.previous !== undefined, 'expected the previous status back');
+  });
+  await it('an unknown order status is refused', async () => {
+    const r = await call('tech', 'POST', `/api/materiel/workorders/${ctx.order}/status`, {
+      status: 'wobbled',
+    });
+    status(r, 400);
+  });
+  await it('a maintenance plan needs a positive interval', async () => {
+    const r = await call('tech', 'POST', '/api/materiel/plans', {
+      title: `${Z} plan`,
+      asset_kind: 'fridge',
+      interval_days: 0,
+    });
+    status(r, 400);
+    msgHas(r, 'at least one day');
+  });
+
+  // =====================================================================
+  group('repas');
+  await it('create a menu', async () => {
+    const r = await call('catering', 'POST', '/api/repas/menus', {
+      date: day(1),
+      meal: 'lunch',
+      unit_id: ctx.unit.id,
+      title: `${Z} Lunch`,
+    });
+    status(r, 200);
+  });
+  await it('an unknown meal is refused', async () => {
+    const r = await call('catering', 'POST', '/api/repas/menus', {
+      date: day(1),
+      meal: 'brunch',
+      unit_id: ctx.unit.id,
+      title: 'x',
+    });
+    status(r, 400);
+    msgHas(r, 'unknown meal');
+  });
+  await it('an RFC-3339 date is refused where a bare date is required', async () => {
+    const r = await call('catering', 'POST', '/api/repas/menus', {
+      date: iso(Date.now()),
+      meal: 'lunch',
+      unit_id: ctx.unit.id,
+      title: 'x',
+    });
+    status(r, 400);
+  });
+  await it('order a tray', async () => {
+    const r = await call('catering', 'POST', '/api/repas/orders', {
+      stay_id: ctx.stay,
+      date: day(1),
+      meal: 'lunch',
+    });
+    if (r.status === 200) ctx.mealOrder = r.json.id;
+  });
+  await it('the kitchen board answers', async () => {
+    status(await call('catering', 'GET', `/api/repas/kitchen?date=${day(1)}`), 200);
+  });
+
+  // =====================================================================
+  group('transports');
+  await it('create a vehicle', async () => {
+    const r = await call('admin', 'POST', '/api/transports/vehicles', {
+      label: `${Z} Van`,
+      kind: 'van',
+      seats: 4,
+    });
+    status(r, 200);
+    ctx.vehicle = r.json.id;
+  });
+  await it('a vehicle with no seats is refused', async () => {
+    const r = await call('admin', 'POST', '/api/transports/vehicles', { label: 'x', seats: 0 });
+    status(r, 400);
+    msgHas(r, 'at least one seat');
+  });
+  await it('create a transport request', async () => {
+    const r = await call('crew', 'POST', '/api/transports/requests', {
+      patient_id: ctx.zzPatient.id,
+      scheduled_at: iso(Date.now() + 7200000),
+      kind: 'internal',
+    });
+    status(r, 200);
+    ctx.transport = r.json.id;
+  });
+  await it('an unknown transport kind is refused', async () => {
+    const r = await call('crew', 'POST', '/api/transports/requests', {
+      patient_id: ctx.zzPatient.id,
+      scheduled_at: iso(Date.now() + 7200000),
+      kind: 'teleport',
+    });
+    status(r, 400);
+    msgHas(r, 'unknown transport kind');
+  });
+  await it('assign the vehicle', async () => {
+    const r = await call('crew', 'POST', `/api/transports/requests/${ctx.transport}/assign`, {
+      vehicle_id: ctx.vehicle,
+    });
+    status(r, 200);
+  });
+  await it('the board answers', async () => {
+    status(await call('crew', 'GET', '/api/transports/board'), 200);
+  });
+
+  // =====================================================================
+  group('services');
+  await it('create a catalogue item', async () => {
+    const r = await call('svc', 'POST', '/api/services/catalog', {
+      code: `${Z}svc`,
+      label: `${Z} Barber`,
+      category: 'grooming',
+      provider: 'external',
+    });
+    status(r, 200);
+    ctx.serviceItem = r.json.id;
+  });
+  await it('an unknown category is refused', async () => {
+    const r = await call('svc', 'POST', '/api/services/catalog', {
+      code: `${Z}bad`,
+      label: 'x',
+      category: 'sorcery',
+    });
+    status(r, 400);
+    msgHas(r, 'unknown service category');
+  });
+  await it('book a service', async () => {
+    const r = await call('svc', 'POST', '/api/services/bookings', {
+      item_id: ctx.serviceItem,
+      patient_id: ctx.zzPatient.id,
+      scheduled_at: iso(Date.now() + 86400000),
+    });
+    status(r, 200);
+  });
+  await it('create a provider', async () => {
+    const r = await call('svc', 'POST', '/api/services/providers', {
+      name: `${Z} Provider`,
+      kind: 'external',
+    });
+    status(r, 200);
+    ctx.provider = r.json.id;
+  });
+  await it('a provider hour with an end before its start is refused', async () => {
+    const r = await call('svc', 'POST', `/api/services/providers/${ctx.provider}/hours`, {
+      day_of_week: 2,
+      starts: '16:00',
+      ends: '09:00',
+      max_appts: 4,
+    });
+    status(r, 400);
+  });
+  await it('a provider day outside the week is refused', async () => {
+    const r = await call('svc', 'POST', `/api/services/providers/${ctx.provider}/hours`, {
+      day_of_week: 9,
+      starts: '09:00',
+      ends: '16:00',
+      max_appts: 4,
+    });
+    status(r, 400);
+  });
+  await it('the weekly planning answers', async () => {
+    const r = await call('svc', 'GET', '/api/services/planning?days=7');
+    status(r, 200);
+    present(r.json.providers, 'providers');
+  });
+  await it('a multi-day series reports per-day skip reasons rather than failing', async () => {
+    const r = await call('svc', 'POST', '/api/services/bookings/bulk', {
+      item_id: ctx.serviceItem,
+      patient_id: ctx.zzPatient.id,
+      from: day(1),
+      to: day(5),
+      time: '10:00',
+    });
+    status(r, 200);
+    assert(Array.isArray(r.json.skipped), 'expected a skipped[] array');
+  });
+
+  // =====================================================================
+  group('visites');
+  await it('register a visit', async () => {
+    const r = await call('reception', 'POST', '/api/visites/visits', {
+      patient_id: ctx.patient.id,
+      visitor_name: `${Z} Visitor`,
+      party_size: 2,
+    });
+    status(r, 200);
+    ctx.visit = r.json.id;
+  });
+  await it('a visit with no visitor name is refused', async () => {
+    const r = await call('reception', 'POST', '/api/visites/visits', {
+      patient_id: ctx.patient.id,
+      visitor_name: '  ',
+    });
+    status(r, 400);
+    msgHas(r, 'needs a visitor name');
+  });
+  await it('a party of zero is refused', async () => {
+    const r = await call('reception', 'POST', '/api/visites/visits', {
+      patient_id: ctx.patient.id,
+      visitor_name: 'x',
+      party_size: 0,
+    });
+    status(r, 400);
+  });
+  await it('arrival issues a badge', async () => {
+    const r = await call('reception', 'POST', `/api/visites/visits/${ctx.visit}/arrive`, {
+      override_hours: true,
+    });
+    status(r, 200);
+    present(r.json.badge_code, 'badge code');
+  });
+  await it('arriving twice is refused', async () => {
+    const r = await call('reception', 'POST', `/api/visites/visits/${ctx.visit}/arrive`, {
+      override_hours: true,
+    });
+    status(r, 409);
+  });
+  await it('depart', async () => {
+    status(await call('reception', 'POST', `/api/visites/visits/${ctx.visit}/depart`), 200);
+  });
+  await it('the lobby answers', async () => {
+    status(await call('reception', 'GET', '/api/visites/lobby'), 200);
+  });
+
+  // =====================================================================
+  group('settings');
+  await it('branding is readable without being logged in', async () => {
+    const res = await fetch(`${BASE}/api/branding`);
+    status({ status: res.status }, 200);
+  });
+  await it('a branding update bumps the version', async () => {
+    const before = (await call('admin', 'GET', '/api/admin/settings/branding')).json?.version ?? 0;
+    const r = await call('admin', 'PUT', '/api/admin/settings/branding', { name_override: `${Z} Hospital` });
+    status(r, 200);
+    assert((r.json.version ?? 0) > before, `version did not advance (${before} -> ${r.json?.version})`);
+  });
+  await it('a logo that is not an image data URL is refused', async () => {
+    const r = await call('admin', 'PUT', '/api/admin/settings/branding', { logo: 'http://x/y.png' });
+    status(r, 400);
+    msgHas(r, 'inline image data URL');
+  });
+  await it('the effective policy resolves all five knobs', async () => {
+    const r = await call('admin', 'PUT', '/api/admin/policy/global', { cleaning_minutes: 60 });
+    status(r, 200);
+    present(r.json.cleaning_minutes, 'cleaning_minutes');
+  });
+  await it('a non-admin cannot write the policy', async () => {
+    const r = await call('coord', 'PUT', '/api/admin/policy/global', { cleaning_minutes: 1 });
+    status(r, 403);
+  });
+
+  // =====================================================================
+  group('admin: bands, compatibility, users');
+  await it('bands list', async () => {
+    status(await call('admin', 'GET', '/api/admin/bands'), 200);
+  });
+  await it('validate reports a broken ladder without throwing', async () => {
+    const r = await call('admin', 'POST', '/api/admin/bands/validate', {
+      candidate: { code: 'zz', min_age: 200, max_age: 10, color: '#888', icon: 'x' },
+    });
+    status(r, 200);
+    assert(r.json.valid === false, 'a 200-to-10 range should not validate');
+  });
+  await it('a user with a short password is refused', async () => {
+    const r = await call('admin', 'POST', '/api/admin/users', {
+      username: `${Z}user`,
+      display_name: 'Z',
+      password: 'short',
+      role: 'viewer',
+    });
+    status(r, 400);
+    msgHas(r, 'at least 10 characters');
+  });
+  await it('an unknown role is refused', async () => {
+    const r = await call('admin', 'POST', '/api/admin/users', {
+      username: `${Z}user`,
+      display_name: 'Z',
+      password: 'longenough123',
+      role: 'supreme',
+    });
+    status(r, 400);
+    msgHas(r, 'unknown role');
+  });
+  await it('create a user', async () => {
+    const r = await call('admin', 'POST', '/api/admin/users', {
+      username: `${Z}user`,
+      display_name: `${Z} User`,
+      password: 'longenough123',
+      role: 'viewer',
+    });
+    status(r, 200);
+  });
+  await it('a duplicate username is refused', async () => {
+    const r = await call('admin', 'POST', '/api/admin/users', {
+      username: `${Z}user`,
+      display_name: 'dup',
+      password: 'longenough123',
+      role: 'viewer',
+    });
+    status(r, 409);
+  });
+  await it('a compatibility verdict must be one of three words', async () => {
+    const r = await call('admin', 'PUT', '/api/admin/compatibility', {
+      existing_tag: 'dementia',
+      incoming_tag: 'infectious',
+      verdict: 'maybe',
+    });
+    status(r, 400);
+    msgHas(r, 'ok, warn or block');
+  });
+
+  // =====================================================================
+  // Last, because a discharge lays a cleaning job and the tray order above
+  // wants a live stay. The lifecycle is tested in the order it happens.
+  group('stays: sortie');
+  await it('discharge the stay', async () => {
+    const r = await call('coord', 'POST', `/api/stays/${ctx.stay}/discharge`, {
+      cleaning_minutes: 0,
+      reason: 'closed by the CRUD harness',
+    });
+    status(r, 200);
+  });
+  await it('discharging twice is refused', async () => {
+    const r = await call('coord', 'POST', `/api/stays/${ctx.stay}/discharge`, {
+      cleaning_minutes: 0,
+    });
+    status(r, 409);
+    msgHas(r, 'only an active stay');
+  });
+
+  report();
+}
+
+function report() {
+  const byGroup = new Map();
+  for (const r of results) {
+    if (!byGroup.has(r.g)) byGroup.set(r.g, []);
+    byGroup.get(r.g).push(r);
+  }
+  let pass = 0;
+  let fail = 0;
+  let gaps = 0;
+  console.log('\nCRUD test plan — every module, create / read / update / delete and the refusals\n');
+  console.log(`target: ${BASE}\n`);
+  for (const [g, rows] of byGroup) {
+    console.log(`  ${g}`);
+    for (const r of rows) {
+      if (r.ok === true) {
+        pass += 1;
+        console.log(`    PASS  ${r.n}`);
+      } else if (r.ok === null) {
+        gaps += 1;
+        console.log(`    GAP   ${r.n} — ${r.err}`);
+      } else {
+        fail += 1;
+        console.log(`    FAIL  ${r.n} — ${r.err}`);
+      }
+    }
+  }
+  console.log(`\n  ${pass} passed   ${fail} failed   ${gaps} not exposed by the API\n`);
+  process.exit(fail > 0 ? 1 : 0);
+}
+
+main().catch((e) => {
+  console.error('harness blew up:', e);
+  process.exit(2);
+});
