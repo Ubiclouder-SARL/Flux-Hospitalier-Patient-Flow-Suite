@@ -98,17 +98,24 @@ pub struct Candidate {
 ///
 /// Blocked candidates are kept in the result — the UI wants to show *why* a bed
 /// was rejected — but always sorted after the usable ones.
+///
+/// `matrix_for` resolves the compatibility matrix **per unit** rather than
+/// taking one matrix for the whole ranking. A candidate list spans several
+/// wards, and since each ward may carry its own overrides and hard floors, a
+/// single matrix would judge every bed by the wrong rulebook: a unit that
+/// tightened a rule would still be proposed the bed it forbids, and a unit
+/// that softened one would be told its own beds are unusable.
 pub fn rank_candidates(
     req: &PlacementRequest<'_>,
     options: &[RoomCandidate<'_>],
-    matrix: &CompatibilityMatrix,
+    matrix_for: &dyn Fn(Uuid) -> CompatibilityMatrix,
     weights: &ScoreWeights,
     origin: Origin,
 ) -> Vec<Candidate> {
     let mut candidates: Vec<Candidate> = options
         .iter()
         .map(|cand| {
-            let checks = evaluate_placement(req, cand, matrix);
+            let checks = evaluate_placement(req, cand, &matrix_for(cand.unit.id));
             let blocked = checks
                 .iter()
                 .any(|c| c.severity == Severity::Block && c.override_role.is_none());
@@ -319,7 +326,7 @@ mod tests {
         let ranked = rank_candidates(
             &req(&p, &band),
             &options,
-            &CompatibilityMatrix::new(),
+            &|_| CompatibilityMatrix::new(),
             &ScoreWeights::default(),
             Origin {
                 unit_id: Some(home),
@@ -347,7 +354,7 @@ mod tests {
         let ranked = rank_candidates(
             &req(&p, &band),
             &options,
-            &CompatibilityMatrix::new(),
+            &|_| CompatibilityMatrix::new(),
             &ScoreWeights::default(),
             Origin {
                 unit_id: Some(home),
@@ -381,7 +388,7 @@ mod tests {
         let ranked = rank_candidates(
             &req(&p, &band),
             &options,
-            &CompatibilityMatrix::new(),
+            &|_| CompatibilityMatrix::new(),
             &ScoreWeights::default(),
             Origin {
                 unit_id: Some(home),
@@ -423,7 +430,7 @@ mod tests {
         let ranked = rank_candidates(
             &r,
             &options,
-            &CompatibilityMatrix::new(),
+            &|_| CompatibilityMatrix::new(),
             &ScoreWeights::default(),
             Origin::default(),
         );
@@ -443,7 +450,7 @@ mod tests {
         let ranked = rank_candidates(
             &req(&p, &band),
             &[cand(&b, &r, &u, 4)],
-            &CompatibilityMatrix::new(),
+            &|_| CompatibilityMatrix::new(),
             &ScoreWeights::default(),
             Origin {
                 unit_id: Some(home),

@@ -3385,3 +3385,193 @@ tr.inactive {
 .exits-search {
   min-width: 220px;
 }
+
+/* ------------------------------------------------------------------------
+   Admin: branding and operating policy
+   ------------------------------------------------------------------------ */
+
+.form-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  gap: var(--gap);
+  align-items: end;
+  margin: 0.75rem 0;
+}
+
+/* ---- colour tokens ---- */
+
+.colour-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(230px, 1fr));
+  gap: 0.5rem;
+  margin: 0.6rem 0 1rem;
+}
+
+.colour-cell {
+  display: flex;
+  align-items: center;
+  gap: 0.55rem;
+  padding: 0.4rem 0.55rem;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+}
+
+/* The swatch is the control, so it gets a real box rather than the browser's
+   default chrome, and it is the same size whether or not a value is set. */
+.colour-cell input[type='color'] {
+  width: 2.1rem;
+  height: 2.1rem;
+  padding: 0;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  cursor: pointer;
+  background: none;
+}
+
+.colour-meta {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  flex: 1;
+}
+
+.colour-label {
+  font-size: 0.82rem;
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.colour-value {
+  font-size: 0.72rem;
+  color: var(--text-muted);
+}
+
+.brand-logo-preview {
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+  margin: 0.6rem 0;
+  padding: 0.6rem;
+  border: 1px dashed var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--surface-2);
+}
+
+.brand-logo-preview img {
+  max-height: 56px;
+  max-width: 220px;
+  object-fit: contain;
+}
+
+/* ---- verdict badges ---- */
+
+.verdict-badge {
+  display: inline-block;
+  padding: 0.1rem 0.5rem;
+  border-radius: 999px;
+  font-size: 0.72rem;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
+}
+
+.verdict-badge.verdict-ok {
+  background: var(--bed-free-bg);
+  color: var(--bed-free);
+}
+
+.verdict-badge.verdict-warn {
+  background: var(--severity-warn);
+  color: #fff;
+}
+
+.verdict-badge.verdict-block {
+  background: var(--severity-block);
+  color: #fff;
+}
+
+/* ---- alerts ---- */
+
+.alert {
+  margin: 0.7rem 0;
+  padding: 0.7rem 0.9rem;
+  border-radius: var(--radius-sm);
+  border-left: 5px solid var(--severity-info);
+  background: var(--surface-2);
+}
+
+.alert ul {
+  margin: 0.4rem 0 0.4rem 1.1rem;
+  font-size: 0.85rem;
+}
+
+/* A clamped override is not a warning about something that might go wrong —
+   it is a report that something already in the database is not working. It
+   gets the block colour for that reason. */
+.alert.danger {
+  border-left-color: var(--severity-block);
+  background: var(--bed-occupied-bg);
+}
+
+.alert.danger strong {
+  color: var(--severity-block);
+}
+
+.chip.danger {
+  background: var(--severity-block);
+  color: #fff;
+  font-weight: 700;
+}
+
+button.ghost.small {
+  padding: 0.05rem 0.4rem;
+  font-size: 0.85rem;
+  line-height: 1.2;
+  color: var(--text-muted);
+}
+
+button.ghost.small:hover {
+  color: var(--severity-block);
+  background: var(--bed-occupied-bg);
+}
+
+/* ---- the brand mark ---- */
+
+.brand {
+  display: flex;
+  align-items: center;
+  gap: 0.55rem;
+  min-width: 0;
+}
+
+/* The box is always laid out, logo or not, so the header does not shift when
+   a hospital uploads one. `--brand-logo` is set by theme.ts and is absent
+   otherwise. */
+.brand-logo {
+  flex: none;
+  width: 2rem;
+  height: 2rem;
+  border-radius: var(--radius-sm);
+  background-size: contain;
+  background-repeat: no-repeat;
+  background-position: center;
+}
+
+.brand-logo.has-logo {
+  background-image: var(--brand-logo);
+}
+
+.brand-text {
+  min-width: 0;
+}
+
+.brand-text h1,
+.brand-text strong {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}

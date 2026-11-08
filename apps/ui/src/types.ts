@@ -91,9 +91,72 @@ export interface CompatRule {
   verdict: 'ok' | 'warn' | 'block';
 }
 
+/**
+ * Branding, served unauthenticated so the login screen can be branded
+ * before a token exists. `colors` keys are CSS custom-property names with
+ * the `--` stripped and dashes written as underscores (`bed_free`).
+ */
+export interface Branding {
+  name_override?: string | null;
+  tagline_override?: string | null;
+  logo?: string | null;
+  colors: Record<string, string>;
+  version: number;
+}
+
+/** The scalar operating knobs. Absent means "inherit from the layer above". */
+export interface Policy {
+  cleaning_minutes?: number | null;
+  visits_grace_minutes?: number | null;
+  rentals_overdue_grace_days?: number | null;
+  unmapped_verdict?: string | null;
+  overflow_allowed?: boolean | null;
+}
+
+export interface EffectivePolicy {
+  cleaning_minutes: number;
+  visits_grace_minutes: number;
+  rentals_overdue_grace_days: number;
+  unmapped_verdict: string;
+  overflow_allowed: boolean;
+}
+
+export interface CompatOverride {
+  existing_tag: string;
+  incoming_tag: string;
+  verdict: string;
+  reason: string;
+  updated_by: string | null;
+  updated_at: string;
+}
+
+/** An override a hard floor refused. Surfaced so nobody believes a rule that
+ *  is not actually running. */
+export interface ClampedNote {
+  existing_tag: string;
+  incoming_tag: string;
+  asked: string;
+  floor: string;
+}
+
+export interface UnitPolicyView {
+  unit_id: string;
+  unit_name: string;
+  overrides: Policy;
+  effective: EffectivePolicy;
+  compat: CompatOverride[];
+  clamped: ClampedNote[];
+}
+
+export interface PolicyView {
+  defaults: EffectivePolicy;
+  global: Policy;
+  global_effective: EffectivePolicy;
+  units: UnitPolicyView[];
+}
+
 export interface Bootstrap {
-  hospital: { id: string; code: string; name: string; timezone: string } | null;
-  buildings: { id: string; code: string; name: string }[];
+  hospital: { id: string; code: string; name: string; timezone: string } | null;  buildings: { id: string; code: string; name: string }[];
   poles: { id: string; building_id: string; code: string; name: string; color: string | null }[];
   units: Unit[];
   specialties: Specialty[];

@@ -275,10 +275,12 @@ async fn propose(
         window_end: window.end,
     };
 
+    // Resolved per unit: each candidate bed belongs to a ward that may carry
+    // its own overrides and hard floors, so the ranking has to ask each one.
     let ranked = rank_candidates(
         &placement,
         &options,
-        &snap.matrix,
+        &|unit_id| snap.matrix_for(unit_id),
         &ScoreWeights::default(),
         origin,
     );

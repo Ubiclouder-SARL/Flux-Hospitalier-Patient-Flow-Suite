@@ -3,6 +3,7 @@ import { useTranslation } from 'react-i18next';
 import { api, ApiError, setToken } from '../api';
 import type { Bootstrap, CurrentUser } from '../types';
 import { LANGUAGES, rememberLanguage } from '../i18n';
+import { BrandMark } from '../components/BrandMark';
 
 interface Props {
   onSignedIn: (user: CurrentUser, boot: Bootstrap) => void;
@@ -49,10 +50,7 @@ export function LoginPage({ onSignedIn }: Props) {
     <div className="login-wrap">
       <form className="login-card" onSubmit={submit}>
         <div className="row" style={{ justifyContent: 'space-between', marginBottom: '1rem' }}>
-          <div>
-            <h1>{t('app.title')}</h1>
-            <div className="muted">{t('app.subtitle')}</div>
-          </div>
+          <BrandMark as="h1" />
           <select
             value={i18n.language}
             style={{ width: 'auto' }}

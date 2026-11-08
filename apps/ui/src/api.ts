@@ -9,8 +9,10 @@ import type {
   Asset,
   AvailabilityResponse,
   Bootstrap,
+  Branding,
   Cockpit,
   CurrentUser,
+  EffectivePolicy,
   Evaluation,
   ForecastResponse,
   HkChecklistItem,
@@ -23,6 +25,8 @@ import type {
   MenuOption,
   PatientView,
   PlanningResponse,
+  Policy,
+  PolicyView,
   PoolLine,
   ServiceBooking,
   ServiceLoan,
@@ -109,6 +113,8 @@ export const api = {
   me: () => request<CurrentUser>('/api/auth/me'),
 
   bootstrap: () => request<Bootstrap>('/api/bootstrap'),
+  /** Public: the login screen needs the hospital's colours before it has a token. */
+  branding: () => request<Branding>('/api/branding'),
   cockpit: (at?: string) =>
     request<Cockpit>(`/api/cockpit${at ? `?at=${encodeURIComponent(at)}` : ''}`),
   planning: (from: string, days: number) =>
@@ -458,6 +464,22 @@ export const api = {
       request<unknown>('/api/admin/bands/validate', { method: 'POST', body: JSON.stringify(body) }),
     setCompatibility: (body: Record<string, unknown>) =>
       request<unknown>('/api/admin/compatibility', { method: 'PUT', body: JSON.stringify(body) }),
+    setUnitCompat: (unitId: string, body: Record<string, unknown>) =>
+      request<unknown>(`/api/admin/compat/unit/${unitId}`, { method: 'PUT', body: JSON.stringify(body) }),
+    clearUnitCompat: (unitId: string, existing: string, incoming: string) =>
+      request<unknown>(`/api/admin/compat/unit/${unitId}/${existing}/${incoming}`, { method: 'DELETE' }),
+    setHardFlag: (body: Record<string, unknown>) =>
+      request<unknown>('/api/admin/compat/hard', { method: 'PUT', body: JSON.stringify(body) }),
+    getBranding: () => request<Branding>('/api/admin/settings/branding'),
+    setBranding: (body: Branding) =>
+      request<Branding>('/api/admin/settings/branding', { method: 'PUT', body: JSON.stringify(body) }),
+    policy: () => request<PolicyView>('/api/admin/policy'),
+    setGlobalPolicy: (body: Policy) =>
+      request<EffectivePolicy>('/api/admin/policy/global', { method: 'PUT', body: JSON.stringify(body) }),
+    setUnitPolicy: (unitId: string, body: Policy) =>
+      request<EffectivePolicy>(`/api/admin/policy/unit/${unitId}`, { method: 'PUT', body: JSON.stringify(body) }),
+    resetUnitPolicy: (unitId: string) =>
+      request<unknown>(`/api/admin/policy/unit/${unitId}`, { method: 'DELETE' }),
     users: () => request<unknown[]>('/api/admin/users'),
     createUser: (body: Record<string, unknown>) =>
       request<unknown>('/api/admin/users', { method: 'POST', body: JSON.stringify(body) }),

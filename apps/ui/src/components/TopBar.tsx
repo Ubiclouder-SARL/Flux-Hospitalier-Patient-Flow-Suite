@@ -1,6 +1,7 @@
 import { useTranslation } from 'react-i18next';
 import type { CurrentUser } from '../types';
 import { LANGUAGES, rememberLanguage } from '../i18n';
+import { BrandMark } from './BrandMark';
 
 interface Props {
   user: CurrentUser;
@@ -12,8 +13,7 @@ export function TopBar({ user, onSignOut }: Props) {
 
   return (
     <header className="topbar">
-      <strong>{t('app.title')}</strong>
-      <span className="muted">{t('app.subtitle')}</span>
+      <BrandMark />
 
       <span className="spacer" />
 

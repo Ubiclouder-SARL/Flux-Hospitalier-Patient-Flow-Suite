@@ -11,6 +11,7 @@ pub mod repas;
 pub mod requests;
 pub mod rounds;
 pub mod services;
+pub mod settings;
 pub mod stays;
 pub mod transports;
 pub mod visites;
@@ -133,6 +134,9 @@ pub fn router(state: AppState) -> Router {
         .nest("/api/auth", auth_routes::routes())
         .nest("/api", board::routes())
         .nest("/api", forecast::routes())
+        // Branding is readable without a session: the login screen has to be
+        // branded before anyone has a token to ask with.
+        .nest("/api", settings::public_routes())
         .nest("/api/patients", patients::routes())
         .nest("/api/stays", stays::routes())
         .nest("/api/requests", requests::routes())
@@ -144,6 +148,7 @@ pub fn router(state: AppState) -> Router {
         .nest("/api/services", services::routes())
         .nest("/api/visites", visites::routes())
         .nest("/api/admin", admin::routes())
+        .nest("/api/admin", settings::admin_routes())
         .route("/api/{*rest}", axum::routing::any(api_not_found))
         .fallback(crate::web::serve_frontend)
         .with_state(state)

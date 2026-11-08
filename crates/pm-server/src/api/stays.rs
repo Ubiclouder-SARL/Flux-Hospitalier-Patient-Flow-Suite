@@ -130,7 +130,11 @@ fn build_checks<'a>(
         window_end: window.end,
     };
 
-    let checks = pm_core::rules::evaluate_placement(&req, &candidate, &snap.matrix);
+    // The unit's own matrix, not the global one. A ward that has tightened or
+    // softened a rule must be judged by the rule it actually runs, and the
+    // hard floors ride along inside the resolved matrix so a unit cannot get
+    // past one by having an override that names the same pair.
+    let checks = pm_core::rules::evaluate_placement(&req, &candidate, &snap.matrix_for(unit.id));
     Ok((candidate, checks))
 }
 

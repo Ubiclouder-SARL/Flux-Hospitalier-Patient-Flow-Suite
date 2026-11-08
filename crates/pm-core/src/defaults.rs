@@ -85,8 +85,16 @@ pub fn default_compatibility() -> CompatibilityMatrix {
     m.set_symmetric("fin_de_vie", "enfant_accompagne", Verdict::Block);
     // A long-stay patient next to a short-stay one is a warning: routines clash.
     m.set_symmetric("long_sejour", "court_sejour", Verdict::Warn);
-    // Behavioural risk next to a child or a young patient needs a second look.
-    m.set("comportement_sensitive", "enfant_accompagne", Verdict::Block);
+    // Behavioural risk next to a child is a bar in **both** directions. It
+    // used to be set one way only, which meant a sensitive patient could be
+    // placed into a room holding a child while a child could not be placed
+    // into a room holding a sensitive patient — the same risk, judged twice
+    // and answered twice, differently. Anything that is hard-floored below
+    // has to be set symmetrically or the floor lands on a verdict that does
+    // not exist.
+    m.set_symmetric("comportement_sensitive", "enfant_accompagne", Verdict::Block);
+    // A young patient needs a second look, but the direction matters: the
+    // concern is what the sensitive patient introduces, not what arrives.
     m.set("comportement_sensitive", "jeune", Verdict::Warn);
     // Isolation is a warning everywhere except with other isolated patients,
     // which is the point of cohorting.
@@ -100,6 +108,24 @@ pub fn default_compatibility() -> CompatibilityMatrix {
     // A behaviourally-sensitive patient beside someone in custody needs a
     // second look, but is not an absolute bar.
     m.set_symmetric("comportement_sensitive", "guarded", Verdict::Warn);
+
+    // Hard floors. These four protect a third party from a behavioural risk
+    // they did not choose, which is the one case where a unit's convenience
+    // must not be allowed to lower the bar. A unit may still tighten them.
+    //
+    // Deliberately *not* floored: `fin_de_vie` + `enfant_accompagne`. That
+    // rule weighs a dying patient's own comfort against a child's presence,
+    // and a palliative unit is closer to the facts than the matrix is. It
+    // stays de-escalable, with a reason and a trace.
+    for (a, b) in [
+        ("comportement_sensitive", "enfant_accompagne"),
+        ("comportement_sensitive", "fin_de_vie"),
+        ("comportement_sensitive", "vip"),
+        ("comportement_sensitive", "secured"),
+    ] {
+        m.mark_hard(a, b);
+        m.mark_hard(b, a);
+    }
 
     m
 }
@@ -186,5 +212,57 @@ mod tests {
         for c in SPECIALTY_PALETTE {
             assert!(c.starts_with('#') && c.len() == 7, "bad colour {c}");
         }
+    }
+
+    /// Every hard-floored pair must have a real verdict in **both** directions.
+    ///
+    /// A floor on a direction with no rule is a floor on `Ok`, which floors
+    /// nothing at all. The first version of this set `comportement_sensitive
+    /// -> enfant_accompagne` one way and floored both, so the reverse was
+    /// silently wide open: a sensitive patient could be placed next to a
+    /// child while a child could not be placed next to a sensitive patient.
+    #[test]
+    fn every_hard_floor_protects_a_real_rule_in_both_directions() {
+        let m = default_compatibility();
+        let hard: Vec<(String, String)> =
+            m.hard_pairs().map(|(a, b)| (a.clone(), b.clone())).collect();
+        assert!(!hard.is_empty(), "the defaults are expected to floor something");
+        for (a, b) in &hard {
+            assert_ne!(
+                m.verdict(a, b),
+                Verdict::Ok,
+                "{a} -> {b} is marked hard but has no rule; the floor protects nothing"
+            );
+            assert_ne!(
+                m.verdict(b, a),
+                Verdict::Ok,
+                "{b} -> {a} is marked hard but has no rule; the floor protects nothing"
+            );
+        }
+    }
+
+    #[test]
+    fn the_behavioural_child_rule_is_symmetric() {
+        let m = default_compatibility();
+        assert_eq!(m.verdict("comportement_sensitive", "enfant_accompagne"), Verdict::Block);
+        assert_eq!(m.verdict("enfant_accompagne", "comportement_sensitive"), Verdict::Block);
+        assert!(m.is_hard("comportement_sensitive", "enfant_accompagne"));
+        assert!(m.is_hard("enfant_accompagne", "comportement_sensitive"));
+    }
+
+    /// The deliberate exception: end-of-life beside a child is a block, but
+    /// a unit may de-escalate it with a reason. If someone "fixes" this by
+    /// flooring it, a palliative ward loses the judgement it is closest to.
+    #[test]
+    fn end_of_life_beside_a_child_is_not_floored() {
+        let m = default_compatibility();
+        assert_eq!(m.verdict("fin_de_vie", "enfant_accompagne"), Verdict::Block);
+        assert!(!m.is_hard("fin_de_vie", "enfant_accompagne"));
+        assert!(!m.is_hard("enfant_accompagne", "fin_de_vie"));
+        // And so a unit can actually soften it.
+        let mut unit = m.clone();
+        assert!(unit
+            .apply_override("enfant_accompagne", "fin_de_vie", Verdict::Ok)
+            .is_ok());
     }
 }

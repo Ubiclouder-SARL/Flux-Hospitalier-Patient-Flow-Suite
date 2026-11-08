@@ -11,19 +11,21 @@ import { useTranslation } from 'react-i18next';
 import { api, ApiError } from '../api';
 import type { Bootstrap, CompatRule, ProfileTag } from '../types';
 import { useBedIndex } from '../hooks/useBedIndex';
+import { BrandingTab } from './admin/Branding';
+import { PolicyTab } from './admin/Policy';
 
 interface Props {
   boot: Bootstrap;
   user: { role: string };
 }
 
-type Tab = 'bands' | 'compatibility' | 'users' | 'blocks' | 'audit';
+type Tab = 'branding' | 'policy' | 'bands' | 'compatibility' | 'users' | 'blocks' | 'audit';
 
-const TABS: Tab[] = ['bands', 'compatibility', 'users', 'blocks', 'audit'];
+const TABS: Tab[] = ['branding', 'policy', 'bands', 'compatibility', 'users', 'blocks', 'audit'];
 
 export function AdminPage({ boot, user }: Props) {
   const { t } = useTranslation();
-  const [tab, setTab] = useState<Tab>('bands');
+  const [tab, setTab] = useState<Tab>('branding');
 
   if (user.role !== 'admin') {
     return <div className="empty">{t('check.blockedTitle')}</div>;
@@ -47,6 +49,8 @@ export function AdminPage({ boot, user }: Props) {
         ))}
       </div>
 
+      {tab === 'branding' && <BrandingTab boot={boot} />}
+      {tab === 'policy' && <PolicyTab boot={boot} />}
       {tab === 'bands' && <BandsTab boot={boot} />}
       {tab === 'compatibility' && <CompatibilityTab boot={boot} />}
       {tab === 'users' && <UsersTab />}

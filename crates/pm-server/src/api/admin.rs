@@ -19,6 +19,12 @@ pub fn routes() -> Router<AppState> {
         .route("/bands/{id}", put(update_band).delete(delete_band))
         .route("/bands/validate", post(validate_bands))
         .route("/compatibility", put(set_compatibility))
+        .route("/compat/unit/{unit_id}", put(set_unit_compatibility))
+        .route(
+            "/compat/unit/{unit_id}/{existing}/{incoming}",
+            delete(delete_unit_compatibility),
+        )
+        .route("/compat/hard", put(set_hard_flag))
         .route("/users", get(list_users).post(create_user))
         .route("/blocks", post(create_block))
         .route("/blocks/{id}", delete(delete_block))
@@ -386,6 +392,264 @@ async fn set_compatibility(
         ));
 
     Ok(Json(serde_json::json!({ "ok": true })))
+}
+
+// ---------------------------------------------------------------------------
+// Per-unit compatibility overrides
+// ---------------------------------------------------------------------------
+
+#[derive(Deserialize)]
+pub struct UnitCompatInput {
+    pub existing_tag: String,
+    pub incoming_tag: String,
+    /// `ok`, `warn` or `block`
+    pub verdict: String,
+    /// Why this unit departs from the hospital rule. Required.
+    ///
+    /// Not a formality. A softening with no reason attached is a softening
+    /// nobody can explain two years later, and the whole value of keeping the
+    /// record is that someone can.
+    pub reason: String,
+    #[serde(default)]
+    pub symmetric: bool,
+}
+
+/// Set one unit's override of a compatibility pair.
+///
+/// Refused outright when the pair is a hard floor. Resolution would clamp it
+/// anyway, but refusing here is what stops an admin from saving a rule that
+/// silently does nothing — the worst outcome, because they would believe the
+/// ward runs on their setting when it does not.
+async fn set_unit_compatibility(
+    State(state): State<AppState>,
+    user: AuthUser,
+    Path(unit_id): Path<Uuid>,
+    Json(body): Json<UnitCompatInput>,
+) -> ApiResult<Json<serde_json::Value>> {
+    user.require(Role::Admin)?;
+    ApiError::ensure(
+        matches!(body.verdict.as_str(), "ok" | "warn" | "block"),
+        ApiError::BadRequest,
+        "verdict must be ok, warn or block",
+    )?;
+    ApiError::ensure(
+        !body.reason.trim().is_empty(),
+        ApiError::BadRequest,
+        "a reason is required to override a compatibility rule",
+    )?;
+
+    let unit: Option<(String,)> = sqlx::query_as("SELECT name FROM units WHERE id = $1")
+        .bind(unit_id)
+        .fetch_optional(&state.pool)
+        .await?;
+    let unit_name = ApiError::required(unit, "unit")?.0;
+
+    let global = crate::loader::Snapshot::global_matrix(&state.pool).await?;
+    let asked = parse_verdict(&body.verdict);
+
+    let mut pairs = vec![(body.existing_tag.clone(), body.incoming_tag.clone())];
+    if body.symmetric {
+        pairs.push((body.incoming_tag.clone(), body.existing_tag.clone()));
+    }
+
+    // Check every direction before writing any of them, so a symmetric
+    // request that is legal one way and illegal the other does not leave the
+    // unit half-configured.
+    for (existing, incoming) in &pairs {
+        let floor = global.floor_for(existing, incoming);
+        ApiError::ensure(
+            asked >= floor,
+            ApiError::Conflict,
+            format!(
+                "{existing} + {incoming} is a hard floor at {} for {unit_name}; \
+                 a unit may tighten this rule but not soften it",
+                floor.label()
+            ),
+        )?;
+    }
+
+    let mut tx = state.pool.begin().await?;
+    for (existing, incoming) in &pairs {
+        sqlx::query(
+            "INSERT INTO unit_compatibility
+                 (unit_id, existing_tag, incoming_tag, verdict, reason, updated_by, updated_at)
+             VALUES ($1,$2,$3,$4,$5,$6,now())
+             ON CONFLICT (unit_id, existing_tag, incoming_tag)
+             DO UPDATE SET verdict = EXCLUDED.verdict,
+                         reason = EXCLUDED.reason,
+                         updated_by = EXCLUDED.updated_by,
+                         updated_at = now()",
+        )
+        .bind(unit_id)
+        .bind(existing)
+        .bind(incoming)
+        .bind(&body.verdict)
+        .bind(body.reason.trim())
+        .bind(user.id)
+        .execute(&mut *tx)
+        .await?;
+    }
+    tx.commit().await?;
+
+    crate::audit::record(
+        &state.pool,
+        Some(&user),
+        "compatibility.unit.override",
+        "unit_compatibility",
+        Some(unit_id),
+        serde_json::json!({
+            "unit": unit_name,
+            "existing": body.existing_tag,
+            "incoming": body.incoming_tag,
+            "verdict": body.verdict,
+            "reason": body.reason.trim(),
+            "symmetric": body.symmetric,
+            "direction": if asked_is_softening(&global, &pairs, asked) { "softening" } else { "tightening" },
+        }),
+    )
+    .await;
+
+    state
+        .hub
+        .publish(crate::ws::WsEvent::new(
+            crate::modules::topics::CONFIG_CHANGED,
+            serde_json::json!({}),
+        ));
+
+    Ok(Json(serde_json::json!({ "ok": true })))
+}
+
+async fn delete_unit_compatibility(
+    State(state): State<AppState>,
+    user: AuthUser,
+    Path((unit_id, existing, incoming)): Path<(Uuid, String, String)>,
+) -> ApiResult<Json<serde_json::Value>> {
+    user.require(Role::Admin)?;
+    let res = sqlx::query(
+        "DELETE FROM unit_compatibility
+          WHERE unit_id = $1 AND existing_tag = $2 AND incoming_tag = $3",
+    )
+    .bind(unit_id)
+    .bind(&existing)
+    .bind(&incoming)
+    .execute(&state.pool)
+    .await?;
+
+    crate::audit::record(
+        &state.pool,
+        Some(&user),
+        "compatibility.unit.cleared",
+        "unit_compatibility",
+        Some(unit_id),
+        serde_json::json!({ "existing": existing, "incoming": incoming, "removed": res.rows_affected() }),
+    )
+    .await;
+
+    Ok(Json(serde_json::json!({ "ok": true })))
+}
+
+#[derive(Deserialize)]
+pub struct HardFlagInput {
+    pub existing_tag: String,
+    pub incoming_tag: String,
+    pub hard: bool,
+    #[serde(default)]
+    pub symmetric: bool,
+    /// Why the floor is being raised or lowered. Required either way.
+    pub reason: String,
+}
+
+/// Raise or lower a hard floor.
+///
+/// The floor is the thing that cannot be negotiated from a ward, so the only
+/// place it moves is here, by a hospital-wide admin, with a reason and a
+/// trace. Lowering one is the single most consequential setting in the
+/// application and the audit line is written so it can be found afterwards.
+async fn set_hard_flag(
+    State(state): State<AppState>,
+    user: AuthUser,
+    Json(body): Json<HardFlagInput>,
+) -> ApiResult<Json<serde_json::Value>> {
+    user.require(Role::Admin)?;
+    ApiError::ensure(
+        !body.reason.trim().is_empty(),
+        ApiError::BadRequest,
+        "a reason is required to change a hard floor",
+    )?;
+
+    let pairs = if body.symmetric {
+        vec![
+            (body.existing_tag.clone(), body.incoming_tag.clone()),
+            (body.incoming_tag.clone(), body.existing_tag.clone()),
+        ]
+    } else {
+        vec![(body.existing_tag.clone(), body.incoming_tag.clone())]
+    };
+
+    let mut tx = state.pool.begin().await?;
+    for (existing, incoming) in &pairs {
+        let res = sqlx::query(
+            "UPDATE profile_compatibility SET hard = $3
+              WHERE existing_tag = $1 AND incoming_tag = $2",
+        )
+        .bind(existing)
+        .bind(incoming)
+        .bind(body.hard)
+        .execute(&mut *tx)
+        .await?;
+        ApiError::ensure(
+            res.rows_affected() > 0,
+            ApiError::NotFound,
+            format!("no compatibility rule for {existing} + {incoming}"),
+        )?;
+    }
+    tx.commit().await?;
+
+    crate::audit::record(
+        &state.pool,
+        Some(&user),
+        if body.hard { "compatibility.floor.raised" } else { "compatibility.floor.lowered" },
+        "profile_compatibility",
+        None,
+        serde_json::json!({
+            "existing": body.existing_tag,
+            "incoming": body.incoming_tag,
+            "hard": body.hard,
+            "symmetric": body.symmetric,
+            "reason": body.reason.trim(),
+        }),
+    )
+    .await;
+
+    state
+        .hub
+        .publish(crate::ws::WsEvent::new(
+            crate::modules::topics::CONFIG_CHANGED,
+            serde_json::json!({}),
+        ));
+
+    Ok(Json(serde_json::json!({ "ok": true })))
+}
+
+fn parse_verdict(s: &str) -> pm_core::profiles::Verdict {
+    match s {
+        "block" => pm_core::profiles::Verdict::Block,
+        "warn" => pm_core::profiles::Verdict::Warn,
+        _ => pm_core::profiles::Verdict::Ok,
+    }
+}
+
+/// Whether a set of overrides makes anything safer or merely more permitted.
+/// Only used to label the audit line, so the log reads as intent and not
+/// just as a diff.
+fn asked_is_softening(
+    global: &pm_core::profiles::CompatibilityMatrix,
+    pairs: &[(String, String)],
+    asked: pm_core::profiles::Verdict,
+) -> bool {
+    pairs
+        .iter()
+        .any(|(e, i)| asked < global.verdict(e, i))
 }
 
 // ---------------------------------------------------------------------------

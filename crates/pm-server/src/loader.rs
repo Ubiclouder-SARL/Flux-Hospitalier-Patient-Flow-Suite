@@ -24,6 +24,11 @@ use pm_core::types::CalDate;
 pub struct Snapshot {
     pub bands: BandSet,
     pub matrix: CompatibilityMatrix,
+    /// Per-unit compatibility overrides, keyed by unit.
+    ///
+    /// Held raw rather than pre-resolved: resolution is cheap in memory and
+    /// most snapshots never ask for more than one unit's matrix.
+    pub unit_compat: HashMap<Uuid, Vec<(String, String, Verdict)>>,
     pub weights: GradeWeights,
     pub specialties: HashMap<Uuid, Specialty>,
     pub units: HashMap<Uuid, Unit>,
@@ -50,19 +55,48 @@ impl Snapshot {
         let bands = BandSet::new(band_rows.into_iter().map(Into::into).collect())
             .map_err(|e| sqlx::Error::Configuration(e.to_string().into()))?;
 
-        let compat_rows: Vec<CompatRow> =
-            sqlx::query_as("SELECT existing_tag, incoming_tag, verdict FROM profile_compatibility")
-                .fetch_all(pool)
-                .await?;
+        let compat_rows: Vec<CompatRow> = sqlx::query_as(
+            "SELECT existing_tag, incoming_tag, verdict, hard FROM profile_compatibility",
+        )
+        .fetch_all(pool)
+        .await?;
 
         let mut matrix = CompatibilityMatrix::new();
-        for row in compat_rows {
+        for row in &compat_rows {
             let verdict = match row.verdict.as_str() {
                 "block" => Verdict::Block,
                 "warn" => Verdict::Warn,
                 _ => Verdict::Ok,
             };
-            matrix.set(row.existing_tag, row.incoming_tag, verdict);
+            matrix.set(row.existing_tag.clone(), row.incoming_tag.clone(), verdict);
+        }
+        // Floors are marked after every verdict is in place, because a floor
+        // means "not below *this* verdict" and has to see the final value.
+        for row in compat_rows.iter().filter(|r| r.hard) {
+            matrix.mark_hard(row.existing_tag.clone(), row.incoming_tag.clone());
+        }
+
+        // Every unit's compatibility overrides, in one query. Resolving per
+        // unit at read time keeps this to a single round trip per snapshot;
+        // doing it per unit would multiply Snapshot::load by the number of
+        // wards, and Snapshot::load is on the hot path of nearly everything.
+        let unit_compat_rows: Vec<UnitCompatRow> = sqlx::query_as(
+            "SELECT unit_id, existing_tag, incoming_tag, verdict FROM unit_compatibility",
+        )
+        .fetch_all(pool)
+        .await?;
+
+        let mut unit_compat: HashMap<Uuid, Vec<(String, String, Verdict)>> = HashMap::new();
+        for r in unit_compat_rows {
+            let verdict = match r.verdict.as_str() {
+                "block" => Verdict::Block,
+                "warn" => Verdict::Warn,
+                _ => Verdict::Ok,
+            };
+            unit_compat
+                .entry(r.unit_id)
+                .or_default()
+                .push((r.existing_tag, r.incoming_tag, verdict));
         }
 
         let weights = load_grade_weights(pool).await?;
@@ -120,6 +154,7 @@ impl Snapshot {
         Ok(Self {
             bands,
             matrix,
+            unit_compat,
             weights,
             specialties: specialty_rows.into_iter().map(|r| (r.id, r.into())).collect(),
             units: unit_rows.into_iter().map(|r| (r.id, r.into())).collect(),
@@ -132,10 +167,56 @@ impl Snapshot {
         })
     }
 
-    /// Calendar day containing an instant, used for age lookups.
+    /// The global compatibility matrix on its own, without the rest of the
+    /// hospital.
+    ///
+    /// The admin screens need to know what a unit's override is overriding
+    /// without paying for a full snapshot, and the floor check needs the
+    /// global verdict for a pair it did not load itself.
+    ///
+    /// Errors propagate. Defaulting here would let a missing table read as
+    /// "no compatibility rules", which is the most reassuring possible
+    /// answer to give when nothing is actually being enforced.
+    pub async fn global_matrix(pool: &PgPool) -> Result<CompatibilityMatrix, sqlx::Error> {
+        let rows: Vec<CompatRow> = sqlx::query_as(
+            "SELECT existing_tag, incoming_tag, verdict, hard FROM profile_compatibility",
+        )
+        .fetch_all(pool)
+        .await?;
+
+        let mut m = CompatibilityMatrix::new();
+        for r in &rows {
+            let verdict = match r.verdict.as_str() {
+                "block" => Verdict::Block,
+                "warn" => Verdict::Warn,
+                _ => Verdict::Ok,
+            };
+            m.set(r.existing_tag.clone(), r.incoming_tag.clone(), verdict);
+        }
+        for r in rows.iter().filter(|r| r.hard) {
+            m.mark_hard(r.existing_tag.clone(), r.incoming_tag.clone());
+        }
+        Ok(m)
+    }
+
+/// Calendar day containing an instant, used for age lookups.
     pub fn caldate_of(at: DateTime<Utc>) -> CalDate {
         let d = at.date_naive();
         CalDate::from_ymd(d.year(), d.month(), d.day()).unwrap_or(CalDate::from_ymd(1970, 1, 1).unwrap())
+    }
+
+    /// The compatibility matrix a given unit actually runs on.
+    ///
+    /// Global rules with that unit's overrides layered on, hard floors
+    /// enforced. A unit with no overrides gets the global matrix back, so the
+    /// common path costs one hash lookup.
+    pub fn matrix_for(&self, unit_id: Uuid) -> CompatibilityMatrix {
+        match self.unit_compat.get(&unit_id) {
+            None => self.matrix.clone(),
+            Some(overrides) => {
+                CompatibilityMatrix::resolved_from(&self.matrix, overrides).matrix
+            }
+        }
     }
 
     pub fn band_of_patient(&self, patient: &Patient, at: DateTime<Utc>) -> Option<&AgeBand> {
@@ -455,6 +536,15 @@ impl From<AgeBandRow> for AgeBand {
 
 #[derive(sqlx::FromRow)]
 struct CompatRow {
+    existing_tag: String,
+    incoming_tag: String,
+    verdict: String,
+    hard: bool,
+}
+
+#[derive(sqlx::FromRow)]
+struct UnitCompatRow {
+    unit_id: Uuid,
     existing_tag: String,
     incoming_tag: String,
     verdict: String,
