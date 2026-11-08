@@ -264,6 +264,18 @@ export interface Evaluation {
   checks: CheckView[];
 }
 
+/**
+ * How a patient moves, least supported first. Mirrors `pm_core::mobility` —
+ * the order is the meaning, so a stretcher patient cannot be put in a vehicle
+ * that only carries seated ones.
+ */
+export type MobilityLevel =
+  | 'autonomous'
+  | 'walking_aid'
+  | 'wheelchair'
+  | 'stretcher'
+  | 'bed_transfer';
+
 export interface PatientView {
   id: string;
   external_ref: string;
@@ -275,6 +287,11 @@ export interface PatientView {
   band_code: string | null;
   band_label: string | null;
   specialty_id: string | null;
+  /**
+   * Ordered mobility scale. See `mobility.ts` for the order and what each
+   * level implies for transport and room access.
+   */
+  mobility_level: MobilityLevel;
   profile_tags: string[];
   phone: string | null;
   notes: string | null;
@@ -655,6 +672,12 @@ export interface TransportRequest {
   to_unit: string | null;
   /** For a destination that is not one of our units. */
   destination: string | null;
+  /**
+   * Snapshot of the patient's mobility when the request was raised. Deliberately
+   * not read through to the patient: a request must keep saying what the crew
+   * was told to prepare for, even after the patient's level changes.
+   */
+  mobility_level: MobilityLevel;
   needs_wheelchair: boolean;
   /**
    * Seats the companion party needs, derived from the Accompagnant pattern
