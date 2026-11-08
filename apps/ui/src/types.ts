@@ -557,6 +557,26 @@ export interface WorkOrder {
 }
 
 /**
+ * A photo attached to a maintenance order.
+ *
+ * `stored_name` is generated server-side and is the only thing that can be
+ * used to fetch the bytes; `original_name` is what the phone called it, kept
+ * as a hint for whoever reads the order.
+ */
+export interface WorkOrderPhoto {
+  id: string;
+  stored_name: string;
+  original_name: string;
+  content_type: string;
+  byte_size: number;
+  width: number | null;
+  height: number | null;
+  caption: string | null;
+  uploaded_by: string | null;
+  created_at: string;
+}
+
+/**
  * A recurring maintenance plan. `covers` is how many live assets match it, so
  * someone can see the blast radius of a plan before running it.
  */

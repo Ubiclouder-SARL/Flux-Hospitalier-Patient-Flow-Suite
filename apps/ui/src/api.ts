@@ -39,6 +39,7 @@ import type {
   Lobby,
   VehicleLoad,
   WorkOrder,
+  WorkOrderPhoto,
   BedRequest,
   CatalogItem,
 } from './types';
@@ -67,7 +68,12 @@ export class ApiError extends Error {
 async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
   const headers = new Headers(init.headers);
   headers.set('accept', 'application/json');
-  if (init.body) headers.set('content-type', 'application/json');
+  // FormData must not be given a content-type: the browser has to write the
+  // multipart boundary itself, and overriding it makes the body unreadable
+  // server-side.
+  if (init.body && !(init.body instanceof FormData)) {
+    headers.set('content-type', 'application/json');
+  }
   const token = getToken();
   if (token) headers.set('authorization', `Bearer ${token}`);
 
@@ -239,6 +245,37 @@ export const api = {
       due_at?: string | null;
       assigned_to?: string | null;
     }) => request<WorkOrder>('/api/materiel/workorders', { method: 'POST', body: JSON.stringify(body) }),
+    photos: (orderId: string) =>
+      request<WorkOrderPhoto[]>(`/api/materiel/workorders/${orderId}/photos`),
+    /**
+     * Upload photos for an order.
+     *
+     * Multipart rather than base64 in JSON: four phone photos is ~20 MB, and
+     * base64 would make that 27 MB of text for the server to decode before it
+     * could even look at it.
+     */
+    uploadPhotos: (orderId: string, files: File[]) => {
+      const form = new FormData();
+      files.forEach((f) => form.append('photos', f));
+      return request<WorkOrderPhoto[]>(`/api/materiel/workorders/${orderId}/photos`, {
+        method: 'POST',
+        body: form,
+      });
+    },
+    /**
+     * Fetch a stored photo as an object URL.
+     *
+     * An `<img src>` cannot carry the bearer token, so the bytes are pulled
+     * with the normal auth header and handed to the DOM as a blob URL. The
+     * caller owns the URL and must revoke it when the view goes away.
+     */
+    photoBlobUrl: async (storedName: string): Promise<string> => {
+      const res = await fetch(`/api/materiel/photos/${encodeURIComponent(storedName)}`, {
+        headers: { Authorization: `Bearer ${getToken() ?? ''}` },
+      });
+      if (!res.ok) throw new ApiError(res.status, 'photo_error', `HTTP ${res.status}`);
+      return URL.createObjectURL(await res.blob());
+    },
     setWorkorderStatus: (id: string, status: string, note?: string | null) =>
       request<{ ok: boolean; previous: string; released_bed: string | null; status: string }>(
         `/api/materiel/workorders/${id}/status`,
@@ -330,6 +367,16 @@ export const api = {
       from_unit_id?: string | null;
       to_unit_id?: string | null;
       destination?: string | null;
+      /**
+       * What the crew should prepare for. Omit to take the patient's current
+       * level; pass it to record that this trip differs.
+       */
+      mobility_level?: string | null;
+      /**
+       * Only honoured upward: setting it true raises the level to at least
+       * wheelchair. The server derives the flag from the level, so the two
+       * cannot disagree on the stored row.
+       */
       needs_wheelchair?: boolean;
       companion_seats?: number | null;
     }) => request<TransportRequest>('/api/transports/requests', {

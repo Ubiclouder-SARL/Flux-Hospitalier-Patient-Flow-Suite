@@ -105,6 +105,28 @@ const ICONS: Record<string, ReactNode> = {
       <path d="M17 17h3" />
     </>
   ),
+  // A rollator: the person and the frame they lean on, both needed for the
+  // icon to read as "walks with help" rather than just "walks".
+  walker: (
+    <>
+      <circle cx="9" cy="4" r="2" />
+      <path d="M9 7v4l-1.5 6" />
+      <path d="M9 10.5h4.5M13.5 7.5V17M13.5 7.5H19" />
+      <circle cx="14" cy="19" r="1.6" />
+      <circle cx="18.5" cy="19" r="1.6" />
+    </>
+  ),
+  // A trolley with someone lying on it, as opposed to the `bed` icon's
+  // furniture: the wheels are what make it a transport surface.
+  stretcher: (
+    <>
+      <circle cx="18" cy="8" r="2" />
+      <path d="M2 12h20" />
+      <path d="M5 12v3h13" />
+      <circle cx="8" cy="18.5" r="1.8" />
+      <circle cx="15" cy="18.5" r="1.8" />
+    </>
+  ),
 
   // ---- situation flags ----
   star: <path d="M12 3l2.7 5.8 6.3.6-4.8 4.2 1.4 6.2L12 16.9 6.4 20.4l1.4-6.2L3 9.4l6.3-.6z" />,
