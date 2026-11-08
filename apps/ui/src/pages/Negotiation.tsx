@@ -16,6 +16,7 @@ import { FilterBar } from '../components/FilterBar';
 import { ScopePicker, unitInScope } from '../components/ScopePicker';
 import { SummaryStrip } from '../components/SummaryStrip';
 import type { BedRequest, Bootstrap, PatientView } from '../types';
+import { inputToIso, zonedInputValue } from '../hospitalTime';
 
 interface Props {
   boot: Bootstrap;
@@ -107,6 +108,7 @@ export function NegotiationPage({ boot, user }: Props) {
 
       {showNew && (
         <NewRequest
+          tz={boot.hospital?.timezone}
           onClose={() => setShowNew(false)}
           onCreated={() => {
             setShowNew(false);
@@ -210,9 +212,12 @@ export function NegotiationPage({ boot, user }: Props) {
 }
 
 function NewRequest({
+  tz,
   onClose,
   onCreated,
 }: {
+  /** The hospital's zone: "needed at 15:00" means 15:00 here, not at the browser. */
+  tz?: string;
   onClose: () => void;
   onCreated: () => void;
 }) {
@@ -220,7 +225,7 @@ function NewRequest({
   const [query, setQuery] = useState('');
   const [patients, setPatients] = useState<PatientView[]>([]);
   const [patient, setPatient] = useState<PatientView | null>(null);
-  const [neededAt, setNeededAt] = useState(() => new Date().toISOString().slice(0, 16));
+  const [neededAt, setNeededAt] = useState(() => zonedInputValue(tz));
   const [grade, setGrade] = useState('1');
   const [reason, setReason] = useState('');
   const [busy, setBusy] = useState(false);
@@ -243,7 +248,7 @@ function NewRequest({
     try {
       await api.createRequest({
         patient_id: patient.id,
-        needed_at: new Date(neededAt).toISOString(),
+        needed_at: inputToIso(neededAt, tz),
         required_grade: Number(grade),
         reason: reason || null,
       });

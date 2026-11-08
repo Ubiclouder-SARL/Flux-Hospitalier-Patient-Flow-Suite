@@ -12,6 +12,7 @@ import { api } from '../api';
 import type { AvailabilityResponse, Bootstrap } from '../types';
 import { FilterBar } from '../components/FilterBar';
 import { ScopePicker, scopeUnitIds } from '../components/ScopePicker';
+import { inputToIso, zonedInputValue } from '../hospitalTime';
 
 interface Props {
   boot: Bootstrap;
@@ -20,12 +21,12 @@ interface Props {
 
 export function AvailabilityPage({ boot }: Props) {
   const { t } = useTranslation();
-  const [from, setFrom] = useState(() => new Date().toISOString().slice(0, 16));
-  const [to, setTo] = useState(() => {
-    const d = new Date();
-    d.setDate(d.getDate() + 1);
-    return d.toISOString().slice(0, 16);
-  });
+  // Both ends of the window are hospital wall-clock. Seeding from UTC and
+  // reading back with `new Date()` only agrees when the browser happens to
+  // sit in the hospital's zone.
+  const tz = boot.hospital?.timezone;
+  const [from, setFrom] = useState(() => zonedInputValue(tz));
+  const [to, setTo] = useState(() => zonedInputValue(tz, new Date(Date.now() + 86_400_000)));
   const [scope, setScope] = useState('');
   const [band, setBand] = useState('');
   const [specialtyId, setSpecialtyId] = useState('');
@@ -38,8 +39,8 @@ export function AvailabilityPage({ boot }: Props) {
     try {
       setData(
         await api.availability({
-          from: new Date(from).toISOString(),
-          to: new Date(to).toISOString(),
+          from: inputToIso(from, tz),
+          to: inputToIso(to, tz),
           units: scope ? scopeUnitIds(scope, boot).join(',') : undefined,
           band: band || undefined,
           specialty_id: specialtyId || undefined,
