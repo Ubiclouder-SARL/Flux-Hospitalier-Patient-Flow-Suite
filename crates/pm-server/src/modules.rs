@@ -224,6 +224,8 @@ static SERVICES: ModuleDef = ModuleDef {
     available: true,
     nav: &[
         nav("/services/bookings", "nav.serviceBookings", "service", Role::Viewer),
+        nav("/services/planning", "nav.servicePlanning", "calendar-long", Role::Viewer),
+        nav("/services/providers", "nav.serviceProviders", "users", Role::Viewer),
         nav("/services/rentals", "nav.serviceRentals", "asset", Role::Viewer),
         nav("/services/catalog", "nav.serviceCatalog", "search", Role::Viewer),
     ],

@@ -7,12 +7,14 @@ pub mod forecast;
 pub mod hygiene;
 pub mod materiel;
 pub mod patients;
+pub mod providers;
 pub mod repas;
 pub mod requests;
 pub mod rounds;
 pub mod services;
 pub mod settings;
 pub mod stays;
+pub mod structure;
 pub mod transports;
 pub mod visites;
 

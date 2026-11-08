@@ -83,6 +83,7 @@ async fn wipe(pool: &PgPool) -> Result<(), sqlx::Error> {
                 meal_menus, meal_orders,
                 vehicles, transport_requests,
                 service_items, service_bookings, rental_loans,
+                service_providers, provider_hours,
                 visiting_hours, visits,
                 age_bands, age_band_translations,
                 specialties, specialty_translations,
@@ -663,6 +664,7 @@ async fn seed_module_reference(pool: &PgPool, report: &mut SeedReport) -> Result
     seed_checklists(pool, report).await?;
     seed_rental_pool(pool, report).await?;
     seed_service_catalog(pool, report).await?;
+    seed_providers(pool, report).await?;
     seed_fleet(pool, report).await?;
     seed_visiting_hours(pool, report).await?;
     seed_menus(pool, report).await?;
@@ -897,6 +899,135 @@ async fn seed_service_catalog(pool: &PgPool, report: &mut SeedReport) -> Result<
         n += 1;
     }
     report.note(format!("{} service items", n));
+    Ok(())
+}
+
+/// (key, name, kind, contact, delivered catalogue codes, weekly window)
+///
+/// Windows are `(day_of_week, starts, ends, max_appointments)` with Monday = 0.
+/// The mix is deliberate: a weekday-only barber with a short Friday, a podiatrist
+/// with one afternoon a week, and a chaplain who is always reachable. That is
+/// what a real week looks like, and it is what makes the planning grid say
+/// something — a uniform seven-day window would make every cell identical.
+const PROVIDERS: &[(
+    &str,
+    &str,
+    &str,
+    &str,
+    &[&str],
+    &[(i32, &str, &str, i32)],
+)] = &[
+    (
+        "belle-rive",
+        "Coiffure Belle Rive",
+        "external",
+        "03 83 12 45 67",
+        &["hairdresser"],
+        &[
+            (0, "08:00", "16:00", 5),
+            (1, "08:00", "16:00", 5),
+            (2, "08:00", "16:00", 5),
+            (3, "08:00", "16:00", 5),
+            (4, "08:00", "12:00", 3),
+        ],
+    ),
+    (
+        "institut-manou",
+        "Institut Manou",
+        "external",
+        "03 83 98 76 54",
+        &["manicure"],
+        &[(1, "09:00", "15:00", 6), (3, "09:00", "15:00", 6)],
+    ),
+    (
+        "podologie-est",
+        "Cabinet de Podologie Est",
+        "external",
+        "03 83 22 11 33",
+        &["podiatrist"],
+        &[(2, "10:00", "14:00", 4)],
+    ),
+    (
+        "aumonerie-central",
+        "Aumônerie du Centre Hospitalier",
+        "internal",
+        "poste 4021",
+        &["chaplain"],
+        &[
+            (0, "08:00", "20:00", 8),
+            (1, "08:00", "20:00", 8),
+            (2, "08:00", "20:00", 8),
+            (3, "08:00", "20:00", 8),
+            (4, "08:00", "20:00", 8),
+            (5, "09:00", "18:00", 6),
+            (6, "09:00", "18:00", 6),
+        ],
+    ),
+    (
+        "benevoles-esperance",
+        "Bénévoles Espérance",
+        "external",
+        "benevoles@esperance.asso",
+        &["volunteer"],
+        &[
+            (0, "14:00", "18:00", 10),
+            (2, "14:00", "18:00", 10),
+            (4, "14:00", "18:00", 10),
+        ],
+    ),
+];
+
+async fn seed_providers(pool: &PgPool, report: &mut SeedReport) -> Result<(), String> {
+    let mut n = 0;
+    for (key, name, kind, contact, codes, hours) in PROVIDERS.iter() {
+        let pid = id(&format!("svcprov:{key}"));
+        sqlx::query(
+            "INSERT INTO service_providers (id, name, kind, contact, is_active)
+             VALUES ($1,$2,$3,$4,true)
+             ON CONFLICT (lower(name))
+             DO UPDATE SET kind = EXCLUDED.kind, contact = EXCLUDED.contact, is_active = true",
+        )
+        .bind(pid)
+        .bind(name)
+        .bind(kind)
+        .bind(contact)
+        .execute(pool)
+        .await
+        .map_err(|e| e.to_string())?;
+
+        for code in codes.iter() {
+            sqlx::query(
+                "UPDATE service_items SET provider_id = $1
+                  WHERE code = $2 AND category <> 'rental'",
+            )
+            .bind(pid)
+            .bind(code)
+            .execute(pool)
+            .await
+            .map_err(|e| e.to_string())?;
+        }
+
+        for (dow, starts, ends, max) in hours.iter() {
+            sqlx::query(
+                "INSERT INTO provider_hours (id, provider_id, day_of_week, starts, ends, max_appts)
+                 VALUES ($1,$2,$3,$4,$5,$6)
+                 ON CONFLICT (provider_id, day_of_week)
+                 DO UPDATE SET starts = EXCLUDED.starts, ends = EXCLUDED.ends,
+                             max_appts = EXCLUDED.max_appts",
+            )
+            .bind(id(&format!("svcprov:{key}:{dow}")))
+            .bind(pid)
+            .bind(*dow)
+            .bind(*starts)
+            .bind(*ends)
+            .bind(*max)
+            .execute(pool)
+            .await
+            .map_err(|e| e.to_string())?;
+        }
+        n += 1;
+    }
+    report.note(format!("{} providers", n));
     Ok(())
 }
 

@@ -32,6 +32,9 @@ const MODULE: &str = "services";
 
 pub fn routes() -> Router<AppState> {
     Router::new()
+        // Providers (prestataires), the weekly window and the multi-day series
+        // live in their own file but share this module's prefix and grant.
+        .merge(crate::api::providers::routes())
         .route("/catalog", get(list_catalog).post(create_item))
         .route("/bookings", get(list_bookings).post(create_booking))
         .route("/bookings/{id}/status", post(booking_status))
@@ -236,7 +239,7 @@ async fn list_bookings(
     Ok(Json(rows.into_iter().map(to_booking).collect()))
 }
 
-fn to_booking(r: BookingRow) -> BookingView {
+pub(crate) fn to_booking(r: BookingRow) -> BookingView {
     BookingView {
         id: r.id,
         item_id: r.item_id,
@@ -978,7 +981,7 @@ fn is_number_taken(e: &sqlx::Error) -> bool {
 // ---------------------------------------------------------------------------
 
 #[derive(sqlx::FromRow)]
-struct BookingRow {
+pub(crate) struct BookingRow {
     id: Uuid,
     item_id: Uuid,
     item_label: String,
@@ -996,7 +999,7 @@ struct BookingRow {
     note: Option<String>,
 }
 
-async fn load_booking(pool: &sqlx::PgPool, id: Uuid) -> ApiResult<BookingRow> {
+pub(crate) async fn load_booking(pool: &sqlx::PgPool, id: Uuid) -> ApiResult<BookingRow> {
     let row = sqlx::query_as::<_, BookingRow>(sqlx::AssertSqlSafe(format!(
         "{BOOKING_SELECT} WHERE b.id = $1"
     )))

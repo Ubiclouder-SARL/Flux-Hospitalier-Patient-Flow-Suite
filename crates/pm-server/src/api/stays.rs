@@ -376,6 +376,14 @@ pub struct DischargeBody {
     #[serde(default)]
     pub cleaning_minutes: Option<i64>,
     pub reason: Option<String>,
+    /// Backdate the discharge.
+    ///
+    /// A ward that cleared a bed at 06:40 and only reaches the terminal at
+    /// 09:00 should not have the record say 09:00 — the bed was free at
+    /// 06:40, and every occupancy figure for that morning is wrong by more
+    /// than two hours otherwise. The cleaning block is anchored to the same
+    /// moment so the bed's timeline stays internally consistent.
+    pub at: Option<String>,
 }
 
 async fn discharge(
@@ -396,23 +404,41 @@ async fn discharge(
 
     let mut tx = state.pool.begin().await?;
 
+    // Backdated when the ward says so; otherwise now. Capped at now because a
+    // discharge recorded in the future would show the bed as free while
+    // someone is still lying in it.
+    let when = match body.at.as_ref() {
+        Some(raw) => {
+            let t = parse_time(raw)?;
+            ApiError::ensure(
+                t <= Utc::now() + chrono::Duration::minutes(5),
+                ApiError::BadRequest,
+                "a recorded discharge cannot be in the future",
+            )?;
+            t
+        }
+        None => Utc::now(),
+    };
+
     sqlx::query(
-        "UPDATE stays SET status = 'completed', actual_end = now(), version = version + 1, updated_at = now()
+        "UPDATE stays SET status = 'completed', actual_end = $3, version = version + 1, updated_at = now()
           WHERE id = $1 AND version = $2",
     )
     .bind(id)
     .bind(stay.version)
+    .bind(when)
     .execute(&mut *tx)
     .await?;
 
     sqlx::query(
         "INSERT INTO movements (id, stay_id, patient_id, kind, status, from_bed_id, scheduled_at, executed_at, reason_code)
-         VALUES ($1,$2,$3,'discharge','done',$4,now(),now(),$5)",
+         VALUES ($1,$2,$3,'discharge','done',$4,$5,$5,$6)",
     )
     .bind(Uuid::now_v7())
     .bind(id)
     .bind(stay.patient_id)
     .bind(stay.bed_id)
+    .bind(when)
     .bind(body.reason.clone())
     .execute(&mut *tx)
     .await?;
@@ -428,11 +454,12 @@ async fn discharge(
     if cleaning > 0 {
         sqlx::query(
             "INSERT INTO bed_blocks (id, bed_id, kind, starts_at, ends_at, reason, created_by)
-             VALUES ($1,$2,'cleaning', now(), $3, $4, $5)",
+             VALUES ($1,$2,'cleaning', $3, $4, $5, $6)",
         )
         .bind(Uuid::now_v7())
         .bind(stay.bed_id)
-        .bind(Utc::now() + chrono::Duration::minutes(cleaning))
+        .bind(when)
+        .bind(when + chrono::Duration::minutes(cleaning))
         .bind("post-discharge cleaning")
         .bind(user.id)
         .execute(&mut *tx)

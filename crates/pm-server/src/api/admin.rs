@@ -15,6 +15,10 @@ use crate::state::AppState;
 
 pub fn routes() -> Router<AppState> {
     Router::new()
+        // The hospital's own shape — buildings, pôles, unités, spécialités —
+        // is administration of a different kind from the policy engine, so it
+        // lives in its own file behind the same admin grant.
+        .merge(crate::api::structure::routes())
         .route("/bands", get(list_bands).post(create_band))
         .route("/bands/{id}", put(update_band).delete(delete_band))
         .route("/bands/validate", post(validate_bands))

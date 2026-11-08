@@ -45,6 +45,12 @@ pub fn routes() -> Router<AppState> {
             "/workorders/{id}/photos",
             get(list_photos).post(upload_photos),
         )
+        // The default 2 MB body limit would reject a legitimate 5 MB photo
+        // before the handler ever sees it, so this route carries its own
+        // ceiling: four photos at the per-file cap plus multipart framing.
+        .layer(axum::extract::DefaultBodyLimit::max(
+            uploads::MAX_PHOTOS * uploads::MAX_UPLOAD_BYTES + 64 * 1024,
+        ))
         .route("/photos/{stored}", get(get_photo))
         .route("/plans", get(list_plans).post(create_plan))
         .route("/plans/{id}/run", post(run_plan))

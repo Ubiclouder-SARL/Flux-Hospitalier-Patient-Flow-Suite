@@ -41,6 +41,7 @@ pub const MAX_UPLOAD_BYTES: usize = 5 * 1024 * 1024;
 pub const MAX_EDGE: u32 = 1600;
 
 /// What [`store`] produced, ready to be inserted alongside the order.
+#[derive(Debug)]
 pub struct Stored {
     pub stored_name: String,
     pub content_type: String,
@@ -91,9 +92,15 @@ pub fn store(config: &Config, bytes: &[u8]) -> Result<Stored, ApiError> {
         ApiError::BadRequest("that file is not a JPEG or PNG image".into())
     })?;
 
-    // `thumbnail` only shrinks and keeps the aspect ratio, so a photo that
-    // already fits is re-encoded untouched rather than resampled for nothing.
-    let image = decoded.thumbnail(MAX_EDGE, MAX_EDGE);
+    // `thumbnail` fits the image *into* the box, which means it also upscales
+    // a small one — a 400x300 photo would come back as 1600x1200, blurrier
+    // and several times the size. Only shrink when the source is actually
+    // over the cap.
+    let image = if decoded.width() <= MAX_EDGE && decoded.height() <= MAX_EDGE {
+        decoded
+    } else {
+        decoded.thumbnail(MAX_EDGE, MAX_EDGE)
+    };
     let (width, height) = (image.width(), image.height());
     let rgb = image.to_rgb8();
 
@@ -143,32 +150,102 @@ pub fn read(config: &Config, stored_name: &str) -> Result<Vec<u8>, ApiError> {
 mod tests {
     use super::*;
 
-    #[test]
-    fn only_generated_names_pass_the_shape_check() {
-        let good = format!("{}.jpg", Uuid::now_v7().simple());
-        assert_eq!(good.len(), 36);
+    /// A JPEG of the given size, encoded in memory. Big enough that the
+    /// resize has something real to do.
+    fn jpeg(w: u32, h: u32) -> Vec<u8> {
+        let img = image::RgbImage::from_fn(w, h, |x, y| {
+            image::Rgb([(x % 255) as u8, (y % 255) as u8, 128])
+        });
+        let mut out = Vec::new();
+        image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, 90)
+            .encode(img.as_raw(), w, h, image::ExtendedColorType::Rgb8)
+            .unwrap();
+        out
+    }
 
-        for bad in [
-            "../server.pem",
-            "uploads/secret.jpg",
-            "deadbeef.jpg",
-            "DEADBEEFDEADBEEFDEADBEEFDEADBEEF1234.jpg",
-            "x.jpg",
-            "",
-            "a]b]c]d.jpg",
-        ] {
-            let is_ours = bad.len() == 36
-                && bad.ends_with(".jpg")
-                && bad[..32].bytes().all(|b| b.is_ascii_hexdigit());
-            assert!(!is_ours, "{bad} should not pass");
-        }
+    fn tmp_config(tag: &str) -> Config {
+        let mut c = Config::default();
+        c.data_dir = std::env::temp_dir().join(format!("pm-uploads-test-{tag}"));
+        let _ = std::fs::remove_dir_all(&c.data_dir);
+        c
     }
 
     #[test]
-    fn a_generated_name_passes() {
-        let n = format!("{}.jpg", Uuid::now_v7().simple());
-        assert!(
-            n.len() == 36 && n.ends_with(".jpg") && n[..32].bytes().all(|b| b.is_ascii_hexdigit())
-        );
+    fn a_large_photo_is_resized_to_the_long_edge_cap() {
+        let cfg = tmp_config("resize");
+        let stored = store(&cfg, &jpeg(2400, 1800)).expect("store should accept a 2400x1800 jpeg");
+
+        // Long edge capped, aspect ratio kept.
+        assert_eq!(stored.width, MAX_EDGE as i32);
+        assert_eq!(stored.height, (MAX_EDGE as i32 * 1800 / 2400));
+        assert_eq!(stored.content_type, "image/jpeg");
+        assert!(stored.stored_name.ends_with(".jpg"));
+
+        // And the bytes are actually on disk where we said they would be.
+        let on_disk = std::fs::read(dir(&cfg).join(&stored.stored_name)).expect("file written");
+        assert_eq!(on_disk.len() as i32, stored.byte_size);
+
+        let _ = std::fs::remove_dir_all(&cfg.data_dir);
+    }
+
+    #[test]
+    fn a_small_photo_is_not_upsampled() {
+        let cfg = tmp_config("small");
+        let stored = store(&cfg, &jpeg(400, 300)).expect("store should accept a small jpeg");
+        assert_eq!(stored.width, 400);
+        assert_eq!(stored.height, 300);
+        let _ = std::fs::remove_dir_all(&cfg.data_dir);
+    }
+
+    #[test]
+    fn an_oversized_upload_is_refused_before_decoding() {
+        let cfg = tmp_config("oversize");
+        let bytes = vec![0u8; MAX_UPLOAD_BYTES + 1];
+        let err = store(&cfg, &bytes).unwrap_err();
+        assert!(matches!(err, ApiError::BadRequest(_)));
+        let _ = std::fs::remove_dir_all(&cfg.data_dir);
+    }
+
+    #[test]
+    fn non_image_bytes_are_refused() {
+        let cfg = tmp_config("notimage");
+        // A plausible-looking file that is not a JPEG or PNG.
+        let err = store(&cfg, b"GIF89a not really an image at all").unwrap_err();
+        assert!(matches!(err, ApiError::BadRequest(_)), "got {err:?}");
+        let _ = std::fs::remove_dir_all(&cfg.data_dir);
+    }
+
+    #[test]
+    fn a_stored_photo_reads_back_byte_for_byte() {
+        let cfg = tmp_config("roundtrip");
+        let stored = store(&cfg, &jpeg(900, 600)).unwrap();
+        let read = read(&cfg, &stored.stored_name).unwrap();
+        assert_eq!(read.len(), stored.byte_size as usize);
+        let _ = std::fs::remove_dir_all(&cfg.data_dir);
+    }
+
+    #[test]
+    fn read_refuses_any_name_we_did_not_mint() {
+        let cfg = tmp_config("traversal");
+        std::fs::create_dir_all(dir(&cfg)).unwrap();
+        // Plant a file that a traversal-shaped name would reach if the shape
+        // check were missing.
+        std::fs::write(cfg.data_dir.join("secret.txt"), b"do not read").unwrap();
+
+        for bad in [
+            "../secret.txt",
+            "uploads/secret.txt",
+            "secret.txt",
+            "",
+            "deadbeef.jpg",
+            "DEADBEEFDEADBEEFDEADBEEFDEADBEEF1234.jpg",
+            "a]b]c]d]e]f]g]h]i]j]k]l]m]n]o].jpg",
+        ] {
+            assert!(
+                read(&cfg, bad).is_err(),
+                "{bad} must not be readable"
+            );
+        }
+        let _ = std::fs::remove_dir_all(&cfg.data_dir);
     }
 }
