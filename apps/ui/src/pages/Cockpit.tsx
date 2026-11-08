@@ -174,7 +174,7 @@ export function CockpitPage({ boot, user }: Props) {
           <PrintButton
             doc={() => ({
               title: t('print.beds.title', 'État des lits'),
-              subtitle: `${t('cockpit.occupancy', 'Taux d’occupation')} : ${Math.round((data?.occupancy_rate ?? 0) * 100)} %`,
+              subtitle: `${t('cockpit.occupancy', 'Taux d’occupation')} : ${Math.round(data?.occupancy_rate ?? 0)} %`,
               landscape: true,
               tables: boards.map((unit) => ({
                 heading: `${unit.code} — ${unit.name} · ${t('print.beds.free', { free: unit.totals.free, total: unit.totals.total })}`,

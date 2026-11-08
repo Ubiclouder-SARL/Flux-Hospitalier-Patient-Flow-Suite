@@ -13,7 +13,7 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { api } from '../../api';
-import { PrintButton } from '../../print';
+import { PrintButton, printDate } from '../../print';
 import { useLive } from '../../hooks/useLive';
 import { liveMatcher } from '../../modules';
 import { Icon } from '../../components/Icon';
@@ -102,7 +102,7 @@ export function MealKitchenPage({ boot }: Props) {
           <PrintButton
             doc={() => ({
               title: t('print.kitchen.title', 'Bon de production des repas'),
-              subtitle: `${date} · ${meal ? t(`meal.meal.${meal}`) : t('meal.kitchen.allMeals')}`,
+              subtitle: `${printDate(date)} · ${meal ? t(`meal.meal.${meal}`) : t('meal.kitchen.allMeals')}`,
               fields: [
                 {
                   label: t('meal.kitchen.trays'),
