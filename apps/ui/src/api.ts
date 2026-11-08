@@ -25,6 +25,8 @@ import type {
   MenuOption,
   PatientView,
   PlanningResponse,
+  BulkBookingResult,
+  ProviderView,
   Policy,
   PolicyView,
   PoolLine,
@@ -32,6 +34,8 @@ import type {
   ServiceBooking,
   ServiceLoan,
   StayView,
+  NodeInput,
+  StructureTree,
   TransportBoard,
   TransportRequest,
   Visit,
@@ -444,6 +448,63 @@ export const api = {
         method: 'POST',
         body: JSON.stringify({ status }),
       }),
+    /**
+     * Books one service across a range of hospital days in a single decision.
+     * Days the provider is closed, that are already full, that fall outside the
+     * declared window, or that the patient does not spend in hospital are not
+     * errors — they come back in `skipped` with a reason, so the desk can see
+     * what the week actually looks like rather than being told "no".
+     */
+    bookingsBulk: (body: {
+      item_id: string;
+      patient_id: string;
+      stay_id?: string | null;
+      unit_id?: string | null;
+      from: string;
+      to?: string | null;
+      time: string;
+      weekdays?: number[] | null;
+      note?: string | null;
+    }) =>
+      request<BulkBookingResult>('/api/services/bookings/bulk', {
+        method: 'POST',
+        body: JSON.stringify(body),
+      }),
+    /** Undo a whole multi-day series at once. Cancels only what the caller may see. */
+    cancelSeries: (seriesId: string) =>
+      request<{ ok: boolean; cancelled: number }>(
+        `/api/services/bookings/series/${seriesId}/cancel`,
+        { method: 'POST' },
+      ),
+    providers: () => request<ProviderView[]>('/api/services/providers'),
+    /** Upsert by name: the same name twice updates rather than duplicates. */
+    upsertProvider: (body: {
+      name: string;
+      kind?: 'internal' | 'external';
+      contact?: string | null;
+      is_active?: boolean;
+      service_codes?: string[] | null;
+    }) =>
+      request<ProviderView>('/api/services/providers', {
+        method: 'POST',
+        body: JSON.stringify(body),
+      }),
+    deleteProvider: (id: string) =>
+      request<{ ok: boolean }>(`/api/services/providers/${id}`, { method: 'DELETE' }),
+    setProviderHours: (
+      id: string,
+      body: { day_of_week: number; starts: string; ends: string; max_appts: number },
+    ) =>
+      request<{ id: string; day_of_week: number; starts: string; ends: string; max_appts: number }>(
+        `/api/services/providers/${id}/hours`,
+        { method: 'POST', body: JSON.stringify(body) },
+      ),
+    clearProviderHours: (id: string, dayOfWeek: number) =>
+      request<{ ok: boolean }>(`/api/services/providers/${id}/hours/${dayOfWeek}`, {
+        method: 'DELETE',
+      }),
+    planning: (params: { from?: string; days?: number; unit?: string } = {}) =>
+      request<PlanningResponse>(`/api/services/planning${qs(params)}`),
     loans: (params: { state?: string; unit?: string; stay?: string } = {}) =>
       request<ServiceLoan[]>(`/api/services/loans${qs(params)}`),
     /**
@@ -533,6 +594,66 @@ export const api = {
   },
 
   admin: {
+    /**
+     * The hospital's own shape: hôpital → bâtiment → pôle → unité, plus the
+     * specialty list. Each node carries what hangs off it, so the UI can say
+     * what blocks a deletion in the viewer's own language instead of
+     * reading a sentence the server wrote.
+     */
+    structure: () => request<StructureTree>('/api/admin/structure'),
+    updateHospital: (id: string, body: { name: string; timezone: string }) =>
+      request<{ ok: boolean }>(`/api/admin/structure/hospital/${id}`, {
+        method: 'PUT',
+        body: JSON.stringify(body),
+      }),
+    createBuilding: (body: NodeInput) =>
+      request<{ ok: boolean; id: string }>('/api/admin/structure/buildings', {
+        method: 'POST',
+        body: JSON.stringify(body),
+      }),
+    updateBuilding: (id: string, body: NodeInput) =>
+      request<{ ok: boolean; id: string }>(`/api/admin/structure/buildings/${id}`, {
+        method: 'PUT',
+        body: JSON.stringify(body),
+      }),
+    deleteBuilding: (id: string) =>
+      request<{ ok: boolean }>(`/api/admin/structure/buildings/${id}`, { method: 'DELETE' }),
+    createPole: (body: NodeInput) =>
+      request<{ ok: boolean; id: string }>('/api/admin/structure/poles', {
+        method: 'POST',
+        body: JSON.stringify(body),
+      }),
+    updatePole: (id: string, body: NodeInput) =>
+      request<{ ok: boolean; id: string }>(`/api/admin/structure/poles/${id}`, {
+        method: 'PUT',
+        body: JSON.stringify(body),
+      }),
+    deletePole: (id: string) =>
+      request<{ ok: boolean }>(`/api/admin/structure/poles/${id}`, { method: 'DELETE' }),
+    createUnit: (body: NodeInput) =>
+      request<{ ok: boolean; id: string }>('/api/admin/structure/units', {
+        method: 'POST',
+        body: JSON.stringify(body),
+      }),
+    updateUnit: (id: string, body: NodeInput) =>
+      request<{ ok: boolean; id: string }>(`/api/admin/structure/units/${id}`, {
+        method: 'PUT',
+        body: JSON.stringify(body),
+      }),
+    deleteUnit: (id: string) =>
+      request<{ ok: boolean }>(`/api/admin/structure/units/${id}`, { method: 'DELETE' }),
+    createSpecialty: (body: NodeInput) =>
+      request<{ ok: boolean; id: string }>('/api/admin/structure/specialties', {
+        method: 'POST',
+        body: JSON.stringify(body),
+      }),
+    updateSpecialty: (id: string, body: NodeInput) =>
+      request<{ ok: boolean; id: string }>(`/api/admin/structure/specialties/${id}`, {
+        method: 'PUT',
+        body: JSON.stringify(body),
+      }),
+    deleteSpecialty: (id: string) =>
+      request<{ ok: boolean }>(`/api/admin/structure/specialties/${id}`, { method: 'DELETE' }),
     bands: () => request<unknown[]>('/api/admin/bands'),
     createBand: (body: Record<string, unknown>) =>
       request<unknown>('/api/admin/bands', { method: 'POST', body: JSON.stringify(body) }),

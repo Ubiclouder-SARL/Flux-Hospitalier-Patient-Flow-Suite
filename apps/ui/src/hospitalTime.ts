@@ -81,6 +81,21 @@ export function zonedIso(date: string, time: string, tz?: string): string {
   return new Date(guess - (wallAtGuess - guess)).toISOString();
 }
 
+/**
+ * A `datetime-local` value read back as a hospital-zone instant.
+ *
+ * The field holds "YYYY-MM-DDTHH:mm" with no zone in it, and `new Date(v)`
+ * resolves that against the browser. Seeding the field with the hospital's
+ * wall clock and then reading it with `new Date()` is only correct while the
+ * browser happens to sit in the same zone — which is exactly the case that
+ * looks fine in testing and breaks for the person dialling in from elsewhere.
+ */
+export function inputToIso(value: string, tz?: string): string {
+  if (!value) return value;
+  const [date, rest = ''] = value.split('T');
+  return zonedIso(date, rest.slice(0, 5) || '00:00', tz);
+}
+
 /** The hospital-local "HH:00" bucket an instant falls into. */
 export function hourInZone(iso: string, tz?: string): string {
   const h = new Intl.DateTimeFormat('en-GB', {
@@ -100,4 +115,32 @@ export function timeInZone(iso: string, tz?: string): string {
     minute: '2-digit',
     hour12: false,
   }).format(new Date(iso));
+}
+
+/**
+ * What to put in a `datetime-local` input so the field shows the hospital's
+ * wall clock.
+ *
+ * A `datetime-local` value is wall-clock time with no zone attached, and the
+ * browser reads it back in the *browser's* zone. Seeding it from
+ * `toISOString()` therefore writes UTC into a field the operator reads as
+ * local, and `new Date(that)` converts it again — so the stored instant is
+ * off by the browser's offset. West of Greenwich, a backdated entry meant
+ * for ten minutes ago lands in the future, which is the one thing a
+ * backdated admission cannot be.
+ */
+export function zonedInputValue(tz?: string, at: Date = new Date()): string {
+  const parts = new Intl.DateTimeFormat('en-CA', {
+    timeZone: tz || 'UTC',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+    hour12: false,
+  }).formatToParts(at);
+  const get = (type: string) => parts.find((p) => p.type === type)?.value ?? '00';
+  // `hour12: false` can still hand back "24" at midnight in some engines.
+  const hh = get('hour') === '24' ? '00' : get('hour');
+  return `${get('year')}-${get('month')}-${get('day')}T${hh}:${get('minute')}`;
 }

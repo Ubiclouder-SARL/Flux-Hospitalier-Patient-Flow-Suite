@@ -952,6 +952,33 @@ a {
   color: #fff;
 }
 
+/* Mobility reads as a ladder, so the pill stays quiet until the level needs
+   more than a seat. The lying levels pick up colour: a dispatcher scanning a
+   queue should catch them without reading the words. Translucent backgrounds
+   so the same rule works on the light and dark surfaces. */
+.mobility-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3rem;
+  font-size: 0.72rem;
+  font-weight: 600;
+  padding: 0.12rem 0.5rem;
+  border-radius: 999px;
+  background: var(--surface-2);
+  white-space: nowrap;
+}
+
+.mobility-badge.mobility-wheelchair {
+  background: rgba(2, 132, 199, 0.14);
+  color: var(--severity-info);
+}
+
+.mobility-badge.mobility-stretcher,
+.mobility-badge.mobility-bed_transfer {
+  background: rgba(217, 119, 6, 0.16);
+  color: var(--severity-warn);
+}
+
 /* ---- tables ---- */
 
 table {
@@ -3868,3 +3895,226 @@ button.ghost.small:hover {
 .brandmark-lg .brandmark-tag {
   font-size: 0.85rem;
 }
+
+/* Providers registry */
+.provider-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.4rem;
+  width: 100%;
+  padding: 0.55rem 0.7rem;
+  text-align: left;
+  background: transparent;
+  border: 1px solid transparent;
+  border-bottom-color: var(--border);
+  border-radius: 0;
+}
+.provider-row:last-child {
+  border-bottom-color: transparent;
+}
+.provider-row:hover:not(:disabled) {
+  background: var(--surface-2);
+}
+.provider-row.selected {
+  border-color: var(--accent);
+  background: var(--surface-2);
+}
+.provider-row.retired {
+  opacity: 0.6;
+}
+.provider-name {
+  font-weight: 700;
+  margin-right: 0.2rem;
+}
+.week-form-actions {
+  display: flex;
+  gap: 0.4rem;
+  margin-top: 0.45rem;
+}
+
+/* Multi-day booking */
+/* The weekday row is a filter you press, not a list you read: unselected days
+   are visibly dimmed so "every day" and "Tuesday and Thursday" cannot look
+   the same at a glance. */
+.weekday-chips {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.35rem;
+  margin-top: 0.6rem;
+}
+.weekday-chips-label {
+  font-size: 0.72rem;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--text-muted);
+  margin-right: 0.15rem;
+}
+.chip.selectable {
+  cursor: pointer;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--text-muted);
+  font-size: 0.72rem;
+  padding: 0.18rem 0.5rem;
+}
+.chip.selectable:hover {
+  border-color: var(--accent);
+}
+.chip.selectable.on {
+  border-color: var(--accent);
+  background: #e6f2f0;
+  color: var(--accent);
+  font-weight: 600;
+}
+.chip.warn {
+  background: #fef3c7;
+  color: #92400e;
+  font-weight: 600;
+}
+.form-hint {
+  margin: 0.5rem 0 0;
+  font-size: 0.82rem;
+  color: var(--text-muted);
+}
+.skipped-days {
+  margin-top: 0.75rem;
+  border-top: 1px dashed var(--border);
+  padding-top: 0.6rem;
+}
+.skipped-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  font-weight: 700;
+  font-size: 0.86rem;
+}
+.skipped-days ul {
+  margin: 0.45rem 0 0;
+  padding-left: 1.1rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.2rem;
+  font-size: 0.85rem;
+}
+
+/* Weekly provider planning */
+/* The grid borrows `.gantt-wrap`'s sticky first column; these rules only
+   size the day cells, `.closed` after `.today` so a closed day stays closed. */
+.planning-day {
+  min-width: 150px;
+  vertical-align: top;
+  padding: 0.45rem 0.55rem;
+  font-size: 0.74rem;
+}
+.planning-day.today {
+  background: var(--bed-free-bg);
+}
+.planning-day.closed {
+  background: var(--surface-2);
+  color: var(--text-muted);
+  border-left: 2px dashed var(--bed-blocked);
+}
+.planning-day-label {
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
+  color: var(--text-muted);
+}
+.planning-window {
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  color: var(--bed-free);
+}
+.planning-load {
+  font-variant-numeric: tabular-nums;
+  color: var(--text-muted);
+  margin-bottom: 0.25rem;
+}
+.planning-services {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.2rem;
+  margin-top: 0.25rem;
+}
+.planning-appts {
+  list-style: none;
+  margin: 0.3rem 0 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 0.22rem;
+}
+.planning-appt-time {
+  font-variant-numeric: tabular-nums;
+  font-weight: 600;
+}
+.planning-book {
+  margin-top: 0.35rem;
+}
+.chip.free {
+  background: var(--bed-free-bg);
+  color: var(--bed-free);
+  font-weight: 600;
+}
+
+/* Structure tree */
+/* A tree row is a flex line, not a table row: the depth indent has to survive
+   the count chips wrapping, and a table can only indent by spending a column. */
+.struct-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.4rem;
+  padding: 0.45rem 0.5rem;
+  border-bottom: 1px solid var(--border);
+}
+
+.struct-row.editing {
+  background: var(--surface-2);
+  box-shadow: inset 3px 0 0 var(--accent);
+}
+
+.struct-row.retired {
+  opacity: 0.65;
+}
+
+.struct-name {
+  font-weight: 700;
+}
+
+.struct-caret {
+  width: 1.1rem;
+  padding: 0;
+  border: none;
+  background: transparent;
+  color: var(--text-muted);
+  font-size: 0.75rem;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.struct-actions {
+  margin-left: auto;
+  display: flex;
+  align-items: center;
+  gap: 0.35rem;
+}
+
+.struct-editor {
+  padding: 0.7rem 0.6rem 0.8rem;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--surface-2);
+  margin-top: 0.25rem;
+}
+
+.struct-checks {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.3rem 0.9rem;
+  margin-top: 0.35rem;
+}
+

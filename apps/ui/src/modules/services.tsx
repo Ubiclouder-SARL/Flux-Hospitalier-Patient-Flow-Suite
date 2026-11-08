@@ -6,6 +6,8 @@
  */
 import { Navigate, Route, Routes } from 'react-router-dom';
 import { ServiceBookingsPage } from '../pages/service/Bookings';
+import { ServicePlanningPage } from '../pages/service/Planning';
+import { ServiceProvidersPage } from '../pages/service/Providers';
 import { ServiceRentalsPage } from '../pages/service/Rentals';
 import { ServiceCatalogPage } from '../pages/service/Catalog';
 import type { ModulePageProps } from './index';
@@ -15,6 +17,8 @@ export function ServicesModule({ boot, user }: ModulePageProps) {
     <Routes>
       <Route index element={<Navigate to="bookings" replace />} />
       <Route path="bookings" element={<ServiceBookingsPage boot={boot} user={user} />} />
+      <Route path="planning" element={<ServicePlanningPage boot={boot} user={user} />} />
+      <Route path="providers" element={<ServiceProvidersPage boot={boot} user={user} />} />
       <Route path="rentals" element={<ServiceRentalsPage boot={boot} user={user} />} />
       <Route path="catalog" element={<ServiceCatalogPage boot={boot} user={user} />} />
       <Route path="*" element={<Navigate to="bookings" replace />} />

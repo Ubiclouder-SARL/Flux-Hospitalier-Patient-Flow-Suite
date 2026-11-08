@@ -13,15 +13,26 @@ import type { Bootstrap, CompatRule, ProfileTag } from '../types';
 import { useBedIndex } from '../hooks/useBedIndex';
 import { BrandingTab } from './admin/Branding';
 import { PolicyTab } from './admin/Policy';
+import { StructureTab } from './admin/Structure';
+import { inputToIso, zonedInputValue } from '../hospitalTime';
 
 interface Props {
   boot: Bootstrap;
   user: { role: string };
 }
 
-type Tab = 'branding' | 'policy' | 'bands' | 'compatibility' | 'users' | 'blocks' | 'audit';
+type Tab = 'branding' | 'policy' | 'structure' | 'bands' | 'compatibility' | 'users' | 'blocks' | 'audit';
 
-const TABS: Tab[] = ['branding', 'policy', 'bands', 'compatibility', 'users', 'blocks', 'audit'];
+const TABS: Tab[] = [
+  'branding',
+  'policy',
+  'structure',
+  'bands',
+  'compatibility',
+  'users',
+  'blocks',
+  'audit',
+];
 
 export function AdminPage({ boot, user }: Props) {
   const { t } = useTranslation();
@@ -51,10 +62,11 @@ export function AdminPage({ boot, user }: Props) {
 
       {tab === 'branding' && <BrandingTab boot={boot} />}
       {tab === 'policy' && <PolicyTab boot={boot} />}
+      {tab === 'structure' && <StructureTab boot={boot} />}
       {tab === 'bands' && <BandsTab boot={boot} />}
       {tab === 'compatibility' && <CompatibilityTab boot={boot} />}
       {tab === 'users' && <UsersTab />}
-      {tab === 'blocks' && <BlocksTab />}
+      {tab === 'blocks' && <BlocksTab boot={boot} />}
       {tab === 'audit' && <AuditTab />}
     </>
   );
@@ -337,12 +349,14 @@ function UsersTab() {
   );
 }
 
-function BlocksTab() {
+function BlocksTab({ boot }: { boot: Bootstrap }) {
   const { t } = useTranslation();
   const { all: allBeds } = useBedIndex();
   const [kind, setKind] = useState('maintenance');
   const [bedId, setBedId] = useState('');
-  const [starts, setStarts] = useState(() => new Date().toISOString().slice(0, 16));
+  // A block that starts at the hospital's "now", not the browser's or UTC's.
+  const tz = boot.hospital?.timezone;
+  const [starts, setStarts] = useState(() => zonedInputValue(tz));
   const [ends, setEnds] = useState('');
   const [reason, setReason] = useState('');
   const [error, setError] = useState<string | null>(null);
@@ -359,7 +373,7 @@ function BlocksTab() {
       const res = await api.admin.createBlock({
         bed_id: bedId,
         kind,
-        starts_at: new Date(starts).toISOString(),
+        starts_at: inputToIso(starts, tz),
         ends_at: ends ? new Date(ends).toISOString() : null,
         reason: reason || null,
       });

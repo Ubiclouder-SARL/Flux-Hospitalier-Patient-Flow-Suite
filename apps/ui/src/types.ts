@@ -70,6 +70,61 @@ export interface Band {
   labels: Record<string, string>;
 }
 
+/**
+ * What hangs off a structure node. The categories come back separately
+ * rather than as one "in use" flag so the UI can name what blocks a
+ * deletion in the viewer's own language.
+ */
+export interface NodeCounts {
+  /** Direct children: poles under a building, units under a pole, rooms under a unit. */
+  children: number;
+  beds: number;
+  stays: number;
+  /** Units naming this specialty, as primary or as an allowed overflow. */
+  unit_links: number;
+}
+
+/** One node of the hospital tree, or one specialty. */
+export interface StructureNode {
+  id: string;
+  code: string;
+  name: string;
+  sort_order: number;
+  is_active: boolean;
+  counts: NodeCounts;
+  /** False while anything hangs off the node. */
+  deletable: boolean;
+  color?: string | null;
+  parent_id?: string | null;
+  primary_specialty_id?: string | null;
+  allowed_overflow_specialty_ids?: string[];
+  allowed_band_codes?: string[] | null;
+  labels?: Record<string, string>;
+  children_nodes: StructureNode[];
+}
+
+export interface StructureTree {
+  hospital: StructureNode;
+  specialties: StructureNode[];
+}
+
+/**
+ * The write shape for every level. `code` is read on create and ignored
+ * afterwards — a code is an identifier, not a label.
+ */
+export interface NodeInput {
+  code?: string;
+  name: string;
+  parent_id?: string | null;
+  color?: string | null;
+  sort_order?: number | null;
+  is_active?: boolean | null;
+  primary_specialty_id?: string | null;
+  allowed_overflow_specialty_ids?: string[] | null;
+  allowed_band_codes?: string[] | null;
+  labels?: Record<string, string> | null;
+}
+
 export interface Specialty {
   id: string;
   code: string;
@@ -780,6 +835,97 @@ export interface ServiceBooking {
   scheduled_at: string;
   status: BookingStatus;
   note: string | null;
+}
+
+/**
+ * A named provider (prestataire): the company or person who actually shows up.
+ * Delivers one or more catalogue lines, and owns a weekly window with a hard
+ * daily ceiling. A provider with no declared hours is not gated — the window
+ * only binds once somebody writes it down.
+ */
+export interface ProviderService {
+  id: string;
+  code: string;
+  label: string;
+  category: string;
+  duration_min: number;
+}
+
+/** One declared weekday window. `day_of_week` is 0 = Monday. */
+export interface ProviderHour {
+  id: string;
+  day_of_week: number;
+  starts: string;
+  ends: string;
+  max_appts: number;
+}
+
+export interface ProviderView {
+  id: string;
+  name: string;
+  kind: 'internal' | 'external';
+  contact: string | null;
+  is_active: boolean;
+  services: ProviderService[];
+  hours: ProviderHour[];
+}
+
+/** One appointment inside a planning cell. */
+export interface PlanningAppt {
+  id: string;
+  time: string;
+  patient_name: string;
+  unit_id: string | null;
+  unit_name: string | null;
+  item_label: string;
+  status: BookingStatus;
+}
+
+/**
+ * One provider-day of the grid.
+ *
+ * `booked` is the capacity truth and is never scope-filtered; `listed` is what
+ * the viewer's périmètre exposes. They can differ, which is why the grid says
+ * "hors périmètre" instead of showing a day emptier than it is.
+ */
+export interface PlanningDay {
+  date: string;
+  weekday: number;
+  open: boolean;
+  starts: string | null;
+  ends: string | null;
+  max: number | null;
+  booked: number;
+  listed: PlanningAppt[];
+}
+
+export interface PlanningProvider {
+  id: string;
+  name: string;
+  kind: 'internal' | 'external';
+  is_active: boolean;
+  services: string[];
+  days: PlanningDay[];
+}
+
+export interface PlanningResponse {
+  from: string;
+  days: number;
+  timezone: string;
+  providers: PlanningProvider[];
+}
+
+/** Why one day of a multi-day request did not become a booking. */
+export interface SkippedDay {
+  date: string;
+  weekday: number;
+  reason: 'closed' | 'outside_hours' | 'full' | 'duplicate' | 'not_present';
+}
+
+export interface BulkBookingResult {
+  series_id: string;
+  created: ServiceBooking[];
+  skipped: SkippedDay[];
 }
 
 /**
