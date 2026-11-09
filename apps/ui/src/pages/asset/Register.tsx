@@ -12,14 +12,26 @@
  */
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { api } from '../../api';
+import { api, ApiError } from '../../api';
 import { useLive } from '../../hooks/useLive';
 import { liveMatcher } from '../../modules';
 import { Icon } from '../../components/Icon';
 import { FilterBar } from '../../components/FilterBar';
 import { ScopePicker, unitInScope } from '../../components/ScopePicker';
 import { SummaryStrip } from '../../components/SummaryStrip';
-import type { Asset, Bootstrap } from '../../types';
+import type { Asset, AssetStatus, Bootstrap } from '../../types';
+
+/**
+ * The five the database allows, in the order a technician reads them:
+ * working, broken, being fixed, on loan, finished.
+ */
+const STATUSES: AssetStatus[] = [
+  'in_service',
+  'out_of_service',
+  'in_repair',
+  'loaned',
+  'retired',
+];
 
 interface Props {
   boot: Bootstrap;
@@ -35,6 +47,8 @@ export function AssetRegisterPage({ boot }: Props) {
   const [rentableOnly, setRentableOnly] = useState(false);
   const [scope, setScope] = useState('');
   const [error, setError] = useState<string | null>(null);
+  const [editing, setEditing] = useState<Asset | null>(null);
+  const [savedNote, setSavedNote] = useState<string | null>(null);
 
   const load = useCallback(async () => {
     try {
@@ -73,10 +87,12 @@ export function AssetRegisterPage({ boot }: Props) {
   );
 
   const counts = useMemo(() => {
-    const c = { in_service: 0, maintenance: 0, withOrders: 0 };
+    const c = { in_service: 0, unavailable: 0, withOrders: 0 };
     for (const a of visible) {
       if (a.status === 'in_service') c.in_service += 1;
-      else if (a.status === 'maintenance') c.maintenance += 1;
+      // Out of service, in repair and on loan all mean the same thing to
+      // someone looking for a working fridge: not available right now.
+      else if (a.status !== 'retired') c.unavailable += 1;
       if (a.open_orders > 0) c.withOrders += 1;
     }
     return c;
@@ -89,6 +105,7 @@ export function AssetRegisterPage({ boot }: Props) {
       </div>
 
       {error && <p className="error-text">{error}</p>}
+      {savedNote && <p className="save-note">{savedNote}</p>}
 
       <FilterBar onRefresh={() => void load()}>
         <div className="filter-group search-group">
@@ -115,7 +132,7 @@ export function AssetRegisterPage({ boot }: Props) {
           <label htmlFor="asset-status">{t('asset.register.status')}</label>
           <select id="asset-status" value={status} onChange={(e) => setStatus(e.target.value)}>
             <option value="">{t('common.all')}</option>
-            {['in_service', 'maintenance', 'retired'].map((s) => (
+            {STATUSES.map((s) => (
               <option key={s} value={s}>
                 {t(`asset.assetStatus.${s}`)}
               </option>
@@ -138,7 +155,11 @@ export function AssetRegisterPage({ boot }: Props) {
       <SummaryStrip
         stats={[
           { value: counts.in_service, label: t('asset.assetStatus.in_service') },
-          { value: counts.maintenance, label: t('asset.assetStatus.maintenance') },
+          {
+            value: counts.unavailable,
+            label: t('asset.register.unavailable'),
+            tone: counts.unavailable > 0 ? 'warn' : 'default',
+          },
           {
             value: counts.withOrders,
             label: t('asset.register.openOrders'),
@@ -169,6 +190,7 @@ export function AssetRegisterPage({ boot }: Props) {
                 <th>{t('asset.register.serial')}</th>
                 <th>{t('asset.register.status')}</th>
                 <th>{t('asset.register.openOrders')}</th>
+                <th aria-label={t('common.actions')} />
               </tr>
             </thead>
             <tbody>
@@ -187,15 +209,241 @@ export function AssetRegisterPage({ boot }: Props) {
                   </td>
                   <td className="muted">{a.serial ?? '—'}</td>
                   <td>
-                    <span className={`asset-status ${a.status}`}>{t(`asset.assetStatus.${a.status}`)}</span>
+                    <span className={`asset-status ${a.status}`}>
+                      {t(`asset.assetStatus.${a.status}`)}
+                    </span>
                   </td>
                   <td className={a.open_orders > 0 ? 'late' : 'muted'}>{a.open_orders}</td>
+                  <td className="row-actions">
+                    <button className="ghost" onClick={() => setEditing(a)}>
+                      {t('common.edit')}
+                    </button>
+                  </td>
                 </tr>
               ))}
             </tbody>
           </table>
         )}
       </div>
+
+      {editing && (
+        <AssetEditor
+          boot={boot}
+          asset={editing}
+          onClose={() => setEditing(null)}
+          onSaved={(saved) => {
+            setEditing(null);
+            setSavedNote(t('asset.editor.saved', { label: saved.label }));
+            void load();
+          }}
+        />
+      )}
     </>
+  );
+}
+
+/**
+ * Editing one asset.
+ *
+ * Every nullable field here is genuinely clearable, because the server now
+ * distinguishes `null` from absent. An emptied box is sent as `null`, which
+ * is the verb for "take that away" — the alternative, sending `""`, would
+ * store an empty string in a column that should read nothing.
+ *
+ * The bed slot can be freed but not filled from here. Filling it means
+ * knowing which beds exist and which are free, which is the bed register's
+ * job and needs a list this module's caller is not necessarily allowed to
+ * see. Clearing is the operation that matters at a desk: the kit came out of
+ * the room and the register has to stop saying it is in there.
+ */
+function AssetEditor({
+  boot,
+  asset,
+  onClose,
+  onSaved,
+}: {
+  boot: Bootstrap;
+  asset: Asset;
+  onClose: () => void;
+  onSaved: (saved: Asset) => void;
+}) {
+  const { t } = useTranslation();
+  const [label, setLabel] = useState(asset.label);
+  const [serial, setSerial] = useState(asset.serial ?? '');
+  const [vendor, setVendor] = useState(asset.vendor ?? '');
+  const [model, setModel] = useState(asset.model ?? '');
+  const [status, setStatus] = useState<AssetStatus>((asset.status as AssetStatus) ?? 'in_service');
+  const [unitId, setUnitId] = useState(asset.unit_id ?? '');
+  const [rentable, setRentable] = useState(asset.rentable);
+  const [notes, setNotes] = useState(asset.notes ?? '');
+  const [freeTheBed, setFreeTheBed] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  const installed = !!asset.bed_id && !freeTheBed;
+
+  const units = useMemo(
+    () => [...boot.units].sort((a, b) => a.name.localeCompare(b.name)),
+    [boot.units],
+  );
+
+  const canSave = label.trim() !== '';
+
+  // Retiring is not a label change. The server cancels every open, in-progress
+  // and blocked order on the asset when it goes retired, because an order to
+  // fix something that has left the building cannot be completed. Saying so
+  // before the click is the difference between a deliberate decision and a
+  // surprise discovered afterwards.
+  const retiring = status === 'retired' && asset.status !== 'retired';
+  const willCancel = retiring && asset.open_orders > 0;
+
+  async function save() {
+    if (!canSave) return;
+    setBusy(true);
+    setError(null);
+    try {
+      const saved = await api.materiel.updateAsset(asset.id, {
+        label: label.trim(),
+        serial: serial.trim() || null,
+        vendor: vendor.trim() || null,
+        model: model.trim() || null,
+        status,
+        rentable,
+        notes: notes.trim() || null,
+        // A bed-installed asset keeps resolving its location through the bed;
+        // writing a unit onto it as well would put two answers in one row.
+        unit_id: installed ? null : unitId || null,
+        bed_id: freeTheBed ? null : asset.bed_id,
+      });
+      onSaved(saved);
+    } catch (e) {
+      setError(e instanceof ApiError ? e.message : String(e));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <div className="modal-backdrop" role="dialog" aria-modal="true" onClick={onClose}>
+      <div className="modal" onClick={(e) => e.stopPropagation()}>
+        <div className="modal-head">
+          <h2>
+            {t('asset.editor.title')} — {asset.label}
+          </h2>
+        </div>
+        <div className="modal-body stack">
+          {error && <p className="error-text">{error}</p>}
+
+          {willCancel && (
+            <p className="warn-text">
+              {t('asset.editor.retireWarning', { count: asset.open_orders })}
+            </p>
+          )}
+
+          <div className="grid-controls">
+            <div>
+              <label htmlFor="ae-label">{t('asset.register.label')}</label>
+              <input id="ae-label" value={label} onChange={(e) => setLabel(e.target.value)} />
+            </div>
+            <div>
+              <label htmlFor="ae-kind">{t('asset.register.kind')}</label>
+              {/* The kind is what the compatibility and plan rules key on.
+                  Changing it on a live asset would silently re-file it under
+                  a different set of rules, so it is read here, not typed. */}
+              <input id="ae-kind" value={asset.kind} disabled />
+            </div>
+            <div>
+              <label htmlFor="ae-status">{t('asset.register.status')}</label>
+              <select
+                id="ae-status"
+                value={status}
+                disabled={busy}
+                onChange={(e) => setStatus(e.target.value as AssetStatus)}
+              >
+                {STATUSES.map((s) => (
+                  <option key={s} value={s}>
+                    {t(`asset.assetStatus.${s}`)}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div>
+              <label htmlFor="ae-serial">{t('asset.register.serial')}</label>
+              <input
+                id="ae-serial"
+                value={serial}
+                placeholder={t('asset.editor.clearHint')}
+                onChange={(e) => setSerial(e.target.value)}
+              />
+            </div>
+            <div>
+              <label htmlFor="ae-vendor">{t('asset.editor.vendor')}</label>
+              <input id="ae-vendor" value={vendor} onChange={(e) => setVendor(e.target.value)} />
+            </div>
+            <div>
+              <label htmlFor="ae-model">{t('asset.editor.model')}</label>
+              <input id="ae-model" value={model} onChange={(e) => setModel(e.target.value)} />
+            </div>
+            <div>
+              <label htmlFor="ae-unit">{t('asset.editor.unit')}</label>
+              <select
+                id="ae-unit"
+                value={installed ? '' : unitId}
+                disabled={installed || busy}
+                onChange={(e) => setUnitId(e.target.value)}
+              >
+                <option value="">{t('common.none')}</option>
+                {units.map((u) => (
+                  <option key={u.id} value={u.id}>
+                    {u.name}
+                  </option>
+                ))}
+              </select>
+              {installed && (
+                <p className="field-hint">{t('asset.editor.unitThroughBed')}</p>
+              )}
+            </div>
+            <div>
+              <label>{t('asset.register.rentable')}</label>
+              <label className="checkbox-line">
+                <input type="checkbox" checked={rentable} onChange={(e) => setRentable(e.target.checked)} />{' '}
+                {t('asset.editor.rentableYes')}
+              </label>
+            </div>
+          </div>
+
+          <div>
+            <label htmlFor="ae-notes">{t('asset.editor.notes')}</label>
+            <textarea
+              id="ae-notes"
+              rows={3}
+              value={notes}
+              placeholder={t('asset.editor.clearHint')}
+              onChange={(e) => setNotes(e.target.value)}
+            />
+          </div>
+
+          {asset.bed_id && (
+            <label className="checkbox-line">
+              <input
+                type="checkbox"
+                checked={freeTheBed}
+                disabled={busy}
+                onChange={(e) => setFreeTheBed(e.target.checked)}
+              />{' '}
+              {t('asset.editor.freeTheBed', { location: asset.location })}
+            </label>
+          )}
+        </div>
+        <div className="modal-foot">
+          <button className="ghost" onClick={onClose} disabled={busy}>
+            {t('common.cancel')}
+          </button>
+          <button className="primary" onClick={() => void save()} disabled={busy || !canSave}>
+            {t('common.save')}
+          </button>
+        </div>
+      </div>
+    </div>
   );
 }

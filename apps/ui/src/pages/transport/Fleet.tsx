@@ -8,7 +8,7 @@
  */
 import { useCallback, useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { api } from '../../api';
+import { api, ApiError } from '../../api';
 import { useLive } from '../../hooks/useLive';
 import { liveMatcher } from '../../modules';
 import { Icon } from '../../components/Icon';
@@ -70,6 +70,33 @@ export function TransportFleetPage({ boot }: Props) {
   const active = vehicles.filter((v) => v.is_active !== false);
   const totalSeats = active.reduce((n, v) => n + v.seats, 0);
   const totalRuns = vehicles.reduce((n, v) => n + v.runs, 0);
+
+  /**
+   * Retire a vehicle, or bring it back.
+   *
+   * The server refuses while the vehicle still carries scheduled runs, and
+   * that refusal is the useful part — it names how many runs and says to move
+   * them. Swallowing it into a generic failure would leave a fleet manager
+   * staring at a button that did nothing.
+   */
+  async function toggle(v: VehicleLoad) {
+    setBusy(true);
+    setError(null);
+    setNote(null);
+    try {
+      const res = await api.transports.toggleVehicle(v.id);
+      setNote(
+        res.is_active
+          ? t('transport.fleet.restored', { label: v.label })
+          : t('transport.fleet.retired', { label: v.label }),
+      );
+      await load();
+    } catch (e) {
+      setError(e instanceof ApiError ? e.message : String(e));
+    } finally {
+      setBusy(false);
+    }
+  }
 
   return (
     <>
@@ -145,6 +172,7 @@ export function TransportFleetPage({ boot }: Props) {
                 <th>{t('transport.fleet.kind')}</th>
                 <th>{t('transport.fleet.seats')}</th>
                 <th>{t('transport.fleet.runs')}</th>
+                <th aria-label={t('common.actions')} />
               </tr>
             </thead>
             <tbody>
@@ -162,6 +190,19 @@ export function TransportFleetPage({ boot }: Props) {
                   <td>{t(`transport.vehicleKind.${v.kind}`)}</td>
                   <td className="tp-seats">{v.seats}</td>
                   <td className={v.runs > 0 ? '' : 'muted'}>{v.runs}</td>
+                  <td className="row-actions">
+                    {/* Retiring is refused while runs are on it, so the button
+                        says what it will do rather than looking idle. */}
+                    <button
+                      className={v.is_active === false ? 'ghost' : 'danger'}
+                      disabled={busy}
+                      onClick={() => void toggle(v)}
+                    >
+                      {v.is_active === false
+                        ? t('transport.fleet.restore')
+                        : t('transport.fleet.retire')}
+                    </button>
+                  </td>
                 </tr>
               ))}
             </tbody>

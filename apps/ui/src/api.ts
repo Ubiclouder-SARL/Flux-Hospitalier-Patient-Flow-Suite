@@ -318,8 +318,9 @@ export const api = {
   },
 
   repas: {
-    menus: (params: { date?: string; unit?: string; meal?: string } = {}) =>
-      request<MealMenu[]>(`/api/repas/menus${qs(params)}`),
+    menus: (
+      params: { date?: string; unit?: string; meal?: string; include_retired?: boolean } = {},
+    ) => request<MealMenu[]>(`/api/repas/menus${qs(params)}`),
     createMenu: (body: {
       date: string;
       meal: string;
@@ -327,6 +328,17 @@ export const api = {
       title: string;
       options?: MenuOption[];
     }) => request<MealMenu>('/api/repas/menus', { method: 'POST', body: JSON.stringify(body) }),
+    /**
+     * Retire a menu, or bring it back.
+     *
+     * Retiring rather than deleting: orders point at the menu, and a tray that
+     * was cooked and served is a fact. The retired menu drops out of the ward
+     * screens but keeps its history.
+     */
+    toggleMenu: (id: string) =>
+      request<{ id: string; is_active: boolean }>(`/api/repas/menus/${id}/toggle`, {
+        method: 'POST',
+      }),
 
     orders: (params: { date?: string; meal?: string; unit?: string; status?: string } = {}) =>
       request<MealOrder[]>(`/api/repas/orders${qs(params)}`),
@@ -418,6 +430,17 @@ export const api = {
       request<VehicleLoad>('/api/transports/vehicles', {
         method: 'POST',
         body: JSON.stringify(body),
+      }),
+    /**
+     * Take a vehicle out of the fleet, or put it back.
+     *
+     * Refused with a 409 while the vehicle still carries scheduled runs — the
+     * caller has to move that work first, so surface the server's message
+     * rather than swallowing it into a generic failure.
+     */
+    toggleVehicle: (id: string) =>
+      request<{ id: string; is_active: boolean }>(`/api/transports/vehicles/${id}/toggle`, {
+        method: 'POST',
       }),
     board: () => request<TransportBoard>('/api/transports/board'),
   },

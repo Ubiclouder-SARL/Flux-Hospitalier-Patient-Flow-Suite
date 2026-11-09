@@ -2117,6 +2117,46 @@ button.link {
   margin: 0 0 0.5rem;
 }
 
+/* Between an error and a note: the action is allowed, but it will do more
+   than the button says, and the user should see that before committing. */
+.warn-text {
+  color: var(--severity-warn);
+  font-size: 0.85rem;
+  font-weight: 600;
+  margin: 0 0 0.5rem;
+}
+
+/* A line of explanation under a control — why it is disabled, what an empty
+   box means. Kept smaller than the label so it reads as a footnote to the
+   field rather than a second label competing with it. */
+.field-hint {
+  color: var(--text-muted);
+  font-size: 0.75rem;
+  margin: 0.25rem 0 0;
+}
+
+.checkbox-line {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  font-size: 0.85rem;
+  cursor: pointer;
+}
+
+/* The action column on a register row. Right-aligned and tight so the
+   button sits at the edge of the row instead of competing with the data
+   for attention. */
+.row-actions {
+  text-align: right;
+  white-space: nowrap;
+}
+
+.menu-card-actions {
+  display: flex;
+  justify-content: flex-end;
+  margin-top: 0.5rem;
+}
+
 /* A work order card. The left border carries priority so the list reads by
    colour first and text second, which is the order that matters at speed. */
 .wo-card {
@@ -2673,6 +2713,17 @@ table.kitchen-rows {
   border: 1px solid var(--border);
   border-radius: var(--radius);
   padding: 0.7rem 0.8rem;
+}
+/* A retired menu is kept for its history, not for use. Dimmed rather than
+   struck through: the catering office still needs to read what it said. */
+.menu-card.retired {
+  opacity: 0.62;
+  border-style: dashed;
+}
+.menu-meal-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.45rem;
 }
 .menu-card-head {
   display: flex;

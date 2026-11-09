@@ -1583,6 +1583,28 @@ async function main() {
       'a retired menu should not appear in the list',
     );
 
+    // ...but it has to be findable. Without this the retire button is a
+    // one-way door: the card vanishes, and restoring it would require knowing
+    // the id of something no screen shows any more.
+    const withRetired = await call(
+      'catering',
+      'GET',
+      `/api/repas/menus?date=${key.date}&unit=${key.unit_id}&meal=${key.meal}&include_retired=true`,
+    );
+    status(withRetired, 200);
+    const retiredRow = (Array.isArray(withRetired.json) ? withRetired.json : []).find(
+      (m) => m.id === id,
+    );
+    present(retiredRow, 'the retired menu should still be listable with include_retired');
+    assert(
+      retiredRow.is_active === false,
+      `the view should carry is_active:false, got ${JSON.stringify(retiredRow.is_active)}`,
+    );
+
+    const back_on = await call('catering', 'POST', `/api/repas/menus/${id}/toggle`, {});
+    status(back_on, 200);
+    assert(back_on.json.is_active === true, 'the toggle should bring it back');
+
     // The trap this is really testing: the upsert used to leave is_active
     // alone, so republishing a retired menu wrote a menu that stayed
     // invisible and there was no screen explaining why.

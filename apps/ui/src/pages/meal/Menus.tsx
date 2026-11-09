@@ -12,7 +12,7 @@
  */
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { api } from '../../api';
+import { api, ApiError } from '../../api';
 import { useLive } from '../../hooks/useLive';
 import { liveMatcher } from '../../modules';
 import { MEALS, defaultMeal, hospitalClock } from './shared';
@@ -37,15 +37,16 @@ export function MealMenusPage({ boot }: Props) {
   const [meal, setMeal] = useState<Meal>(() => defaultMeal(hospitalClock(tz).hour));
   const [title, setTitle] = useState('');
   const [options, setOptions] = useState<MenuOption[]>([]);
+  const [showRetired, setShowRetired] = useState(false);
 
   const load = useCallback(async () => {
     try {
-      setMenus(await api.repas.menus({ date }));
+      setMenus(await api.repas.menus({ date, include_retired: showRetired || undefined }));
       setError(null);
     } catch (e) {
       setError(String(e));
     }
-  }, [date]);
+  }, [date, showRetired]);
 
   useEffect(() => {
     void load();
@@ -111,6 +112,34 @@ export function MealMenusPage({ boot }: Props) {
 
   const coveredMeals = new Set(menus.map((m) => m.meal)).size;
 
+  /**
+   * Retire a menu, or bring it back.
+   *
+   * Retiring rather than deleting: orders point at the menu, and a tray that
+   * was cooked and served is a fact that should not be editable history.
+   */
+  async function toggle(m: MealMenu) {
+    setBusy(true);
+    setError(null);
+    setNote(null);
+    try {
+      const res = await api.repas.toggleMenu(m.id);
+      setNote(
+        res.is_active
+          ? t('meal.menus.restored', { title: m.title })
+          : t('meal.menus.retired', { title: m.title }),
+      );
+      // Retiring hides the card unless the retired filter is on, so say so
+      // rather than letting the card vanish with no explanation.
+      if (!res.is_active && !showRetired) setNote(t('meal.menus.retiredHidden', { title: m.title }));
+      await load();
+    } catch (e) {
+      setError(e instanceof ApiError ? e.message : String(e));
+    } finally {
+      setBusy(false);
+    }
+  }
+
   return (
     <>
       <div className="page-head">
@@ -127,6 +156,16 @@ export function MealMenusPage({ boot }: Props) {
             onChange={(e) => setDate(e.target.value)}
             aria-label={t('meal.orders.date')}
           />
+        </div>
+        <div className="filter-group">
+          <label>
+            <input
+              type="checkbox"
+              checked={showRetired}
+              onChange={(e) => setShowRetired(e.target.checked)}
+            />{' '}
+            {t('meal.menus.showRetired')}
+          </label>
         </div>
       </FilterBar>
 
@@ -226,9 +265,17 @@ export function MealMenusPage({ boot }: Props) {
               <h3>{unitName}</h3>
               <div className="menu-grid">
                 {list.map((m) => (
-                  <div className="menu-card" key={m.id}>
+                  <div className={`menu-card${m.is_active ? '' : ' retired'}`} key={m.id}>
                     <div className="menu-card-head">
-                      <span className="menu-meal">{t(`meal.meal.${m.meal}`)}</span>
+                      <span className="menu-meal-group">
+                        <span className="menu-meal">{t(`meal.meal.${m.meal}`)}</span>
+                        {/* A retired card has to look retired. Without the marker
+                            the only way to tell is which button it offers, and
+                            that is a worse question to ask of a glance. */}
+                        {!m.is_active && (
+                          <span className="chip no-menu">{t('meal.menus.retiredChip')}</span>
+                        )}
+                      </span>
                       <span
                         className={`menu-ordered${m.ordered > 0 ? '' : ' zero'}`}
                         title={t('meal.menus.orderedHint')}
@@ -248,6 +295,17 @@ export function MealMenusPage({ boot }: Props) {
                     ) : (
                       <div className="muted menu-card-options">{t('meal.menus.standardOnly')}</div>
                     )}
+                    <div className="menu-card-actions">
+                      <button
+                        className={m.is_active ? 'danger' : 'ghost'}
+                        disabled={busy}
+                        onClick={() => void toggle(m)}
+                      >
+                        {m.is_active
+                          ? t('meal.menus.retireAction')
+                          : t('meal.menus.restoreAction')}
+                      </button>
+                    </div>
                   </div>
                 ))}
               </div>

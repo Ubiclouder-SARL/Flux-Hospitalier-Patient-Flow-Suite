@@ -660,7 +660,7 @@ export interface Asset {
   vendor: string | null;
   model: string | null;
   purchase_date: string | null;
-  status: 'in_service' | 'maintenance' | 'retired' | string;
+  status: AssetStatus;
   bed_id: string | null;
   unit_id: string | null;
   room_id: string | null;
@@ -669,6 +669,23 @@ export interface Asset {
   notes: string | null;
   open_orders: number;
 }
+
+/**
+ * The five the database CHECK constraint allows.
+ *
+ * This used to say `in_service | maintenance | retired`, and `maintenance`
+ * is a status nothing ever writes. The consequence was visible: the
+ * register's status filter returned nothing for it, its count sat at zero
+ * forever, and the three real statuses the server can actually put an asset
+ * into — `out_of_service`, `in_repair`, `loaned` — had no label at all and
+ * rendered as the raw i18n key on every row.
+ */
+export type AssetStatus =
+  | 'in_service'
+  | 'out_of_service'
+  | 'in_repair'
+  | 'retired'
+  | 'loaned';
 
 export type WorkOrderStatus = 'open' | 'in_progress' | 'blocked' | 'done' | 'cancelled';
 
@@ -761,6 +778,8 @@ export interface MealMenu {
    * fixed set of option columns would be wrong for half the hospital.
    */
   options: MenuOption[];
+  /** A retired menu is off the ward screens but keeps its orders' history. */
+  is_active: boolean;
   ordered: number;
 }
 

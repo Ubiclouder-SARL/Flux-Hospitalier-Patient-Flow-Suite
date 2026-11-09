@@ -58,6 +58,9 @@ pub struct MenuView {
     pub unit_name: String,
     pub title: String,
     pub options: serde_json::Value,
+    /// Carried out so a screen showing retired menus can tell which is which
+    /// and offer the right button.
+    pub is_active: bool,
     pub ordered: i64,
 }
 
@@ -66,6 +69,14 @@ pub struct MenuQuery {
     pub date: Option<String>,
     pub unit: Option<Uuid>,
     pub meal: Option<String>,
+    /// Bring back the retired ones too.
+    ///
+    /// Without this the retire button is a one-way door on the screen that
+    /// pressed it: a retired menu drops out of the list, and the only way to
+    /// put it back is to know the id of something that is no longer shown.
+    /// Off by default, because the kitchen board wants today's menus, not a
+    /// graveyard.
+    pub include_retired: Option<bool>,
 }
 
 async fn list_menus(
@@ -76,10 +87,11 @@ async fn list_menus(
     crate::modules::require(&user, MODULE)?;
     let scope = user.module_units(MODULE);
     let day = q.date.as_deref().map(|s| parse_date(s)).transpose()?;
+    let show_retired = q.include_retired.unwrap_or(false);
 
-    let rows: Vec<(Uuid, NaiveDate, String, Uuid, String, String, serde_json::Value, i64)> =
+    let rows: Vec<(Uuid, NaiveDate, String, Uuid, String, String, serde_json::Value, bool, i64)> =
         sqlx::query_as(
-            "SELECT m.id, m.menu_date, m.meal, m.unit_id, u.name, m.title, m.options,
+            "SELECT m.id, m.menu_date, m.meal, m.unit_id, u.name, m.title, m.options, m.is_active,
                     (SELECT count(*) FROM meal_orders o
                       WHERE o.menu_id = m.id AND o.status <> 'cancelled') AS ordered
                FROM meal_menus m
@@ -88,19 +100,20 @@ async fn list_menus(
                 AND ($2::uuid IS NULL OR m.unit_id = $2)
                 AND ($3::text IS NULL OR m.meal = $3)
                 AND ($4::uuid[] IS NULL OR m.unit_id = ANY($4))
-                AND m.is_active
+                AND ($5::bool IS TRUE OR m.is_active)
               ORDER BY m.menu_date, m.meal, u.name",
         )
         .bind(day)
         .bind(q.unit)
         .bind(q.meal.clone())
         .bind(scope)
+        .bind(show_retired)
         .fetch_all(&state.pool)
         .await?;
 
     Ok(Json(
         rows.into_iter()
-            .map(|(id, d, meal, unit_id, unit_name, title, options, ordered)| MenuView {
+            .map(|(id, d, meal, unit_id, unit_name, title, options, is_active, ordered)| MenuView {
                 id,
                 menu_date: d,
                 meal,
@@ -108,6 +121,7 @@ async fn list_menus(
                 unit_name,
                 title,
                 options,
+                is_active,
                 ordered,
             })
             .collect(),

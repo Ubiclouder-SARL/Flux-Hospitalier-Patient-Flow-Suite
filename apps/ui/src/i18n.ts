@@ -502,8 +502,10 @@ const fr = {
       },
       assetStatus: {
         in_service: 'En service',
-        maintenance: 'En maintenance',
-        retired: 'Retire',
+        out_of_service: 'Hors service',
+        in_repair: 'En réparation',
+        loaned: 'Prêté',
+        retired: 'Retiré',
       },
       register: {
         title: 'Registre du materiel',
@@ -514,11 +516,29 @@ const fr = {
         location: 'Emplacement',
         serial: 'Numero de serie',
         openOrders: 'Ordres ouverts',
+        unavailable: 'Indisponible',
         rentable: 'Louable',
         rentableOnly: 'Louables seulement',
         count: '{{count}} objet(s)',
         withOpenOrders: '{{count}} avec un ordre ouvert',
         empty: 'Aucun objet.',
+      },
+      editor: {
+        title: 'Modifier le materiel',
+        saved: '« {{label}} » enregistré',
+        vendor: 'Fabricant',
+        model: 'Modèle',
+        unit: 'Unité',
+        notes: 'Notes',
+        rentableYes: 'Dans le pool louable',
+        clearHint: 'Vider pour effacer',
+        // An asset bolted into a bed does not carry its own location: the
+        // bed's is the truth, and writing a unit onto both would put two
+        // answers in one row.
+        unitThroughBed: 'Hérité du lit. Retirez le lit pour choisir une unité.',
+        freeTheBed: 'Retirer du lit ({{location}}) et libérer l\'emplacement',
+        retireWarning:
+          'Retirer cet objet annulera {{count}} ordre(s) ouvert(s). Les objets sortis du bâtiment ne se réparent pas.',
       },
       plans: {
         title: 'Plans de maintenance preventive',
@@ -625,6 +645,14 @@ const fr = {
         orderedHint: 'Plateaux commandés sur ce menu',
         standardOnly: 'Standard seulement',
         empty: 'Aucun menu pour cette date.',
+        showRetired: 'Afficher les menus retirés',
+        retiredChip: 'Retiré',
+        retireAction: 'Retirer',
+        restoreAction: 'Remettre',
+        retired: '« {{title}} » retiré',
+        restored: '« {{title}} » remis en ligne',
+        retiredHidden:
+          '« {{title}} » retiré — cochez « Afficher les menus retirés » pour le remettre en ligne.',
       },
       board: {
         subtitle: 'Restauration - écran de service',
@@ -695,6 +723,10 @@ const fr = {
         created: '« {{label}} » ajouté à la flotte',
         register: 'Registre des véhicules',
         empty: 'Aucun véhicule actif.',
+        retire: 'Retirer',
+        restore: 'Remettre en service',
+        retired: '« {{label}} » retiré de la flotte',
+        restored: '« {{label}} » remis en service',
       },
       vehicleKind: {
         van: 'Fourgon',
@@ -1867,7 +1899,9 @@ const en: typeof fr = {
       },
       assetStatus: {
         in_service: 'In service',
-        maintenance: 'Under maintenance',
+        out_of_service: 'Out of service',
+        in_repair: 'In repair',
+        loaned: 'On loan',
         retired: 'Retired',
       },
       register: {
@@ -1879,11 +1913,26 @@ const en: typeof fr = {
         location: 'Location',
         serial: 'Serial',
         openOrders: 'Open orders',
+        unavailable: 'Unavailable',
         rentable: 'Rentable',
         rentableOnly: 'Rentable only',
         count: '{{count}} item(s)',
         withOpenOrders: '{{count}} with an open order',
         empty: 'No items.',
+      },
+      editor: {
+        title: 'Edit asset',
+        saved: '"{{label}}" saved',
+        vendor: 'Vendor',
+        model: 'Model',
+        unit: 'Unit',
+        notes: 'Notes',
+        rentableYes: 'In the rentable pool',
+        clearHint: 'Empty to clear',
+        unitThroughBed: 'Inherited from the bed. Free the bed to choose a unit.',
+        freeTheBed: 'Remove from the bed ({{location}}) and free the slot',
+        retireWarning:
+          'Retiring this item cancels {{count}} open order(s). Things that have left the building do not get repaired.',
       },
       plans: {
         title: 'Preventive maintenance plans',
@@ -1989,6 +2038,14 @@ const en: typeof fr = {
         orderedHint: 'Trays ordered against this menu',
         standardOnly: 'Standard only',
         empty: 'No menus for this date.',
+        showRetired: 'Show retired menus',
+        retiredChip: 'Retired',
+        retireAction: 'Retire',
+        restoreAction: 'Restore',
+        retired: '"{{title}}" retired',
+        restored: '"{{title}}" back on the board',
+        retiredHidden:
+          '"{{title}}" retired — tick "Show retired menus" to put it back on the board.',
       },
       board: {
         subtitle: 'Catering - staff display',
@@ -2058,6 +2115,10 @@ const en: typeof fr = {
         created: '“{{label}}” added to the fleet',
         register: 'Vehicle register',
         empty: 'No active vehicles.',
+        retire: 'Retire',
+        restore: 'Put back in service',
+        retired: '"{{label}}" retired from the fleet',
+        restored: '"{{label}}" back in service',
       },
       vehicleKind: {
         van: 'Van',
@@ -3227,8 +3288,10 @@ const de: typeof fr = {
       },
       assetStatus: {
         in_service: 'Im Dienst',
-        maintenance: 'In Wartung',
-        retired: 'Ausser Dienst',
+        out_of_service: 'Ausser Dienst',
+        in_repair: 'In Reparatur',
+        loaned: 'Verliehen',
+        retired: 'Ausgemustert',
       },
       register: {
         title: 'Gerateregister',
@@ -3239,11 +3302,26 @@ const de: typeof fr = {
         location: 'Standort',
         serial: 'Seriennummer',
         openOrders: 'Offene Auftrage',
+        unavailable: 'Nicht verfugbar',
         rentable: 'Mietbar',
         rentableOnly: 'Nur mietbare',
         count: '{{count}} Gerat(e)',
         withOpenOrders: '{{count}} mit offenem Auftrag',
         empty: 'Keine Gerate.',
+      },
+      editor: {
+        title: 'Gerat bearbeiten',
+        saved: '"{{label}}" gespeichert',
+        vendor: 'Hersteller',
+        model: 'Modell',
+        unit: 'Einheit',
+        notes: 'Notizen',
+        rentableYes: 'Im Mietpool',
+        clearHint: 'Zum Loschen leeren',
+        unitThroughBed: 'Vom Bett geerbt. Bett freigeben, um eine Einheit zu wahlen.',
+        freeTheBed: 'Aus dem Bett ({{location}}) entfernen und Platz freigeben',
+        retireWarning:
+          'Das Ausmustern dieses Gerats storniert {{count}} offene(n) Auftrag(e). Was das Gebaude verlassen hat, wird nicht mehr repariert.',
       },
       plans: {
         title: 'Praventive Wartungsplane',
@@ -3350,6 +3428,14 @@ const de: typeof fr = {
         orderedHint: 'Für dieses Menü bestellte Tabletts',
         standardOnly: 'Nur Standard',
         empty: 'Keine Menüs für dieses Datum.',
+        showRetired: 'Ausgemusterte Menüs anzeigen',
+        retiredChip: 'Ausgemustert',
+        retireAction: 'Ausmustern',
+        restoreAction: 'Zurückholen',
+        retired: '"{{title}}" ausgemustert',
+        restored: '"{{title}}" wieder auf dem Brett',
+        retiredHidden:
+          '"{{title}}" ausgemustert — „Ausgemusterte Menüs anzeigen" ankreuzen, um es zurückzuholen.',
       },
       board: {
         subtitle: 'Verpflegung - Servicebildschirm',
@@ -3419,6 +3505,10 @@ const de: typeof fr = {
         created: '»{{label}}« zum Fuhrpark hinzugefügt',
         register: 'Fahrzeugregister',
         empty: 'Kein aktives Fahrzeug.',
+        retire: 'Ausmustern',
+        restore: 'Wieder in Dienst',
+        retired: '"{{label}}" aus der Flotte ausgemustert',
+        restored: '"{{label}}" wieder in Dienst',
       },
       vehicleKind: {
         van: 'Transporter',
