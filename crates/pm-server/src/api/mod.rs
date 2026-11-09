@@ -65,6 +65,52 @@ where
     Ok(Some(out))
 }
 
+/// Distinguish "field absent" from "field sent as `null`".
+///
+/// `Option<Option<T>>` looks like it already does this, and does not. serde
+/// routes a JSON `null` through `visit_none` and hands back the *outer*
+/// `None`, which is exactly what an absent field gives too. So a plain
+/// double option cannot tell "leave that alone" from "clear it", and a
+/// nullable column can never be emptied through the API — a grade override
+/// put in by someone who has since left the building stays put forever, and
+/// so does every phone number and note anybody once set and wanted gone.
+///
+/// With this: absent (paired with `#[serde(default)]`) is `None` = keep,
+/// and `null` is `Some(None)` = clear.
+pub fn clearable<'de, D, T>(d: D) -> Result<Option<Option<T>>, D::Error>
+where
+    T: serde::Deserialize<'de>,
+    D: serde::Deserializer<'de>,
+{
+    use serde::de::Visitor;
+    struct ClearableVisitor<T>(std::marker::PhantomData<T>);
+    impl<'de, T> Visitor<'de> for ClearableVisitor<T>
+    where
+        T: serde::Deserialize<'de>,
+    {
+        type Value = Option<Option<T>>;
+        fn expecting(
+            &self,
+            f: &mut std::fmt::Formatter<'_>,
+        ) -> std::fmt::Result {
+            f.write_str("a value, or null to clear the field")
+        }
+        fn visit_none<E>(self) -> Result<Self::Value, E>
+        where
+            E: serde::de::Error,
+        {
+            Ok(Some(None))
+        }
+        fn visit_some<D2>(self, d: D2) -> Result<Self::Value, D2::Error>
+        where
+            D2: serde::Deserializer<'de>,
+        {
+            T::deserialize(d).map(|v| Some(Some(v)))
+        }
+    }
+    d.deserialize_option(ClearableVisitor(std::marker::PhantomData))
+}
+
 /// Parse the upper bound of a time range.
 ///
 /// A bare date means *through that day*, not up to its first instant. Reading

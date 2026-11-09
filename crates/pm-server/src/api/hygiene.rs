@@ -30,6 +30,7 @@ const VERROU_KIND: &str = "cleaning";
 pub fn routes() -> Router<AppState> {
     Router::new()
         .route("/turnovers", get(list).post(create))
+        .route("/turnovers/{id}", get(one))
         .route("/turnovers/{id}/start", post(start))
         .route("/turnovers/{id}/check", post(check))
         .route("/turnovers/{id}/cleaned", post(cleaned))
@@ -278,6 +279,24 @@ where
     .execute(exec)
     .await?;
     Ok(())
+}
+
+/// One turnover, with its checklist as it stands.
+///
+/// Not a new shape — the list already returns exactly this for every row.
+/// What was missing was a way to ask for one of them by name. Without it, a
+/// client holding an id from a websocket event has to page through the
+/// list hoping the row is still inside the limit, which is precisely how a
+/// detail screen ends up saying "not found" about something it was just
+/// told exists.
+async fn one(
+    State(state): State<AppState>,
+    user: AuthUser,
+    Path(id): Path<Uuid>,
+) -> ApiResult<Json<TurnoverView>> {
+    let t = load_turnover(&state.pool, id).await?;
+    guard(&user, &state.pool, t.room_id).await?;
+    Ok(Json(load_view(&state.pool, id).await?))
 }
 
 async fn start(State(state): State<AppState>, user: AuthUser, Path(id): Path<Uuid>) -> ApiResult<Json<serde_json::Value>> {

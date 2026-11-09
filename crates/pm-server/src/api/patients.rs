@@ -18,7 +18,7 @@ use crate::state::AppState;
 pub fn routes() -> Router<AppState> {
     Router::new()
         .route("/", get(list).post(create))
-        .route("/{id}", get(one))
+        .route("/{id}", get(one).put(update).delete(remove))
         .route("/{id}/tags", post(set_tags))
 }
 
@@ -338,4 +338,362 @@ fn sex_str(sex: Sex) -> &'static str {
         Sex::Male => "male",
         Sex::Other => "other",
     }
+}
+
+// ---------------------------------------------------------------------------
+// Correction and removal
+// ---------------------------------------------------------------------------
+//
+// A name keyed wrong at the desk is not rare, and until now there was no
+// way to fix one through the API at all — live with it, or open a psql
+// session against the ward's database by hand.
+//
+// Two rules carry over from everywhere else here.
+//
+// **An omitted field preserves what is stored.** A form that posts only
+// the two boxes it happened to show must not blank the phone number it
+// never rendered.
+//
+// **`sex` and `birth_date` are frozen while the patient holds a bed.**
+// Both drive eligibility — sex against the room's policy, birth_date
+// through the age band against what the unit admits — so a patient whose
+// recorded sex changes mid-stay can end up sitting in a room the rules now
+// say they could never have entered, with nothing on screen flagging it.
+// The refusal is against a *different* value, not against the field merely
+// being present: re-sending what the server already has has to stay legal,
+// or replaying an export of this very record would fail on its own data.
+
+#[derive(Deserialize)]
+pub struct UpdatePatient {
+    pub external_ref: Option<String>,
+    pub first_name: Option<String>,
+    pub last_name: Option<String>,
+    /// `female`, `male` or `other`. Frozen while a stay is planned or active.
+    pub sex: Option<String>,
+    /// `YYYY-MM-DD`. Frozen while a stay is planned or active.
+    pub birth_date: Option<String>,
+    /// `null` clears the specialty, leaving it out keeps it.
+    #[serde(default, deserialize_with = "crate::api::clearable")]
+    pub specialty_id: Option<Option<Uuid>>,
+    pub mobility_level: Option<String>,
+    /// Replaces the whole set, exactly as `POST /{id}/tags` does.
+    pub profile_tags: Option<Vec<String>>,
+    /// `null` clears, absent keeps — same reason as the grade override.
+    #[serde(default, deserialize_with = "crate::api::clearable")]
+    pub phone: Option<Option<String>>,
+    #[serde(default, deserialize_with = "crate::api::clearable")]
+    pub notes: Option<Option<String>>,
+}
+
+fn parse_sex(raw: &str) -> Result<Sex, ApiError> {
+    match raw {
+        "female" => Ok(Sex::Female),
+        "male" => Ok(Sex::Male),
+        "other" => Ok(Sex::Other),
+        other => Err(ApiError::BadRequest(format!(
+            "`{other}` is not a valid sex; use female, male or other"
+        ))),
+    }
+}
+
+fn non_blank(raw: &str, what: &str) -> Result<String, ApiError> {
+    let t = raw.trim();
+    ApiError::ensure(!t.is_empty(), ApiError::BadRequest, format!("{what} cannot be blank"))?;
+    Ok(t.to_string())
+}
+
+async fn update(
+    State(state): State<AppState>,
+    user: AuthUser,
+    Path(id): Path<Uuid>,
+    Json(body): Json<UpdatePatient>,
+) -> ApiResult<Json<PatientView>> {
+    user.require(pm_core::rules::Role::UnitCoordinator)?;
+
+    let snap = crate::loader::Snapshot::load(&state.pool).await?;
+    let cur = ApiError::required(snap.patients.get(&id), "patient")?
+        .clone();
+
+    let booked: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM stays WHERE patient_id = $1 AND status IN ('planned','active')",
+    )
+    .bind(id)
+    .fetch_one(&state.pool)
+    .await?;
+
+    let external_ref = match &body.external_ref {
+        Some(raw) => non_blank(raw, "the reference")?,
+        None => cur.external_ref.clone(),
+    };
+    let first_name = match &body.first_name {
+        Some(raw) => non_blank(raw, "first name")?,
+        None => cur.first_name.clone(),
+    };
+    let last_name = match &body.last_name {
+        Some(raw) => non_blank(raw, "last name")?,
+        None => cur.last_name.clone(),
+    };
+
+    let sex = match &body.sex {
+        Some(raw) => {
+            let s = parse_sex(raw)?;
+            ApiError::ensure(
+                booked == 0 || s == cur.sex,
+                ApiError::Conflict,
+                format!(
+                    "{booked} séjour(s) sont posés sur ce patient : le sexe ne change pas \
+                     tant qu'il occupe un lit"
+                ),
+            )?;
+            s
+        }
+        None => cur.sex,
+    };
+
+    let birth_date = match &body.birth_date {
+        Some(raw) => {
+            let d = CalDate::from_str(raw)
+                .map_err(|_| ApiError::BadRequest("birth_date must be YYYY-MM-DD".into()))?;
+            ApiError::ensure(
+                booked == 0 || d == cur.birth_date,
+                ApiError::Conflict,
+                format!(
+                    "{booked} séjour(s) sont posés sur ce patient : la date de naissance \
+                     change pas tant qu'il occupe un lit — elle pilote la tranche d'âge et \
+                     donc ce que l'unité admet"
+                ),
+            )?;
+            d
+        }
+        None => cur.birth_date,
+    };
+
+    let mobility = match &body.mobility_level {
+        Some(raw) => pm_core::mobility::Mobility::parse(raw)
+            .ok_or_else(|| ApiError::BadRequest("unknown mobility level".into()))?,
+        None => cur.mobility_level,
+    };
+
+    // These three are nullable, which is where the trap is. Resolving them
+    // straight from the body with `.flatten()` collapses "absent" and
+    // `null` back into the same `None`, and both write NULL — so leaving
+    // `phone` out of a PUT would wipe a number that was already there.
+    // Same shape as every field above: absent keeps, `null` clears.
+    let specialty = match &body.specialty_id {
+        Some(inner) => inner.clone(),
+        None => cur.specialty_id,
+    };
+    let phone = match &body.phone {
+        Some(inner) => inner.clone(),
+        None => cur.phone.clone(),
+    };
+    let notes = match &body.notes {
+        Some(inner) => inner.clone(),
+        None => cur.notes.clone(),
+    };
+
+    let mut tx = state.pool.begin().await?;
+    sqlx::query(
+        "UPDATE patients SET external_ref = $2, first_name = $3, last_name = $4, sex = $5,
+                birth_date = $6, specialty_id = $7, mobility_level = $8, phone = $9, notes = $10
+         WHERE id = $1",
+    )
+    .bind(id)
+    .bind(&external_ref)
+    .bind(&first_name)
+    .bind(&last_name)
+    .bind(sex_str(sex))
+    .bind(birth_date.naive())
+    .bind(specialty)
+    .bind(mobility.as_str())
+    .bind(&phone)
+    .bind(&notes)
+    .execute(&mut *tx)
+    .await
+    .map_err(|e| match &e {
+        sqlx::Error::Database(db) if db.message().contains("unique") => {
+            ApiError::Conflict("that reference is already used".into())
+        }
+        other => ApiError::Internal(other.to_string()),
+    })?;
+
+    if let Some(tags) = &body.profile_tags {
+        sqlx::query("DELETE FROM patient_profile_tags WHERE patient_id = $1")
+            .bind(id)
+            .execute(&mut *tx)
+            .await?;
+        for tag in tags {
+            sqlx::query("INSERT INTO patient_profile_tags (patient_id, tag_code) VALUES ($1, $2)")
+                .bind(id)
+                .bind(tag)
+                .execute(&mut *tx)
+                .await?;
+        }
+    }
+    tx.commit().await?;
+
+    // A cleared field is the one an audit loses most easily: the row reads
+    // null whether it was just removed or never held anything, so unless
+    // the write itself says so, nobody downstream can tell that a phone
+    // number or a clinical note was deliberately taken away.
+    let mut cleared: Vec<&str> = Vec::new();
+    if matches!(body.phone, Some(None)) {
+        cleared.push("phone");
+    }
+    if matches!(body.notes, Some(None)) {
+        cleared.push("notes");
+    }
+    if matches!(body.specialty_id, Some(None)) {
+        cleared.push("specialty_id");
+    }
+    let mut payload = serde_json::Map::new();
+    payload.insert("ref".into(), serde_json::json!(external_ref));
+    payload.insert(
+        "sex_changed".into(),
+        serde_json::json!(body.sex.is_some() && sex != cur.sex),
+    );
+    payload.insert(
+        "birth_changed".into(),
+        serde_json::json!(body.birth_date.is_some() && birth_date != cur.birth_date),
+    );
+    payload.insert("booked".into(), serde_json::json!(booked));
+    if !cleared.is_empty() {
+        payload.insert("cleared".into(), serde_json::json!(cleared));
+    }
+    crate::audit::record(
+        &state.pool,
+        Some(&user),
+        "patient.updated",
+        "patient",
+        Some(id),
+        serde_json::Value::Object(payload),
+    )
+    .await;
+
+    state
+        .hub
+        .publish(crate::ws::WsEvent::new(crate::modules::topics::PATIENT_CHANGED, serde_json::json!({})));
+
+    let snap = crate::loader::Snapshot::load(&state.pool).await?;
+    let now = chrono::Utc::now();
+    let patient = ApiError::required(snap.patients.get(&id), "patient")?;
+    let band = snap.band_of_patient(patient, now);
+    let current_bed = snap
+        .stays
+        .iter()
+        .find(|s| s.patient_id == id && s.status == pm_core::model::StayStatus::Active)
+        .map(|s| s.bed_id);
+
+    Ok(Json(PatientView {
+        id: patient.id,
+        external_ref: patient.external_ref.clone(),
+        first_name: patient.first_name.clone(),
+        last_name: patient.last_name.clone(),
+        sex: sex_str(patient.sex).to_owned(),
+        birth_date: patient.birth_date.to_string(),
+        age: pm_core::bands::age_at(patient.birth_date, crate::loader::Snapshot::caldate_of(now)),
+        band_code: band.map(|b| b.code.clone()),
+        band_label: band.map(|b| b.range_label()),
+        specialty_id: patient.specialty_id,
+        mobility_level: patient.mobility_level.as_str().to_owned(),
+        profile_tags: patient.profile_tags.clone(),
+        phone: patient.phone.clone(),
+        notes: patient.notes.clone(),
+        current_bed,
+    }))
+}
+
+async fn remove(
+    State(state): State<AppState>,
+    user: AuthUser,
+    Path(id): Path<Uuid>,
+) -> ApiResult<Json<serde_json::Value>> {
+    user.require(pm_core::rules::Role::Admin)?;
+
+    // Deleting a patient is not deleting a row. `patients` heads a cascade
+    // that reaches into every module this person touched — stays, movements,
+    // meal orders, visits, transport requests, service bookings and rental
+    // loans all hang off `patient_id` with `ON DELETE CASCADE`. One click
+    // erases the whole recorded existence of a human being across seven
+    // tables, and there is no undo and no recycle bin.
+    //
+    // So the answer is no for anyone who has ever been admitted. What this
+    // endpoint is actually for is the duplicate keyed at the desk five
+    // minutes ago that never went anywhere — and that one has no stays, no
+    // meals and no visits, and goes cleanly.
+    //
+    // A real purge is a data-retention decision: dated, deliberate,
+    // admin-only, and audited in its own right. It does not belong behind a
+    // button on a list row.
+    let counts: (i64, i64, i64, i64, i64, i64, i64) = sqlx::query_as(
+        "SELECT
+           (SELECT count(*) FROM stays WHERE patient_id = $1),
+           (SELECT count(*) FROM movements WHERE patient_id = $1),
+           (SELECT count(*) FROM meal_orders WHERE patient_id = $1),
+           (SELECT count(*) FROM visits WHERE patient_id = $1),
+           (SELECT count(*) FROM transport_requests WHERE patient_id = $1),
+           (SELECT count(*) FROM service_bookings WHERE patient_id = $1),
+           (SELECT count(*) FROM rental_loans WHERE patient_id = $1)",
+    )
+    .bind(id)
+    .fetch_one(&state.pool)
+    .await?;
+    let pieces: [(&str, i64); 7] = [
+        ("séjour(s)", counts.0),
+        ("mouvement(s)", counts.1),
+        ("commande(s) de repas", counts.2),
+        ("visite(s)", counts.3),
+        ("transport(s)", counts.4),
+        ("réservation(s) de service", counts.5),
+        ("prêt(s)", counts.6),
+    ];
+    let total: i64 = pieces.iter().map(|(_, n)| *n).sum();
+    ApiError::ensure(
+        total == 0,
+        ApiError::Conflict,
+        format!(
+            "ce patient a un historique : {}. La suppression emporterait tout cela en cascade. \
+             Un patient qui a été admis ne se supprime pas d'ici.",
+            pieces
+                .iter()
+                .filter(|(_, n)| *n > 0)
+                .map(|(k, n)| format!("{n} {k}"))
+                .collect::<Vec<_>>()
+                .join(", ")
+        ),
+    )?;
+
+    // Read the reference before the row goes: an audit line that says a
+    // patient was deleted without saying which one is not much of a record.
+    let ident: Option<(String,)> = sqlx::query_as("SELECT external_ref FROM patients WHERE id = $1")
+        .bind(id)
+        .fetch_optional(&state.pool)
+        .await?;
+    let external_ref = ApiError::required(ident, "patient")?.0;
+
+    let res = sqlx::query("DELETE FROM patients WHERE id = $1")
+        .bind(id)
+        .execute(&state.pool)
+        .await?;
+    ApiError::ensure(
+        res.rows_affected() > 0,
+        ApiError::NotFound,
+        "patient not found",
+    )?;
+
+    crate::audit::record(
+        &state.pool,
+        Some(&user),
+        "patient.deleted",
+        "patient",
+        Some(id),
+        serde_json::json!({ "external_ref": external_ref }),
+    )
+    .await;
+
+    state
+        .hub
+        .publish(crate::ws::WsEvent::new(crate::modules::topics::PATIENT_CHANGED, serde_json::json!({})));
+
+    Ok(Json(serde_json::json!({ "ok": true })))
 }

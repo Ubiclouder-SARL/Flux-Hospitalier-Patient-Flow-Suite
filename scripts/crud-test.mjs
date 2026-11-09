@@ -473,6 +473,155 @@ async function main() {
   });
 
   // =====================================================================
+  group('beds');
+  await it('a room to lay beds in', async () => {
+    const r = await call('admin', 'POST', '/api/admin/structure/rooms', {
+      parent_id: ctx.unit.id,
+      name: `${Z}B9`,
+      capacity: 3,
+    });
+    status(r, 200);
+    ctx.bedRoom = r.json.id;
+  });
+  await it('lay three beds with one call', async () => {
+    const r = await call('admin', 'POST', '/api/admin/structure/beds', {
+      room_id: ctx.bedRoom,
+      count: 3,
+    });
+    status(r, 200);
+    present(r.json?.ids, 'bed ids');
+    assert(r.json.ids.length === 3, `expected 3 ids, got ${JSON.stringify(r.json.ids)}`);
+    ctx.bedA = r.json.ids[0];
+    ctx.bedB = r.json.ids[1];
+  });
+  await it('the labels follow the seed convention, lettered off the room', async () => {
+    const r = await call('admin', 'GET', `/api/admin/structure/beds?room=${ctx.bedRoom}`);
+    status(r, 200);
+    const labels = r.json.map((b) => b.label);
+    assert(
+      JSON.stringify(labels) === JSON.stringify([`${Z}B9A`, `${Z}B9B`, `${Z}B9C`]),
+      `expected the room label lettered A/B/C, got ${JSON.stringify(labels)}`,
+    );
+  });
+  await it('a fourth bed is refused — the room holds three', async () => {
+    const r = await call('admin', 'POST', '/api/admin/structure/beds', {
+      room_id: ctx.bedRoom,
+      label: `${Z}B9D`,
+    });
+    status(r, 400);
+    msgHas(r, 'holds 3');
+  });
+  await it('a single bed with a label of its own', async () => {
+    const r = await call('admin', 'POST', '/api/admin/structure/rooms', {
+      parent_id: ctx.unit.id,
+      name: `${Z}B8`,
+      capacity: 2,
+    });
+    status(r, 200);
+    ctx.bedRoom2 = r.json.id;
+    const b = await call('admin', 'POST', '/api/admin/structure/beds', {
+      room_id: ctx.bedRoom2,
+      label: `${Z}B8-ISO`,
+    });
+    status(b, 200);
+    ctx.namedBed = b.json.ids[0];
+  });
+  await it('a label already taken in that room is a conflict', async () => {
+    const r = await call('admin', 'POST', '/api/admin/structure/beds', {
+      room_id: ctx.bedRoom2,
+      label: `${Z}B8-ISO`,
+    });
+    status(r, 409);
+  });
+  await it('neither a label nor a count is refused, not guessed', async () => {
+    const r = await call('admin', 'POST', '/api/admin/structure/beds', {
+      room_id: ctx.bedRoom2,
+    });
+    status(r, 400);
+  });
+  await it('both a label and a count is refused, not guessed', async () => {
+    const r = await call('admin', 'POST', '/api/admin/structure/beds', {
+      room_id: ctx.bedRoom2,
+      label: 'whatever',
+      count: 2,
+    });
+    status(r, 400);
+  });
+  await it('a grade override outside the scale is refused', async () => {
+    const r = await call('admin', 'POST', '/api/admin/structure/beds', {
+      room_id: ctx.bedRoom2,
+      label: `${Z}B99`,
+      grade_override: 99,
+    });
+    status(r, 400);
+    msgHas(r, 'grade_override');
+  });
+  await it('an override lands, and an explicit null clears it again', async () => {
+    const set = await call('admin', 'PUT', `/api/admin/structure/beds/${ctx.bedA}`, {
+      grade_override: 1,
+    });
+    status(set, 200);
+    const mid = await call('admin', 'GET', `/api/admin/structure/beds?room=${ctx.bedRoom}`);
+    const withOverride = mid.json.find((b) => b.id === ctx.bedA);
+    assert(
+      withOverride.grade_override === 1,
+      `the override did not land: ${JSON.stringify(withOverride)}`,
+    );
+
+    const clr = await call('admin', 'PUT', `/api/admin/structure/beds/${ctx.bedA}`, {
+      grade_override: null,
+    });
+    status(clr, 200);
+    const after = await call('admin', 'GET', `/api/admin/structure/beds?room=${ctx.bedRoom}`);
+    const cleared = after.json.find((b) => b.id === ctx.bedA);
+    assert(
+      cleared.grade_override === null,
+      `null did not clear the override, it still reads ${JSON.stringify(cleared.grade_override)}`,
+    );
+
+    const re = await call('admin', 'PUT', `/api/admin/structure/beds/${ctx.bedA}`, {
+      grade_override: 4,
+    });
+    status(re, 200);
+    const kept = await call('admin', 'PUT', `/api/admin/structure/beds/${ctx.bedA}`, {
+      label: `${Z}B9A-renamed`,
+    });
+    status(kept, 200);
+    const still = await call('admin', 'GET', `/api/admin/structure/beds?room=${ctx.bedRoom}`);
+    const survivor = still.json.find((b) => b.id === ctx.bedA);
+    assert(
+      survivor.grade_override === 4,
+      `the override was wiped by a rename that never mentioned it, it reads ${JSON.stringify(
+        survivor.grade_override,
+      )}`,
+    );
+  });
+  await it('a bed that is not there is a 404 on update', async () => {
+    const r = await call(
+      'admin',
+      'PUT',
+      '/api/admin/structure/beds/00000000-0000-0000-0000-000000000000',
+      { label: 'ghost' },
+    );
+    status(r, 404);
+  });
+  await it('a coordinator cannot lay a bed', async () => {
+    const r = await call('coord', 'POST', '/api/admin/structure/beds', {
+      room_id: ctx.bedRoom,
+      count: 1,
+    });
+    status(r, 403);
+  });
+  await it('an unused bed deletes cleanly', async () => {
+    const r = await call('admin', 'DELETE', `/api/admin/structure/beds/${ctx.bedB}`);
+    status(r, 200);
+  });
+  await it('deleting a bed that is already gone is a 404', async () => {
+    const r = await call('admin', 'DELETE', `/api/admin/structure/beds/${ctx.bedB}`);
+    status(r, 404);
+  });
+
+  // =====================================================================
   group('blocks');
   await it('place a block on a bed', async () => {
     const bed = await freeBedFor(ctx.start, ctx.end);
@@ -566,8 +715,151 @@ async function main() {
     const arr = Array.isArray(r.json) ? r.json : r.json.results;
     assert(arr.some((p) => p.external_ref === `${Z}-P1`), 'search missed the new patient');
   });
-  await gap('update a patient', 'no PUT/PATCH on /api/patients/{id} — a misspelled name cannot be corrected through the API');
-  await gap('delete a patient', 'no DELETE on /api/patients/{id}');
+  await it('correct a misspelled name', async () => {
+    const r = await call('coord', 'PUT', `/api/patients/${ctx.zzPatient.id}`, {
+      last_name: 'Person-Corrected',
+    });
+    status(r, 200);
+    assert(
+      r.json.last_name === 'Person-Corrected',
+      `the correction did not land, the record reads "${r.json.last_name}"`,
+    );
+  });
+  await it('a field that was not sent keeps what was stored', async () => {
+    const r = await call('admin', 'GET', `/api/patients/${ctx.zzPatient.id}`);
+    status(r, 200);
+    assert(r.json.first_name === 'Test', `first_name was blanked to "${r.json.first_name}"`);
+    assert(r.json.sex === 'female', `sex moved to "${r.json.sex}"`);
+    assert(r.json.birth_date === '1970-04-01', `birth_date moved to "${r.json.birth_date}"`);
+    assert(
+      r.json.mobility_level === 'autonomous',
+      `mobility was reset to "${r.json.mobility_level}"`,
+    );
+  });
+  await it('a blank name is refused rather than stored', async () => {
+    const r = await call('coord', 'PUT', `/api/patients/${ctx.zzPatient.id}`, {
+      last_name: '   ',
+    });
+    status(r, 400);
+  });
+  await it('a reference another patient already holds is refused', async () => {
+    const other = await call('admin', 'POST', '/api/patients', {
+      external_ref: `${Z}-P2`,
+      first_name: 'Other',
+      last_name: 'Person',
+      sex: 'male',
+      birth_date: '1980-02-02',
+    });
+    status(other, 200);
+    const r = await call('coord', 'PUT', `/api/patients/${ctx.zzPatient.id}`, {
+      external_ref: `${Z}-P2`,
+    });
+    status(r, 409);
+    msgHas(r, 'already used');
+  });
+  await it('an unknown mobility level is refused, not defaulted', async () => {
+    const r = await call('coord', 'PUT', `/api/patients/${ctx.zzPatient.id}`, {
+      mobility_level: 'levitating',
+    });
+    status(r, 400);
+  });
+  await it('a phone number can be set, then cleared with an explicit null', async () => {
+    const set = await call('coord', 'PUT', `/api/patients/${ctx.zzPatient.id}`, {
+      phone: '06 12 34 56 78',
+    });
+    status(set, 200);
+    assert(
+      set.json.phone === '06 12 34 56 78',
+      `the phone number did not land, the record reads ${JSON.stringify(set.json.phone)}`,
+    );
+    const clr = await call('coord', 'PUT', `/api/patients/${ctx.zzPatient.id}`, { phone: null });
+    status(clr, 200);
+    assert(
+      clr.json.phone === null,
+      `null did not clear the phone number, it still reads ${JSON.stringify(clr.json.phone)}`,
+    );
+  });
+  await it('leaving a nullable field out of a PUT keeps what was stored', async () => {
+    // The other half of the same coin, and the half that loses data. If
+    // "absent" and `null` collapse together, a PUT that only corrects a
+    // last name quietly wipes the phone number and the specialty.
+    const withValues = await call('coord', 'PUT', `/api/patients/${ctx.zzPatient.id}`, {
+      phone: '07 98 76 54 32',
+      notes: 'Allergique aux arachides',
+    });
+    status(withValues, 200);
+    const r = await call('coord', 'PUT', `/api/patients/${ctx.zzPatient.id}`, {
+      last_name: 'Person-Corrected',
+    });
+    status(r, 200);
+    assert(
+      r.json.phone === '07 98 76 54 32',
+      `the phone number was wiped by an unrelated update, it reads ${JSON.stringify(r.json.phone)}`,
+    );
+    assert(
+      r.json.notes === 'Allergique aux arachides',
+      `the notes were wiped by an unrelated update, they read ${JSON.stringify(r.json.notes)}`,
+    );
+  });
+  await it('the audit says when a field was cleared, not just that it is null', async () => {
+    // Without this the trail cannot tell the two apart: the row reads null
+    // whether the value was just taken away or was never there. A cleared
+    // phone number is a deliberate act and should look like one.
+    const clr = await call('coord', 'PUT', `/api/patients/${ctx.zzPatient.id}`, { phone: null });
+    status(clr, 200);
+    const trail = await call('admin', 'GET', '/api/admin/audit?entity_type=patient&limit=50');
+    status(trail, 200);
+    const mine = trail.json.filter((e) => e.entity_id === ctx.zzPatient.id);
+    assert(mine.length > 0, 'no audit entry for this patient at all');
+    const clearEntry = mine.find((e) => (e.detail?.cleared ?? []).includes('phone'));
+    assert(
+      clearEntry,
+      `clearing the phone number left no trace: ${JSON.stringify(mine.slice(0, 3))}`,
+    );
+
+    // And the converse: an update that touches nothing nullable must not
+    // claim anything was cleared.
+    const rename = await call('coord', 'PUT', `/api/patients/${ctx.zzPatient.id}`, {
+      last_name: 'Person-Corrected',
+    });
+    status(rename, 200);
+    const after = await call('admin', 'GET', '/api/admin/audit?entity_type=patient&limit=50');
+    status(after, 200);
+    const newest = after.json
+      .filter((e) => e.entity_id === ctx.zzPatient.id)
+      .find((e) => e.at > clearEntry.at);
+    assert(newest, 'the rename was not audited');
+    assert(
+      newest.detail?.cleared === undefined,
+      `a rename that cleared nothing reports cleared=${JSON.stringify(newest.detail.cleared)}`,
+    );
+  });
+  await it('a patient with no history deletes cleanly', async () => {
+    const c = await call('coord', 'POST', '/api/patients', {
+      external_ref: `${Z}-PDEL`,
+      first_name: 'Oops',
+      last_name: 'Duplicate',
+      sex: 'male',
+      birth_date: '1990-01-01',
+    });
+    status(c, 200);
+    const r = await call('admin', 'DELETE', `/api/patients/${c.json.id}`);
+    status(r, 200);
+    const gone = await call('admin', 'GET', `/api/patients/${c.json.id}`);
+    status(gone, 404);
+  });
+  await it('a coordinator cannot delete a patient', async () => {
+    const c = await call('coord', 'POST', '/api/patients', {
+      external_ref: `${Z}-PNODEL`,
+      first_name: 'Still',
+      last_name: 'Here',
+      sex: 'female',
+      birth_date: '1985-05-05',
+    });
+    status(c, 200);
+    const r = await call('coord', 'DELETE', `/api/patients/${c.json.id}`);
+    status(r, 403);
+  });
 
   // =====================================================================
   group('stays');
@@ -631,6 +923,52 @@ async function main() {
     const r = await call('coord', 'POST', `/api/stays/${ctx.stay}/activate`);
     status(r, 409);
   });
+  await it('the sex cannot change while the patient holds a bed', async () => {
+    const r = await call('coord', 'PUT', `/api/patients/${ctx.zzPatient.id}`, { sex: 'male' });
+    status(r, 409);
+    msgHas(r, 'sexe');
+  });
+  await it('the birth date cannot change while the patient holds a bed', async () => {
+    const r = await call('coord', 'PUT', `/api/patients/${ctx.zzPatient.id}`, {
+      birth_date: '1999-01-01',
+    });
+    status(r, 409);
+    msgHas(r, 'naissance');
+  });
+  await it('re-sending what the server already has stays legal', async () => {
+    // The guard is against a *different* value, not against the field being
+    // present. Otherwise replaying an export of this very record would fail
+    // on its own data.
+    const cur = await call('admin', 'GET', `/api/patients/${ctx.zzPatient.id}`);
+    status(cur, 200);
+    const r = await call('coord', 'PUT', `/api/patients/${ctx.zzPatient.id}`, {
+      sex: cur.json.sex,
+      birth_date: cur.json.birth_date,
+    });
+    status(r, 200);
+  });
+  await it('a bed holding a stay cannot be deleted', async () => {
+    const r = await call('admin', 'DELETE', `/api/admin/structure/beds/${ctx.admitBed.bed_id}`);
+    status(r, 409);
+    msgHas(r, 'séjour');
+  });
+  await it('a bed holding a stay cannot be switched off', async () => {
+    const r = await call('admin', 'PUT', `/api/admin/structure/beds/${ctx.admitBed.bed_id}`, {
+      is_active: false,
+    });
+    status(r, 409);
+  });
+  await it('a bed holding a stay can still be renamed', async () => {
+    const r = await call('admin', 'PUT', `/api/admin/structure/beds/${ctx.admitBed.bed_id}`, {
+      label: `${Z}BedRenamed`,
+    });
+    status(r, 200);
+  });
+  await it('a patient who has been admitted cannot be deleted', async () => {
+    const r = await call('admin', 'DELETE', `/api/patients/${ctx.zzPatient.id}`);
+    status(r, 409);
+    msgHas(r, 'historique');
+  });
 
   // =====================================================================
   group('hygiene');
@@ -650,6 +988,22 @@ async function main() {
     ctx.turnoverView = r.json;
     assert(r.json.state === 'dirty', `a new job should start dirty, got ${r.json.state}`);
   });
+  await it('read one turnover back by id', async () => {
+    const r = await call('admin', 'GET', `/api/hygiene/turnovers/${ctx.turnover}`);
+    status(r, 200);
+    assert(r.json.id === ctx.turnover, 'a different turnover came back');
+    assert((r.json.checks ?? []).length > 0, 'the detail arrived with no checklist');
+    present(r.json.room_label, 'room label on the detail');
+    assert(r.json.state === 'dirty', `the detail says ${r.json.state}, the list said dirty`);
+  });
+  await it('an unknown turnover id is a 404, not an empty object', async () => {
+    const r = await call(
+      'admin',
+      'GET',
+      '/api/hygiene/turnovers/00000000-0000-0000-0000-000000000000',
+    );
+    status(r, 404);
+  });
   await it('the checklist comes with the job', async () => {
     assert((ctx.turnoverView.checks ?? []).length > 0, 'the job arrived with no checklist');
     assert(
@@ -659,10 +1013,6 @@ async function main() {
     ctx.requiredItems = ctx.turnoverView.checks.filter((c) => c.required).map((c) => c.code);
     assert(ctx.turnoverView.outstanding > 0, 'a brand new job should have something outstanding');
   });
-  await gap(
-    'read one turnover back',
-    'no GET /api/hygiene/turnovers/{id} — the checklist is only visible in the create response or the board',
-  );
   await it('signing off before the checks are done is refused by name', async () => {
     const r = await call('admin', 'POST', `/api/hygiene/turnovers/${ctx.turnover}/cleaned`);
     status(r, 409);

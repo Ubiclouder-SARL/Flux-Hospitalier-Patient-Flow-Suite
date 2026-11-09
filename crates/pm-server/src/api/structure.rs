@@ -22,7 +22,7 @@
 
 use std::collections::HashMap;
 
-use axum::extract::{Path, State};
+use axum::extract::{Path, Query, State};
 use axum::routing::{get, post, put};
 use axum::{Json, Router};
 use serde::{Deserialize, Serialize};
@@ -51,6 +51,11 @@ pub fn routes() -> Router<AppState> {
         .route(
             "/structure/rooms/{id}",
             put(update_room).delete(delete_room),
+        )
+        .route("/structure/beds", get(list_beds).post(create_bed))
+        .route(
+            "/structure/beds/{id}",
+            put(update_bed).delete(delete_bed),
         )
         .route("/structure/specialties", post(create_specialty))
         .route(
@@ -1336,6 +1341,388 @@ async fn delete_room(
     )
     .await;
     Ok(Json(serde_json::json!({ "ok": true })))
+}
+
+// ---------------------------------------------------------------------------
+// Beds
+// ---------------------------------------------------------------------------
+//
+// The room is what a ward talks about; the bed is what it has to stand up.
+// Only the seed could ever lay one, which meant the answer to "we have
+// opened a four-bed room" was to edit Rust and rebuild the binary already
+// running on the ward server — the one thing the single-exe design rules
+// out. `delete_room` has been refusing while beds remain, on the grounds
+// that removing beds is a separate deliberate act. This is that act.
+//
+// `label` and `count` are alternatives, not combinable. A ward fitting out
+// a room wants four beds at once, not four clicks; a ward fixing one bed
+// wants a label. Sending both is refused rather than guessed at, because
+// "make four beds, the first of which is called X" and "make one bed
+// called X and four more besides" are different requests and neither is
+// obviously what was meant.
+
+#[derive(Deserialize)]
+pub struct BedInput {
+    /// The room the bed stands in. Required on create.
+    pub room_id: Option<Uuid>,
+    /// One bed, named by hand. Mutually exclusive with `count`.
+    pub label: Option<String>,
+    /// Several beds at once, named by the room's own convention.
+    pub count: Option<i16>,
+    /// Nudge added to the grade the room's attributes compute.
+    pub grade_adjust: Option<i16>,
+    /// A grade that bypasses the room's attributes entirely.
+    ///
+    /// A double option on purpose: `{"grade_override": null}` clears a
+    /// manual grade back to the computed one, while leaving the key out
+    /// keeps what is stored. A single option cannot tell those two apart,
+    /// which would make an override permanent the moment it is set — and an
+    /// override put in years ago by someone who has since left is precisely
+    /// the thing a new admin needs to be able to undo.
+    ///
+    /// `i16` because the column is `smallint` and sqlx has no `u8` for
+    /// Postgres; the range is checked rather than trusted.
+    #[serde(default, deserialize_with = "crate::api::clearable")]
+    pub grade_override: Option<Option<i16>>,
+    pub is_active: Option<bool>,
+}
+
+#[derive(Deserialize)]
+pub struct BedQuery {
+    /// Restrict to one room.
+    pub room: Option<Uuid>,
+}
+
+#[derive(Serialize, sqlx::FromRow)]
+struct BedView {
+    id: Uuid,
+    room_id: Uuid,
+    room_label: String,
+    label: String,
+    grade_adjust: i16,
+    /// `smallint` in the column. sqlx has no `u8` for Postgres, so this
+    /// stays `i16` at the boundary and narrows only where the core model
+    /// asks for it — the same way the loader does.
+    grade_override: Option<i16>,
+    is_active: bool,
+    /// Planned or active stays on this bed right now.
+    occupied: i64,
+    /// Every stay this bed has ever had. What makes it undeletable.
+    stay_history: i64,
+}
+
+/// The seed's own labelling convention, so a bed laid through the API is
+/// indistinguishable from one the seed laid: a single carries the room's
+/// label plain, a shared room letters its beds A, B, C.
+///
+/// Past Z the letters run out and numbers take over. A twenty-seven-bed room
+/// is not a thing that happens; a function that panics on one is a thing
+/// somebody could write.
+fn bed_label(room_label: &str, capacity: i16, index: i64) -> String {
+    if capacity <= 1 && index == 0 {
+        return room_label.to_string();
+    }
+    if index < 26 {
+        format!("{room_label}{}", (b'A' + index as u8) as char)
+    } else {
+        format!("{room_label}{}", index + 1)
+    }
+}
+
+/// A manual grade is *stored*, not clamped, while the board shows the
+/// clamped result. Accept `99` and the row says 99 and the screen says 5:
+/// two truths about one bed, and only one of them is visible. So the
+/// boundary is enforced on the way in rather than papered over on the way
+/// out, the same reason `check_capacity_range` exists.
+fn check_grade(g: Option<i16>) -> Result<Option<i16>, ApiError> {
+    if let Some(g) = g {
+        ApiError::ensure(
+            (i16::from(pm_core::MIN_GRADE)..=i16::from(pm_core::MAX_GRADE)).contains(&g),
+            ApiError::BadRequest,
+            format!(
+                "grade_override must be between {} and {}",
+                pm_core::MIN_GRADE, pm_core::MAX_GRADE
+            ),
+        )?;
+    }
+    Ok(g)
+}
+
+async fn list_beds(
+    State(state): State<AppState>,
+    _user: AuthUser,
+    Query(q): Query<BedQuery>,
+) -> ApiResult<Json<Vec<BedView>>> {
+    let rows: Vec<BedView> = sqlx::query_as(
+        "SELECT b.id, b.room_id, r.label AS room_label, b.label, b.grade_adjust,
+                b.grade_override, b.is_active,
+                (SELECT count(*) FROM stays s
+                  WHERE s.bed_id = b.id AND s.status IN ('planned','active')) AS occupied,
+                (SELECT count(*) FROM stays s WHERE s.bed_id = b.id) AS stay_history
+           FROM beds b JOIN rooms r ON r.id = b.room_id
+          WHERE $1::uuid IS NULL OR b.room_id = $1
+          ORDER BY r.label, b.label",
+    )
+    .bind(q.room)
+    .fetch_all(&state.pool)
+    .await?;
+    Ok(Json(rows))
+}
+
+async fn create_bed(
+    State(state): State<AppState>,
+    user: AuthUser,
+    Json(body): Json<BedInput>,
+) -> ApiResult<Json<serde_json::Value>> {
+    user.require(Role::Admin)?;
+
+    let room_id = ApiError::required(body.room_id, "the room it stands in")?;
+    let room: Option<(String, i16)> =
+        sqlx::query_as("SELECT label, capacity FROM rooms WHERE id = $1")
+            .bind(room_id)
+            .fetch_optional(&state.pool)
+            .await?;
+    let (room_label, capacity) = ApiError::required(room, "room")?;
+
+    let given = body
+        .label
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| s.to_string());
+    let both = given.is_some() && body.count.is_some();
+    let neither = given.is_none() && body.count.is_none();
+    ApiError::ensure(
+        !both && !neither,
+        ApiError::BadRequest,
+        "give either a label for one bed, or a count to lay several — not both, and not neither",
+    )?;
+
+    let existing: i64 = sqlx::query_scalar("SELECT count(*) FROM beds WHERE room_id = $1")
+        .bind(room_id)
+        .fetch_one(&state.pool)
+        .await?;
+
+    let labels: Vec<String> = match given {
+        Some(l) => vec![l],
+        None => {
+            let count = body.count.unwrap();
+            ApiError::ensure(
+                (1..=50).contains(&count),
+                ApiError::BadRequest,
+                "count must be between 1 and 50",
+            )?;
+            (0..count)
+                .map(|i| bed_label(&room_label, capacity, existing + i64::from(i)))
+                .collect()
+        }
+    };
+
+    // The room's capacity is the hard truth about how many places exist.
+    // Laying past it makes the room a lie: the board would say four and the
+    // floor would hold five, and the fifth bed is the one nobody can find
+    // when the ward is full at two in the morning.
+    let adding = labels.len() as i64;
+    ApiError::ensure(
+        existing + adding <= i64::from(capacity),
+        ApiError::BadRequest,
+        format!("{room_label} holds {capacity} and already has {existing}"),
+    )?;
+
+    let mut tx = state.pool.begin().await?;
+    let mut ids = Vec::with_capacity(labels.len());
+    for l in &labels {
+        let row: (Uuid,) = sqlx::query_as(
+            "INSERT INTO beds (id, room_id, label, grade_adjust, grade_override, is_active)
+             VALUES ($1,$2,$3,$4,$5,$6) RETURNING id",
+        )
+        .bind(Uuid::now_v7())
+        .bind(room_id)
+        .bind(l)
+        .bind(body.grade_adjust.unwrap_or(0))
+        .bind(check_grade(body.grade_override.clone().flatten())?)
+        .bind(body.is_active.unwrap_or(true))
+        .fetch_one(&mut *tx)
+        .await
+        .map_err(unique_as_conflict(
+            "a bed with that label already exists in that room",
+        ))?;
+        ids.push(row.0);
+    }
+    tx.commit().await?;
+
+    audit_bed(&state, &user, "bed.created", &ids, &body).await;
+    state.hub.publish(crate::ws::WsEvent::new(
+        crate::modules::topics::BED_CHANGED,
+        serde_json::json!({ "room": room_id }),
+    ));
+    Ok(Json(serde_json::json!({ "ok": true, "ids": ids })))
+}
+
+async fn update_bed(
+    State(state): State<AppState>,
+    user: AuthUser,
+    Path(id): Path<Uuid>,
+    Json(body): Json<BedInput>,
+) -> ApiResult<Json<serde_json::Value>> {
+    user.require(Role::Admin)?;
+
+    let current: Option<(Uuid, String, i16, Option<i16>, bool)> = sqlx::query_as(
+        "SELECT room_id, label, grade_adjust, grade_override, is_active
+           FROM beds WHERE id = $1",
+    )
+    .bind(id)
+    .fetch_optional(&state.pool)
+    .await?;
+    let (room_id, cur_label, cur_adjust, cur_override, cur_active) =
+        ApiError::required(current, "bed")?;
+
+    let label = match &body.label {
+        Some(raw) => clean(raw, "a bed needs a label")?,
+        None => cur_label.clone(),
+    };
+    let adjust = body.grade_adjust.unwrap_or(cur_adjust);
+    let override_ = match &body.grade_override {
+        Some(inner) => check_grade(inner.clone())?,
+        None => cur_override,
+    };
+    let active = body.is_active.unwrap_or(cur_active);
+
+    // A bed that is switched off while someone is booked into it breaks a
+    // promise that has already been made out loud. The admission is planned,
+    // the family has been told, and the bed has quietly stopped existing.
+    if !active {
+        let booked: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM stays WHERE bed_id = $1 AND status IN ('planned','active')",
+        )
+        .bind(id)
+        .fetch_one(&state.pool)
+        .await?;
+        ApiError::ensure(
+            booked == 0,
+            ApiError::Conflict,
+            format!("{booked} séjour(s) sont déjà posés sur ce lit"),
+        )?;
+    }
+
+    let res = sqlx::query(
+        "UPDATE beds SET label = $2, grade_adjust = $3, grade_override = $4, is_active = $5
+         WHERE id = $1",
+    )
+    .bind(id)
+    .bind(&label)
+    .bind(adjust)
+    .bind(override_)
+    .bind(active)
+    .execute(&state.pool)
+    .await
+    .map_err(unique_as_conflict("a bed with that label already exists in that room"))?;
+    ApiError::ensure(
+        res.rows_affected() > 0,
+        ApiError::NotFound,
+        "that bed was not found",
+    )?;
+
+    audit_bed(&state, &user, "bed.updated", &[id], &body).await;
+    state.hub.publish(crate::ws::WsEvent::new(
+        crate::modules::topics::BED_CHANGED,
+        serde_json::json!({ "room": room_id }),
+    ));
+    Ok(Json(serde_json::json!({ "ok": true, "id": id })))
+}
+
+async fn delete_bed(
+    State(state): State<AppState>,
+    user: AuthUser,
+    Path(id): Path<Uuid>,
+) -> ApiResult<Json<serde_json::Value>> {
+    user.require(Role::Admin)?;
+
+    // Every stay, not merely every live one. `stays.bed_id` carries no
+    // cascade clause, so Postgres would refuse this anyway; answering 409
+    // with the number says what is wrong instead of letting a constraint
+    // name arrive as a 500.
+    //
+    // The way to retire a used bed is `is_active = false`. It stops the bed
+    // being offered while keeping every record that passed through it, which
+    // is the whole reason the flag exists.
+    let stays: i64 = sqlx::query_scalar("SELECT count(*) FROM stays WHERE bed_id = $1")
+        .bind(id)
+        .fetch_one(&state.pool)
+        .await?;
+    ApiError::ensure(
+        stays == 0,
+        ApiError::Conflict,
+        format!(
+            "{stays} séjour(s) dans l'historique de ce lit. Désactivez-le plutôt : \
+             la suppression emporterait ses blocages et son historique de nettoyage."
+        ),
+    )?;
+
+    let blocks: i64 = sqlx::query_scalar("SELECT count(*) FROM bed_blocks WHERE bed_id = $1")
+        .bind(id)
+        .fetch_one(&state.pool)
+        .await?;
+
+    let res = sqlx::query("DELETE FROM beds WHERE id = $1")
+        .bind(id)
+        .execute(&state.pool)
+        .await?;
+    ApiError::ensure(
+        res.rows_affected() > 0,
+        ApiError::NotFound,
+        "that bed was not found",
+    )?;
+
+    crate::audit::record(
+        &state.pool,
+        Some(&user),
+        "bed.deleted",
+        "bed",
+        Some(id),
+        serde_json::json!({ "blocks_removed": blocks }),
+    )
+    .await;
+    state.hub.publish(crate::ws::WsEvent::new(
+        crate::modules::topics::BED_CHANGED,
+        serde_json::json!({}),
+    ));
+    Ok(Json(serde_json::json!({ "ok": true, "blocks_removed": blocks })))
+}
+
+async fn audit_bed(
+    state: &AppState,
+    user: &AuthUser,
+    action: &str,
+    ids: &[Uuid],
+    body: &BedInput,
+) {
+    // The audit is a record of what was *touched*, not a snapshot of the
+    // request shape. `grade_override` has three states and flattening them
+    // makes a plain rename read as though someone removed a manual grade.
+    // So: untouched is absent, cleared is null, set is the value.
+    let mut payload = serde_json::Map::new();
+    payload.insert("room".into(), serde_json::json!(body.room_id));
+    payload.insert("label".into(), serde_json::json!(&body.label));
+    payload.insert("count".into(), serde_json::json!(ids.len()));
+    if let Some(adjust) = body.grade_adjust {
+        payload.insert("grade_adjust".into(), serde_json::json!(adjust));
+    }
+    if let Some(override_) = &body.grade_override {
+        payload.insert("grade_override".into(), serde_json::json!(override_.clone()));
+    }
+    if let Some(active) = body.is_active {
+        payload.insert("is_active".into(), serde_json::json!(active));
+    }
+    crate::audit::record(
+        &state.pool,
+        Some(user),
+        action,
+        "bed",
+        ids.first().copied(),
+        serde_json::Value::Object(payload),
+    )
+    .await;
 }
 
 async fn create_specialty(
