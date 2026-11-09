@@ -41,6 +41,7 @@ import { MobilityBadge, MobilitySelect } from '../components/MobilitySelect';
 import { ScopePicker, scopeUnitIds } from '../components/ScopePicker';
 import { SummaryStrip } from '../components/SummaryStrip';
 import { inputToIso, zonedInputValue } from '../hospitalTime';
+import { atLeast } from '../roles';
 
 interface Props {
   boot: Bootstrap;
@@ -108,11 +109,59 @@ const EMPTY_DRAFT: {
   mobility_level: 'autonomous',
 };
 
-export function EntriesPage({ boot }: Props) {
+/**
+ * The correction form's shape.
+ *
+ * The create draft plus `notes`: a ward correcting a dossier has something to
+ * write down, whereas the create path is inventing a person it knows nothing
+ * about yet. Nullable fields are held as plain strings here and turned into
+ * `null` on save — an emptied box is a deliberate removal, and the server
+ * reads `""` as a value that was set, not one taken away.
+ */
+interface EditDraft {
+  external_ref: string;
+  first_name: string;
+  last_name: string;
+  sex: PatientView['sex'];
+  birth_date: string;
+  phone: string;
+  specialty_id: string;
+  mobility_level: MobilityLevel;
+  notes: string;
+}
+
+function draftFromPatient(p: PatientView): EditDraft {
+  return {
+    external_ref: p.external_ref,
+    first_name: p.first_name,
+    last_name: p.last_name,
+    sex: p.sex,
+    birth_date: p.birth_date,
+    // The three the dossier can genuinely hold nothing in. `null` becomes an
+    // empty box here and goes back out as `null`, so "cleared" survives the
+    // round trip instead of turning into an empty string.
+    phone: p.phone ?? '',
+    specialty_id: p.specialty_id ?? '',
+    mobility_level: p.mobility_level,
+    notes: p.notes ?? '',
+  };
+}
+
+export function EntriesPage({ boot, user }: Props) {
   const { t } = useTranslation();
+  // Correction is coordinator and up; removal is admin only. The server is
+  // deliberately stricter on the delete than on the edit, and a button that
+  // can only ever come back 403 is worse than no button at all.
+  const canEdit = atLeast(user.role, 'unit_coordinator');
+  const canDelete = user.role === 'admin';
   const [query, setQuery] = useState('');
   const [patients, setPatients] = useState<PatientView[]>([]);
   const [patient, setPatient] = useState<PatientView | null>(null);
+  // The dossier being corrected is held apart from the one being admitted:
+  // fixing a name must not disturb an admission already under way on screen,
+  // and the edit modal has to survive being opened from the result list while
+  // nothing else on the page moves.
+  const [editing, setEditing] = useState<PatientView | null>(null);
   const [beds, setBeds] = useState<AvailableBed[]>([]);
   const [bed, setBed] = useState<BedChoice | null>(null);
   // 'suggested' is the engine's ranked list. 'manual' is every bed in the
@@ -315,6 +364,42 @@ export function EntriesPage({ boot }: Props) {
     }
   }
 
+  // The list the operator is looking at has to be right after a write, and
+  // the honest way to get there is the same query the search box already
+  // issued — not a guess about which visible rows a rename or a re-reference
+  // touched. A row that no longer matches the query disappearing is the search
+  // telling the truth, not a bug.
+  const refreshPatients = useCallback(async () => {
+    if (query.trim().length < 2) return;
+    try {
+      setPatients(await api.patients(query));
+    } catch (e) {
+      setError(String(e));
+    }
+  }, [query]);
+
+  // Whether a dossier may actually go is the server's call, not ours: one
+  // stay, meal order or visit ever recorded against it makes the row
+  // undeletable, and none of that is visible from `PatientView`. So the
+  // button stays live for an admin, the confirm makes them mean it, and the
+  // refusal is passed through exactly as written rather than paraphrased.
+  async function removePatient(p: PatientView) {
+    const name = `${p.first_name} ${p.last_name} (${p.external_ref})`;
+    if (!window.confirm(t('entries.deleteConfirm', { name }))) return;
+    setBusy(true);
+    setError(null);
+    try {
+      await api.deletePatient(p.id);
+      setPatients((prev) => prev.filter((x) => x.id !== p.id));
+      setPatient((cur) => (cur && cur.id === p.id ? null : cur));
+      setDone(t('entries.deleted', { name }));
+    } catch (e) {
+      setError(e instanceof ApiError ? e.message : String(e));
+    } finally {
+      setBusy(false);
+    }
+  }
+
   async function evaluateAndConfirm() {
     if (!patient || !bed) return;
     setBusy(true);
@@ -409,6 +494,45 @@ export function EntriesPage({ boot }: Props) {
                   <td className="muted">{p.external_ref}</td>
                   <td className="muted">{p.band_code}</td>
                   <td className="muted">{t(`sex.${p.sex}`)}</td>
+                  {/* The row itself picks the patient, so the actions have to
+                      stop the click dead — including in the gap between the
+                      two buttons, where a stray click would otherwise select
+                      someone mid-correction. */}
+                  {(canEdit || canDelete) && (
+                    <td
+                      style={{ textAlign: 'right', whiteSpace: 'nowrap' }}
+                      onClick={(e) => e.stopPropagation()}
+                    >
+                      {canEdit && (
+                        <button
+                          type="button"
+                          className="ghost small"
+                          disabled={busy}
+                          title={t('entries.editPatient')}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setEditing(p);
+                          }}
+                        >
+                          {t('common.edit')}
+                        </button>
+                      )}
+                      {canDelete && (
+                        <button
+                          type="button"
+                          className="ghost small danger"
+                          disabled={busy}
+                          title={t('entries.deletePatientHint')}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            void removePatient(p);
+                          }}
+                        >
+                          {t('common.delete')}
+                        </button>
+                      )}
+                    </td>
+                  )}
                 </tr>
               ))}
             </tbody>
@@ -817,6 +941,27 @@ export function EntriesPage({ boot }: Props) {
         </div>
       )}
 
+      {editing && (
+        <EditPatientModal
+          boot={boot}
+          patient={editing}
+          onClose={() => setEditing(null)}
+          onSaved={(saved) => {
+            setEditing(null);
+            setDone(t('entries.updated'));
+            // Patched locally first so the row is right even when the query
+            // was too short to re-run, then re-read so the list is the
+            // server's answer rather than our copy of it.
+            setPatients((prev) => prev.map((p) => (p.id === saved.id ? saved : p)));
+            // The selected patient is the one an admission is being built
+            // around. Replacing it re-runs the bed query against the
+            // corrected specialty, which is the point.
+            setPatient((cur) => (cur && cur.id === saved.id ? saved : cur));
+            void refreshPatients();
+          }}
+        />
+      )}
+
       {evaluation && (
         <CheckDialog
           evaluation={evaluation}
@@ -828,5 +973,209 @@ export function EntriesPage({ boot }: Props) {
         />
       )}
     </>
+  );
+}
+
+/**
+ * The dossier correction form.
+ *
+ * Mirrors the create form's field order with `pe-` ids rather than `np-`:
+ * both forms can be open in the same session, and a duplicated DOM id makes
+ * a label point at the wrong box.
+ *
+ * What the form cannot do is as deliberate as what it can. `sex` and
+ * `birth_date` drive room eligibility — sex against the room's policy, birth
+ * date through the age band against what the unit admits — so while the
+ * patient holds a bed they are shut here instead of left open to fail. The
+ * save leaves them out of the body entirely: omitting is the server's "keep
+ * what you have", so a field this form could not touch never becomes a write
+ * it might refuse.
+ */
+function EditPatientModal({
+  boot,
+  patient,
+  onClose,
+  onSaved,
+}: {
+  boot: Bootstrap;
+  patient: PatientView;
+  onClose: () => void;
+  onSaved: (saved: PatientView) => void;
+}) {
+  const { t } = useTranslation();
+  const [draft, setDraft] = useState<EditDraft>(() => draftFromPatient(patient));
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  const frozen = !!patient.current_bed;
+
+  // The three the server refuses blank — `non_blank` on the reference and on
+  // both names. `birth_date` needs a guard the create form's comment does not
+  // cover: the date box clears to `""` with one click on its ×, the column is
+  // NOT NULL because the age is read off it, and there is no way to say
+  // "clear it" — so an empty box is a mistake, not a request, and the 400
+  // that answers it is better held here than delivered after the click.
+  // `sex` has no such problem: the select always carries a value.
+  const canSave =
+    !!draft.external_ref.trim() &&
+    !!draft.first_name.trim() &&
+    !!draft.last_name.trim() &&
+    (frozen || !!draft.birth_date);
+
+  async function save() {
+    if (!canSave) return;
+    setBusy(true);
+    setError(null);
+    try {
+      const body: Record<string, unknown> = {
+        external_ref: draft.external_ref.trim(),
+        first_name: draft.first_name.trim(),
+        last_name: draft.last_name.trim(),
+        mobility_level: draft.mobility_level,
+        // An emptied box means "take that away", and `""` is not how that is
+        // said here — it would store an empty string where the column should
+        // read null. `null` is the verb.
+        phone: draft.phone.trim() || null,
+        notes: draft.notes.trim() || null,
+        specialty_id: draft.specialty_id || null,
+      };
+      if (!frozen) {
+        body.sex = draft.sex;
+        body.birth_date = draft.birth_date;
+      }
+      onSaved(await api.updatePatient(patient.id, body));
+    } catch (e) {
+      setError(e instanceof ApiError ? e.message : String(e));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <div className="modal-backdrop" role="dialog" aria-modal="true" onClick={onClose}>
+      <div className="modal" onClick={(e) => e.stopPropagation()}>
+        <div className="modal-head">
+          <h2>
+            {t('entries.editPatient')} — {patient.first_name} {patient.last_name}
+          </h2>
+        </div>
+        <div className="modal-body stack">
+          {error && <p className="error-text">{error}</p>}
+
+          <div className="grid-controls">
+            <div>
+              <label htmlFor="pe-ref">{t('entries.ref')}</label>
+              <input
+                id="pe-ref"
+                value={draft.external_ref}
+                onChange={(e) => setDraft({ ...draft, external_ref: e.target.value })}
+              />
+            </div>
+            <div>
+              <label htmlFor="pe-first">{t('entries.firstName')}</label>
+              <input
+                id="pe-first"
+                value={draft.first_name}
+                onChange={(e) => setDraft({ ...draft, first_name: e.target.value })}
+              />
+            </div>
+            <div>
+              <label htmlFor="pe-last">{t('entries.lastName')}</label>
+              <input
+                id="pe-last"
+                value={draft.last_name}
+                onChange={(e) => setDraft({ ...draft, last_name: e.target.value })}
+              />
+            </div>
+            <div>
+              <label htmlFor="pe-sex">{t('availability.sex')}</label>
+              <select
+                id="pe-sex"
+                value={draft.sex}
+                disabled={frozen || busy}
+                onChange={(e) => setDraft({ ...draft, sex: e.target.value as PatientView['sex'] })}
+              >
+                <option value="female">{t('sex.female')}</option>
+                <option value="male">{t('sex.male')}</option>
+                <option value="other">{t('sex.other')}</option>
+              </select>
+            </div>
+            <div>
+              <label htmlFor="pe-birth">{t('entries.birthDate')}</label>
+              <input
+                id="pe-birth"
+                type="date"
+                value={draft.birth_date}
+                disabled={frozen || busy}
+                onChange={(e) => setDraft({ ...draft, birth_date: e.target.value })}
+              />
+            </div>
+            <div>
+              <label htmlFor="pe-phone">
+                {t('entries.phone')} <span className="muted">({t('common.optional')})</span>
+              </label>
+              <input
+                id="pe-phone"
+                type="tel"
+                value={draft.phone}
+                onChange={(e) => setDraft({ ...draft, phone: e.target.value })}
+              />
+            </div>
+            {boot.specialties.length > 0 && (
+              <div>
+                <label htmlFor="pe-spec">
+                  {t('availability.specialty')} <span className="muted">({t('common.optional')})</span>
+                </label>
+                <select
+                  id="pe-spec"
+                  value={draft.specialty_id}
+                  disabled={busy}
+                  onChange={(e) => setDraft({ ...draft, specialty_id: e.target.value })}
+                >
+                  <option value="">{t('common.none')}</option>
+                  {boot.specialties.map((s) => (
+                    <option key={s.id} value={s.id}>
+                      {s.code}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            )}
+            <div>
+              <label htmlFor="pe-mob">{t('mobility.label')}</label>
+              <MobilitySelect
+                id="pe-mob"
+                value={draft.mobility_level}
+                disabled={busy}
+                onChange={(level) => setDraft({ ...draft, mobility_level: level })}
+              />
+              <span className="muted">{t('mobility.hint')}</span>
+            </div>
+            <div>
+              <label htmlFor="pe-notes">
+                {t('common.notes')} <span className="muted">({t('common.optional')})</span>
+              </label>
+              <textarea
+                id="pe-notes"
+                rows={3}
+                value={draft.notes}
+                onChange={(e) => setDraft({ ...draft, notes: e.target.value })}
+              />
+            </div>
+          </div>
+
+          {/* Said rather than enforced by a failed request. The bed is the
+              reason these two are locked, so the way to unlock them is named
+              with it. */}
+          {frozen && <p className="muted">{t('entries.frozenWhileBed')}</p>}
+        </div>
+        <div className="modal-foot">
+          <button onClick={onClose}>{t('common.cancel')}</button>
+          <button className="primary" disabled={!canSave || busy} onClick={() => void save()}>
+            {t('common.save')}
+          </button>
+        </div>
+      </div>
+    </div>
   );
 }

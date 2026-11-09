@@ -8,6 +8,7 @@
 import type {
   Asset,
   AvailabilityResponse,
+  Bed,
   BlockReason,
   BlockRow,
   Bootstrap,
@@ -147,6 +148,13 @@ export const api = {
   patient: (id: string) => request<PatientView>(`/api/patients/${id}`),
   createPatient: (body: Record<string, unknown>) =>
     request<PatientView>('/api/patients', { method: 'POST', body: JSON.stringify(body) }),
+  // A field left out of `body` keeps what is stored; sending it as `null`
+  // clears it. The two are different verbs on the server and the caller has
+  // to keep them apart — see `clearable` in the API.
+  updatePatient: (id: string, body: Record<string, unknown>) =>
+    request<PatientView>(`/api/patients/${id}`, { method: 'PUT', body: JSON.stringify(body) }),
+  deletePatient: (id: string) =>
+    request<{ ok: boolean }>(`/api/patients/${id}`, { method: 'DELETE' }),
   setPatientTags: (id: string, tags: string[]) =>
     request<{ ok: boolean }>(`/api/patients/${id}/tags`, {
       method: 'POST',
@@ -766,6 +774,27 @@ export const api = {
       }),
     deleteRoom: (id: string) =>
       request<{ ok: boolean }>(`/api/admin/structure/rooms/${id}`, { method: 'DELETE' }),
+    beds: (room?: string) =>
+      request<Bed[]>(`/api/admin/structure/beds${room ? `?room=${room}` : ''}`),
+    // `label` and `count` are mutually exclusive — the server refuses a
+    // body carrying both rather than guessing which request was meant.
+    createBed: (body: Record<string, unknown>) =>
+      request<{ ok: boolean; ids: string[] }>('/api/admin/structure/beds', {
+        method: 'POST',
+        body: JSON.stringify(body),
+      }),
+    // Omitting `grade_override` keeps the stored grade; sending it as
+    // `null` drops the manual override back to the computed one.
+    updateBed: (id: string, body: Record<string, unknown>) =>
+      request<{ ok: boolean; id: string }>(`/api/admin/structure/beds/${id}`, {
+        method: 'PUT',
+        body: JSON.stringify(body),
+      }),
+    deleteBed: (id: string) =>
+      request<{ ok: boolean; blocks_removed: number }>(
+        `/api/admin/structure/beds/${id}`,
+        { method: 'DELETE' },
+      ),
     audit: (limit = 100) => request<unknown[]>(`/api/admin/audit?limit=${limit}`),
   },
 };

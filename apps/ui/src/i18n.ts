@@ -27,7 +27,7 @@ export function rememberLanguage(lang: string) {
 const fr = {
   translation: {
     app: {
-      title: 'Gestion des lits',
+      title: 'Gestion non médicale des patients',
       subtitle: 'Flux patients — hors médical',
     },
     nav: {
@@ -322,6 +322,14 @@ const fr = {
       bedChosen: '{{bed}} — {{where}}',
       manualNotFree:
         '{{bed}} ({{where}}) est {{state}}. La vérification dira si l’admission est malgré tout possible.',
+      editPatient: 'Modifier le dossier',
+      deletePatientHint: 'Suppression définitive. Refusée si le patient a un historique.',
+      deleteConfirm:
+        'Supprimer le dossier de {{name}} ? C’est définitif, il n’y a pas de corbeille.',
+      deleted: 'Dossier patient supprimé.',
+      updated: 'Dossier patient mis à jour.',
+      frozenWhileBed:
+        'Sexe et date de naissance figés tant que le patient occupe un lit : ils pilotent la tranche d’âge et donc ce que l’unité admet. Enregistrez d’abord la sortie, puis modifiez le dossier.',
     },
     exits: {
       title: 'Sorties',
@@ -1221,6 +1229,28 @@ const fr = {
         retired: 'retirée',
         collapse: 'Replier tout',
         expand: 'Déplier tout',
+        roomLabel: 'Libellé de la chambre',
+        typeRange: 'Ce type admet de {{min}} à {{max}} lit(s).',
+        addBed: 'Ajouter des lits',
+        newBedName: 'Nouveau lit',
+        emptyBuildings: 'Aucun bâtiment dans cet hôpital.',
+        emptyBeds: 'Aucun lit dans cette chambre.',
+        bedMode: 'Pose',
+        bedModeLabel: 'Un lit, nommé à la main',
+        bedModeCount: 'Plusieurs lits, nommés d’après la chambre',
+        bedInRoom: 'Dans {{room}} — la chambre tient {{capacity}} place(s).',
+        bedLabel: 'Libellé du lit',
+        bedCount: 'Nombre de lits',
+        gradeAdjust: 'Ajustement de grade',
+        gradeAdjustHint: 'Petit décalage ajouté au grade calculé depuis la chambre.',
+        gradeOverride: 'Grade imposé',
+        gradeComputed: 'Calculé depuis la chambre',
+        gradeOverrideHint:
+          'Court-circuite le calcul. Décocher remet au grade calculé ; ne pas y toucher ne change rien.',
+        gradeRange: 'Le grade va de 1 à 5.',
+        bedBooked: 'Des séjours sont posés sur ce lit : on ne le retire pas tant qu’il est réservé.',
+        bedOccupiedNow: '{{count}} occupé(s) en ce moment',
+        nStayHistory: '{{count}} séjour(s) dans l’historique',
       },
       bands: {
         intro:
@@ -1369,7 +1399,7 @@ const fr = {
 const en: typeof fr = {
   translation: {
     app: {
-      title: 'Bed management',
+      title: 'Non-clinical patient management',
       subtitle: 'Patient flow — non-clinical',
     },
     nav: {
@@ -1658,6 +1688,13 @@ const en: typeof fr = {
       bedChosen: '{{bed}} — {{where}}',
       manualNotFree:
         '{{bed}} ({{where}}) is {{state}}. The check will say whether the admission is possible anyway.',
+      editPatient: 'Edit the record',
+      deletePatientHint: 'Permanent removal. Refused if the patient has any history.',
+      deleteConfirm: 'Delete {{name}}’s record? This is permanent — there is no recycle bin.',
+      deleted: 'Patient record deleted.',
+      updated: 'Patient record updated.',
+      frozenWhileBed:
+        'Sex and date of birth are frozen while the patient holds a bed: they drive the age band and what the unit admits. Record the discharge first, then edit the record.',
     },
     exits: {
       title: 'Exits',
@@ -2554,6 +2591,28 @@ const en: typeof fr = {
         retired: 'retired',
         collapse: 'Collapse all',
         expand: 'Expand all',
+        roomLabel: 'Room label',
+        typeRange: 'This type allows {{min}} to {{max}} bed(s).',
+        addBed: 'Add beds',
+        newBedName: 'New bed',
+        emptyBuildings: 'No buildings in this hospital.',
+        emptyBeds: 'No beds in this room.',
+        bedMode: 'Laying',
+        bedModeLabel: 'One bed, named by hand',
+        bedModeCount: 'Several beds, named after the room',
+        bedInRoom: 'In {{room}} — the room holds {{capacity}} place(s).',
+        bedLabel: 'Bed label',
+        bedCount: 'Number of beds',
+        gradeAdjust: 'Grade adjust',
+        gradeAdjustHint: 'A small nudge added to the grade computed from the room.',
+        gradeOverride: 'Forced grade',
+        gradeComputed: 'Computed from the room',
+        gradeOverrideHint:
+          'Bypasses the computation. Unticking returns the computed grade; leaving it alone changes nothing.',
+        gradeRange: 'The grade runs from 1 to 5.',
+        bedBooked: 'Stays are placed on this bed: it cannot be retired while it is reserved.',
+        bedOccupiedNow: '{{count}} occupied right now',
+        nStayHistory: '{{count}} stay(s) in the history',
       },
       bands: {
         intro: 'Bands must cover every age with no gap and no overlap. Maximum 12 bands.',
@@ -2700,7 +2759,7 @@ const en: typeof fr = {
 const de: typeof fr = {
   translation: {
     app: {
-      title: 'Bettenmanagement',
+      title: 'Nicht-klinisches Patientenmanagement',
       subtitle: 'Patientenfluss — nicht medizinisch',
     },
     nav: {
@@ -2989,6 +3048,13 @@ const de: typeof fr = {
       bedChosen: '{{bed}} — {{where}}',
       manualNotFree:
         '{{bed}} ({{where}}) ist {{state}}. Die Prüfung zeigt, ob die Aufnahme trotzdem möglich ist.',
+      editPatient: 'Datensatz bearbeiten',
+      deletePatientHint: 'Endgültige Löschung. Abgelehnt, wenn der Patient Historie hat.',
+      deleteConfirm: 'Datensatz von {{name}} löschen? Das ist endgültig — es gibt keinen Papierkorb.',
+      deleted: 'Patientdatensatz gelöscht.',
+      updated: 'Patientdatensatz aktualisiert.',
+      frozenWhileBed:
+        'Geschlecht und Geburtsdatum sind gesperrt, solange der Patient ein Bett belegt: sie steuern die Altersklasse und was die Einheit aufnimmt. Erst die Entlassung erfassen, dann den Datensatz ändern.',
     },
     exits: {
       title: 'Entlassungen',
@@ -3886,6 +3952,29 @@ const de: typeof fr = {
         retired: 'zurückgezogen',
         collapse: 'Alle einklappen',
         expand: 'Alle ausklappen',
+        roomLabel: 'Zimmertitel',
+        typeRange: 'Dieser Typ erlaubt {{min}} bis {{max}} Bett(en).',
+        addBed: 'Betten hinzufügen',
+        newBedName: 'Neues Bett',
+        emptyBuildings: 'Keine Gebäude in diesem Krankenhaus.',
+        emptyBeds: 'Keine Betten in diesem Zimmer.',
+        bedMode: 'Verlegung',
+        bedModeLabel: 'Ein Bett, von Hand benannt',
+        bedModeCount: 'Mehrere Betten, nach dem Zimmer benannt',
+        bedInRoom: 'In {{room}} — das Zimmer hat {{capacity}} Platz/plätze.',
+        bedLabel: 'Bettbezeichnung',
+        bedCount: 'Anzahl Betten',
+        gradeAdjust: 'Grade-Anpassung',
+        gradeAdjustHint: 'Kleine Verschiebung auf dem aus dem Zimmer berechneten Grad.',
+        gradeOverride: 'Erzwungener Grad',
+        gradeComputed: 'Aus dem Zimmer berechnet',
+        gradeOverrideHint:
+          'Umgeht die Berechnung. Abwählen liefert den berechneten Grad; nicht anfassen ändert nichts.',
+        gradeRange: 'Der Grad läuft von 1 bis 5.',
+        bedBooked:
+          'Auf diesem Bett liegen Aufenthalte: Es bleibt gemeldet, solange es reserviert ist.',
+        bedOccupiedNow: '{{count}} gerade belegt',
+        nStayHistory: '{{count}} Aufenthalt/Aufenthalte in der Historie',
       },
       bands: {
         intro: 'Die Gruppen müssen jedes Alter lückenlos und ohne Überlappung abdecken. Maximal 12 Gruppen.',

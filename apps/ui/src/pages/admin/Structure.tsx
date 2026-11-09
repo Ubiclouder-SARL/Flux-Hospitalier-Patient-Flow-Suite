@@ -16,13 +16,26 @@ import { Fragment, useCallback, useEffect, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { api, ApiError } from '../../api';
 import { SummaryStrip } from '../../components/SummaryStrip';
-import type { Bootstrap, NodeInput, StructureNode, StructureTree } from '../../types';
+import type { Bed, Bootstrap, NodeInput, RoomType, StructureNode, StructureTree } from '../../types';
 
-/** The three levels that hang below the hospital. */
-type NodeKind = 'building' | 'pole' | 'unit';
+/**
+ * The levels that hang below the hospital.
+ *
+ * Rooms and beds have been arriving in the same payload all along, as
+ * `children_nodes` of a unit and of a room respectively — the tree was
+ * built for them and the screen just never went past the unit.
+ */
+type NodeKind = 'building' | 'pole' | 'unit' | 'room' | 'bed';
 
 /** Everything the inline editor can be pointed at. */
 type EditKind = NodeKind | 'specialty';
+
+/**
+ * The levels that go through the generic `NodeInput` write path. Rooms
+ * and beds are excluded because their bodies carry a capacity and a grade
+ * pair that `NodeInput` has no field for; they use `saveRoom`/`saveBed`.
+ */
+type NodeWriteKind = Exclude<EditKind, 'room' | 'bed'>;
 
 /** The locales a specialty is expected to carry a name in. */
 const LOCALES = ['fr', 'en', 'de'] as const;
@@ -31,9 +44,14 @@ const LOCALES = ['fr', 'en', 'de'] as const;
  * One call site per verb per level. Pulled out so the handlers read as
  * "save this level" instead of a switch; these are arrow properties on
  * `api.admin`, so detaching them loses no binding.
+ *
+ * Rooms and beds are deliberately absent: their bodies carry a capacity
+ * and a grade pair that `NodeInput` has no field for, so forcing them in
+ * here would drop half of what was typed. They go through `saveRoom` and
+ * `saveBed` instead.
  */
 const NODE_API: Record<
-  EditKind,
+  NodeWriteKind,
   {
     create: (body: NodeInput) => Promise<{ ok: boolean; id: string }>;
     update: (id: string, body: NodeInput) => Promise<{ ok: boolean; id: string }>;
@@ -168,6 +186,26 @@ const NAME_PLACEHOLDER: Record<EditKind, string> = {
   pole: 'admin.structure.newPoleName',
   unit: 'admin.structure.newUnitName',
   specialty: 'admin.structure.newSpecialtyName',
+  room: 'admin.structure.newRoomName',
+  bed: 'admin.structure.newBedName',
+};
+
+/** The "add a child of this kind" button, per child level. */
+const ADD_LABEL: Record<NodeKind, string> = {
+  building: 'admin.structure.addBuilding',
+  pole: 'admin.structure.addPole',
+  unit: 'admin.structure.addUnit',
+  room: 'admin.structure.addRoom',
+  bed: 'admin.structure.addBed',
+};
+
+/** What an empty branch of this kind says about itself. */
+const EMPTY_LABEL: Record<NodeKind, string> = {
+  building: 'admin.structure.emptyBuildings',
+  pole: 'admin.structure.emptyPoles',
+  unit: 'admin.structure.emptyUnits',
+  room: 'admin.structure.emptyRooms',
+  bed: 'admin.structure.emptyBeds',
 };
 
 /** Everything a row needs from the tab. Bundled so the recursion stays readable. */
@@ -180,8 +218,27 @@ interface RowCtx {
   startEdit: (kind: EditKind, node: StructureNode) => void;
   startAdd: (kind: EditKind, parentId: string) => void;
   cancel: () => void;
-  save: (kind: EditKind, nodeId: string | null, parentId: string, body: NodeInput) => Promise<void>;
+  save: (
+    kind: NodeWriteKind,
+    nodeId: string | null,
+    parentId: string,
+    body: NodeInput,
+  ) => Promise<void>;
   remove: (kind: EditKind, node: StructureNode) => Promise<void>;
+  /** Rooms and beds take bodies the node levels have no field for — a
+   *  capacity and a type on one side, a grade and a batch count on the
+   *  other — so they get their own write path rather than being squeezed
+   *  into `NodeInput` and quietly dropping half of what was typed. */
+  saveRoom: (roomId: string | null, unitId: string, body: Record<string, unknown>) => Promise<void>;
+  saveBed: (bedId: string | null, roomId: string, body: Record<string, unknown>) => Promise<void>;
+  /** Read once with the tree and shared by every room form, so opening an
+   *  editor is not another round trip and every select shows the same
+   *  list of types. */
+  roomTypes: RoomType[];
+  /** By bed id, for the same reason. The tree node carries a bed's label
+   *  and counts but not its grades, and the form has to show what is
+   *  stored rather than a blank the operator fills in blind. */
+  beds: Record<string, Bed>;
 }
 
 export function StructureTab({ boot }: { boot: Bootstrap }) {
@@ -196,10 +253,23 @@ export function StructureTab({ boot }: { boot: Bootstrap }) {
   const [error, setError] = useState<string | null>(null);
   const [note, setNote] = useState<string | null>(null);
 
+  const [roomTypes, setRoomTypes] = useState<RoomType[]>([]);
+  const [beds, setBeds] = useState<Record<string, Bed>>({});
+
   const reload = useCallback(async () => {
     setBusy(true);
     try {
-      setTree(await api.admin.structure());
+      // Read together so a form opened a second later already has the
+      // lists it needs, and every editor in the tree is looking at the
+      // same snapshot of the registries.
+      const [t, types, bedList] = await Promise.all([
+        api.admin.structure(),
+        api.admin.roomTypes(),
+        api.admin.beds(),
+      ]);
+      setTree(t);
+      setRoomTypes(types);
+      setBeds(Object.fromEntries(bedList.map((b) => [b.id, b])));
       setError(null);
     } catch (e) {
       setError(e instanceof ApiError ? e.message : String(e));
@@ -251,7 +321,7 @@ export function StructureTab({ boot }: { boot: Bootstrap }) {
   const cancel = useCallback(() => setEditing(null), []);
 
   const save = useCallback(
-    async (kind: EditKind, nodeId: string | null, parentId: string, body: NodeInput) => {
+    async (kind: NodeWriteKind, nodeId: string | null, parentId: string, body: NodeInput) => {
       if (busy) return;
       setBusy(true);
       setError(null);
@@ -291,7 +361,13 @@ export function StructureTab({ boot }: { boot: Bootstrap }) {
       setBusy(true);
       setError(null);
       try {
-        await NODE_API[kind].remove(node.id);
+        if (kind === 'room') {
+          await api.admin.deleteRoom(node.id);
+        } else if (kind === 'bed') {
+          await api.admin.deleteBed(node.id);
+        } else {
+          await NODE_API[kind].remove(node.id);
+        }
         if (editing && editing.nodeId === node.id) setEditing(null);
         setNote(t('admin.structure.saved'));
         await reload();
@@ -305,6 +381,53 @@ export function StructureTab({ boot }: { boot: Bootstrap }) {
       }
     },
     [busy, editing, reload, t],
+  );
+
+  const saveRoom = useCallback(
+    async (roomId: string | null, unitId: string, body: Record<string, unknown>) => {
+      if (busy) return;
+      setBusy(true);
+      setError(null);
+      try {
+        if (roomId) {
+          await api.admin.updateRoom(roomId, body);
+        } else {
+          const created = await api.admin.createRoom({ ...body, parent_id: unitId });
+          setExpanded((prev) => (prev === null ? prev : new Set([...prev, created.id])));
+        }
+        setEditing(null);
+        setNote(t('admin.structure.saved'));
+        await reload();
+      } catch (e) {
+        setError(e instanceof ApiError ? e.message : String(e));
+      } finally {
+        setBusy(false);
+      }
+    },
+    [busy, reload, t],
+  );
+
+  const saveBed = useCallback(
+    async (bedId: string | null, roomId: string, body: Record<string, unknown>) => {
+      if (busy) return;
+      setBusy(true);
+      setError(null);
+      try {
+        if (bedId) {
+          await api.admin.updateBed(bedId, body);
+        } else {
+          await api.admin.createBed({ ...body, room_id: roomId });
+        }
+        setEditing(null);
+        setNote(t('admin.structure.saved'));
+        await reload();
+      } catch (e) {
+        setError(e instanceof ApiError ? e.message : String(e));
+      } finally {
+        setBusy(false);
+      }
+    },
+    [busy, reload, t],
   );
 
   const saveHospital = useCallback(
@@ -352,6 +475,10 @@ export function StructureTab({ boot }: { boot: Bootstrap }) {
     cancel,
     save,
     remove,
+    saveRoom,
+    saveBed,
+    roomTypes,
+    beds,
   };
 
   return (
@@ -520,28 +647,56 @@ function TreeRow({
   node,
   kind,
   depth,
+  parentCapacity = null,
 }: {
   ctx: RowCtx;
   node: StructureNode;
   kind: NodeKind;
   depth: number;
+  /** The room a bed stands in declares how many places it holds. The bed
+   *  editor needs it to say "2 of 3" instead of letting the refusal come
+   *  as a surprise from the server. */
+  parentCapacity?: number | null;
 }) {
   const { t } = useTranslation();
   const open = ctx.isOpen(node.id);
   const rowKey = editingKeyOf(kind, node.id, '');
   const hasChildren = node.children_nodes.length > 0;
   const childKind: NodeKind | null =
-    kind === 'building' ? 'pole' : kind === 'pole' ? 'unit' : null;
+    kind === 'building'
+      ? 'pole'
+      : kind === 'pole'
+        ? 'unit'
+        : kind === 'unit'
+          ? 'room'
+          : kind === 'room'
+            ? 'bed'
+            : null;
   const indent = { paddingLeft: `calc(0.5rem + ${depth} * 1.2rem)` };
 
   // The count keys become the sentence the viewer reads, in their own
   // language, rather than a string the server wrote in ours.
+  //
+  // A bed is not counted with the levels above it, for two reasons. Its
+  // `beds` count is itself — citing it as the thing that blocks deleting
+  // the row is the row pointing at its own nose — and the tree's `stays`
+  // count is live-only while the delete guard reads every stay the bed
+  // ever had. So a discharged bed would refuse the button and explain it
+  // with a number that reads zero. The bed cites the guard's own numbers.
+  const bed = kind === 'bed' ? (ctx.beds[node.id] ?? null) : null;
   const blockers: string[] = [];
-  if (node.counts.children > 0) {
-    blockers.push(t('admin.structure.nChildren', { count: node.counts.children }));
+  if (kind === 'bed') {
+    if (bed && bed.stay_history > 0) {
+      blockers.push(t('admin.structure.nStayHistory', { count: bed.stay_history }));
+    }
+  } else {
+    if (node.counts.children > 0) {
+      blockers.push(t('admin.structure.nChildren', { count: node.counts.children }));
+    }
+    if (node.counts.beds > 0) blockers.push(t('admin.structure.nBeds', { count: node.counts.beds }));
+    if (node.counts.stays > 0)
+      blockers.push(t('admin.structure.nStays', { count: node.counts.stays }));
   }
-  if (node.counts.beds > 0) blockers.push(t('admin.structure.nBeds', { count: node.counts.beds }));
-  if (node.counts.stays > 0) blockers.push(t('admin.structure.nStays', { count: node.counts.stays }));
 
   return (
     <>
@@ -567,11 +722,29 @@ function TreeRow({
 
         <span className="chip">{node.code}</span>
         <span className="struct-name">{node.name}</span>
-        {/* A unit's children are its rooms; the payload has no separate room
-            count, so the child count carries it. */}
-        <span className="chip">{t('admin.structure.nChildren', { count: node.counts.children })}</span>
-        <span className="chip">{t('admin.structure.nBeds', { count: node.counts.beds })}</span>
-        <span className="chip">{t('admin.structure.nStays', { count: node.counts.stays })}</span>
+        {kind === 'bed' ? (
+          /* A leaf's own child count and bed count are noise — zero below
+             it and one for itself. What a bed is worth knowing is who is
+             in it now and who has ever been. */
+          <>
+            <span className="chip">
+              {t('admin.structure.bedOccupiedNow', { count: bed?.occupied ?? 0 })}
+            </span>
+            <span className="chip">
+              {t('admin.structure.nStayHistory', { count: bed?.stay_history ?? 0 })}
+            </span>
+          </>
+        ) : (
+          <>
+            {/* A unit's children are its rooms; the payload has no separate room
+                count, so the child count carries it. */}
+            <span className="chip">
+              {t('admin.structure.nChildren', { count: node.counts.children })}
+            </span>
+            <span className="chip">{t('admin.structure.nBeds', { count: node.counts.beds })}</span>
+            <span className="chip">{t('admin.structure.nStays', { count: node.counts.stays })}</span>
+          </>
+        )}
         {!node.is_active && <span className="chip warn">{t('admin.structure.retired')}</span>}
 
         <span className="struct-actions">
@@ -590,9 +763,7 @@ function TreeRow({
               disabled={ctx.busy}
               onClick={() => ctx.startAdd(childKind, node.id)}
             >
-              {childKind === 'pole'
-                ? t('admin.structure.addPole')
-                : t('admin.structure.addUnit')}
+              {t(ADD_LABEL[childKind])}
             </button>
           )}
           {/* The delete button is disabled rather than the 409 caught, because
@@ -629,28 +800,52 @@ function TreeRow({
 
       {rowKey === ctx.editingKey && (
         <div className="struct-editor" style={{ marginLeft: `${depth * 1.2}rem` }}>
-          <NodeEditor
-            kind={kind}
-            node={node}
-            boot={ctx.boot}
-            busy={ctx.busy}
-            onCancel={ctx.cancel}
-            onSave={(body) => ctx.save(kind, node.id, node.parent_id ?? '', body)}
-          />
+          {kind === 'room' ? (
+            <RoomEditor
+              room={node}
+              roomTypes={ctx.roomTypes}
+              busy={ctx.busy}
+              onCancel={ctx.cancel}
+              onSave={(body) => ctx.saveRoom(node.id, node.parent_id ?? '', body)}
+            />
+          ) : kind === 'bed' ? (
+            <BedEditor
+              bed={node}
+              data={ctx.beds[node.id] ?? null}
+              roomCapacity={parentCapacity}
+              busy={ctx.busy}
+              onCancel={ctx.cancel}
+              onSave={(body) => ctx.saveBed(node.id, node.parent_id ?? '', body)}
+            />
+          ) : (
+            <NodeEditor
+              kind={kind}
+              node={node}
+              boot={ctx.boot}
+              busy={ctx.busy}
+              onCancel={ctx.cancel}
+              onSave={(body) => ctx.save(kind, node.id, node.parent_id ?? '', body)}
+            />
+          )}
         </div>
       )}
 
       {open &&
         childKind &&
         node.children_nodes.map((c) => (
-          <TreeRow key={c.id} ctx={ctx} node={c} kind={childKind} depth={depth + 1} />
+          <TreeRow
+            key={c.id}
+            ctx={ctx}
+            node={c}
+            kind={childKind}
+            depth={depth + 1}
+            parentCapacity={kind === 'room' ? node.capacity ?? null : null}
+          />
         ))}
 
       {open && childKind && !hasChildren && (
         <p className="muted" style={{ paddingLeft: `calc(1.7rem + ${depth} * 1.2rem)` }}>
-          {childKind === 'unit'
-            ? t('admin.structure.emptyUnits')
-            : t('admin.structure.emptyPoles')}
+          {t(EMPTY_LABEL[childKind])}
         </p>
       )}
 
@@ -658,14 +853,33 @@ function TreeRow({
           is being added to is obvious while you are typing its name. */}
       {childKind && ctx.editingKey === editingKeyOf(childKind, null, node.id) && (
         <div className="struct-editor" style={{ marginLeft: `${(depth + 1) * 1.2}rem` }}>
-          <NodeEditor
-            kind={childKind}
-            node={null}
-            boot={ctx.boot}
-            busy={ctx.busy}
-            onCancel={ctx.cancel}
-            onSave={(body) => ctx.save(childKind, null, node.id, body)}
-          />
+          {childKind === 'room' ? (
+            <RoomEditor
+              room={null}
+              roomTypes={ctx.roomTypes}
+              busy={ctx.busy}
+              onCancel={ctx.cancel}
+              onSave={(body) => ctx.saveRoom(null, node.id, body)}
+            />
+          ) : childKind === 'bed' ? (
+            <BedEditor
+              bed={null}
+              data={null}
+              roomCapacity={kind === 'room' ? node.capacity ?? null : null}
+              busy={ctx.busy}
+              onCancel={ctx.cancel}
+              onSave={(body) => ctx.saveBed(null, node.id, body)}
+            />
+          ) : (
+            <NodeEditor
+              kind={childKind}
+              node={null}
+              boot={ctx.boot}
+              busy={ctx.busy}
+              onCancel={ctx.cancel}
+              onSave={(body) => ctx.save(childKind, null, node.id, body)}
+            />
+          )}
         </div>
       )}
     </>
@@ -902,6 +1116,340 @@ function NodeEditor({
           className="primary"
           disabled={busy || missingName}
           onClick={() => void onSave(toInput(draft, kind, node === null))}
+        >
+          {t('admin.structure.save')}
+        </button>
+        <button type="button" className="ghost" disabled={busy} onClick={onCancel}>
+          {t('admin.structure.cancel')}
+        </button>
+      </div>
+    </>
+  );
+}
+
+/**
+ * The room form.
+ *
+ * A room's label is its identifier — the ward says "CAR100" out loud and
+ * the printed sticker carries the same string — so it is editable here but
+ * the server holds it unique inside the unit. Capacity is the number the
+ * bed layer is actually held to; the type only bounds what is allowed.
+ * Both are shown because neither can be inferred from the other, and a
+ * three-bed ward typed "chambre simple" is a sticker, not a type.
+ */
+function RoomEditor({
+  room,
+  roomTypes,
+  busy,
+  onSave,
+  onCancel,
+}: {
+  room: StructureNode | null;
+  roomTypes: RoomType[];
+  busy: boolean;
+  onSave: (body: Record<string, unknown>) => Promise<void>;
+  onCancel: () => void;
+}) {
+  const { t, i18n } = useTranslation();
+  const [label, setLabel] = useState(room?.code ?? '');
+  const [capacity, setCapacity] = useState(room?.capacity != null ? String(room.capacity) : '1');
+  const [typeCode, setTypeCode] = useState(room?.type_code ?? '');
+  const [active, setActive] = useState(room?.is_active ?? true);
+
+  const chosen = roomTypes.find((x) => x.code === typeCode) ?? null;
+  const blank = !label.trim();
+  const id = room?.id ?? 'new';
+
+  return (
+    <>
+      <div className="menu-form-row">
+        <div className="filter-group">
+          <label htmlFor={`room-ed-label-${id}`}>{t('admin.structure.roomLabel')}</label>
+          <input
+            id={`room-ed-label-${id}`}
+            type="text"
+            value={label}
+            placeholder={t('admin.structure.newRoomName')}
+            disabled={busy}
+            onChange={(e) => setLabel(e.target.value)}
+          />
+        </div>
+
+        <div className="filter-group">
+          <label htmlFor={`room-ed-cap-${id}`}>{t('admin.structure.capacity')}</label>
+          <input
+            id={`room-ed-cap-${id}`}
+            type="number"
+            min={1}
+            value={capacity}
+            disabled={busy}
+            onChange={(e) => setCapacity(e.target.value)}
+          />
+          <span className="muted">{t('admin.structure.capacityHint')}</span>
+        </div>
+
+        <div className="filter-group">
+          <label htmlFor={`room-ed-type-${id}`}>{t('admin.structure.roomType')}</label>
+          <select
+            id={`room-ed-type-${id}`}
+            value={typeCode}
+            disabled={busy}
+            onChange={(e) => setTypeCode(e.target.value)}
+          >
+            <option value="">{t('admin.structure.none')}</option>
+            {roomTypes
+              .filter((x) => x.is_active || x.code === typeCode)
+              .map((x) => (
+                <option key={x.code} value={x.code}>
+                  {localized(x.labels, i18n.language, x.code)}
+                </option>
+              ))}
+          </select>
+          {chosen && (
+            <span className="muted">
+              {t('admin.structure.typeRange', { min: chosen.min_beds, max: chosen.max_beds })}
+            </span>
+          )}
+        </div>
+
+        <div className="filter-group">
+          <label htmlFor={`room-ed-active-${id}`}>{t('admin.structure.active')}</label>
+          <span className="filter-check">
+            <input
+              id={`room-ed-active-${id}`}
+              type="checkbox"
+              checked={active}
+              disabled={busy}
+              onChange={(e) => setActive(e.target.checked)}
+            />
+          </span>
+        </div>
+      </div>
+
+      <div className="row" style={{ marginTop: '0.8rem' }}>
+        <button
+          type="button"
+          className="primary"
+          disabled={busy || blank}
+          onClick={() =>
+            void onSave({
+              name: label.trim(),
+              capacity: capacity === '' ? null : Number(capacity),
+              type_code: typeCode || null,
+              is_active: active,
+            })
+          }
+        >
+          {t('admin.structure.save')}
+        </button>
+        <button type="button" className="ghost" disabled={busy} onClick={onCancel}>
+          {t('admin.structure.cancel')}
+        </button>
+      </div>
+    </>
+  );
+}
+
+/**
+ * The bed form.
+ *
+ * Creating is two mutually exclusive shapes rather than one form where a
+ * label and a count can both be filled: "four beds, the first called X"
+ * and "one bed called X plus four more" are different requests, so the
+ * screen makes the operator pick one and the server refuses the pair.
+ *
+ * The grade is three-state on purpose. A manual grade bypasses everything
+ * the room's attributes compute, and the thing a new admin most needs to
+ * undo is an override somebody put in years ago and never explained. So
+ * "back to computed" is an explicit choice here, not an empty box that
+ * could mean either — and leaving the control alone never sends anything,
+ * so an untouched field cannot become a write.
+ */
+function BedEditor({
+  bed,
+  data,
+  roomCapacity,
+  busy,
+  onSave,
+  onCancel,
+}: {
+  bed: StructureNode | null;
+  /** The bed's own row, grades included. The tree node carries labels and
+   *  counts but not the grade pair, and the editor must prefill from what
+   *  is stored rather than write a number it made up. */
+  data: Bed | null;
+  roomCapacity: number | null;
+  busy: boolean;
+  onSave: (body: Record<string, unknown>) => Promise<void>;
+  onCancel: () => void;
+}) {
+  const { t } = useTranslation();
+  const creating = bed === null;
+  const [mode, setMode] = useState<'label' | 'count'>('label');
+  const [label, setLabel] = useState(bed?.code ?? '');
+  const [count, setCount] = useState('1');
+  const [adjust, setAdjust] = useState(data ? String(data.grade_adjust) : '0');
+  const hadOverride = data?.grade_override != null;
+  const [useOverride, setUseOverride] = useState(hadOverride);
+  const [overrideVal, setOverrideVal] = useState(
+    data?.grade_override != null ? String(data.grade_override) : '3',
+  );
+  const [active, setActive] = useState(bed?.is_active ?? true);
+
+  const id = bed?.id ?? 'new';
+  const overrideBad =
+    useOverride && (overrideVal === '' || Number(overrideVal) < 1 || Number(overrideVal) > 5);
+  const targetBad = creating && mode === 'label' ? !label.trim() : creating && Number(count) < 1;
+  // Switching a bed off while someone is booked into it breaks a promise
+  // that has already been made out loud, so the switch is held against
+  // that one direction rather than the refusal left to arrive after the
+  // click. Switching a retired bed back on stays free.
+  const booked = (bed?.counts.stays ?? 0) > 0;
+
+  const body = () => {
+    const out: Record<string, unknown> = { is_active: active };
+    if (creating) {
+      if (mode === 'label') out.label = label.trim();
+      else out.count = Number(count);
+    } else if (label.trim()) {
+      out.label = label.trim();
+    }
+    if (adjust !== '') out.grade_adjust = Number(adjust);
+    if (useOverride) out.grade_override = Number(overrideVal);
+    else if (hadOverride) out.grade_override = null;
+    return out;
+  };
+
+  return (
+    <>
+      {creating && (
+        <div className="menu-form-row">
+          <div className="filter-group">
+            <label htmlFor={`bed-ed-mode-${id}`}>{t('admin.structure.bedMode')}</label>
+            <select
+              id={`bed-ed-mode-${id}`}
+              value={mode}
+              disabled={busy}
+              onChange={(e) => setMode(e.target.value as 'label' | 'count')}
+            >
+              <option value="label">{t('admin.structure.bedModeLabel')}</option>
+              <option value="count">{t('admin.structure.bedModeCount')}</option>
+            </select>
+            <span className="muted">
+              {t('admin.structure.bedInRoom', {
+                room: data?.room_label ?? '',
+                capacity: roomCapacity ?? '?',
+              })}
+            </span>
+          </div>
+          {mode === 'label' ? (
+            <div className="filter-group">
+              <label htmlFor={`bed-ed-label-${id}`}>{t('admin.structure.bedLabel')}</label>
+              <input
+                id={`bed-ed-label-${id}`}
+                type="text"
+                value={label}
+                placeholder={t('admin.structure.newBedName')}
+                disabled={busy}
+                onChange={(e) => setLabel(e.target.value)}
+              />
+            </div>
+          ) : (
+            <div className="filter-group">
+              <label htmlFor={`bed-ed-count-${id}`}>{t('admin.structure.bedCount')}</label>
+              <input
+                id={`bed-ed-count-${id}`}
+                type="number"
+                min={1}
+                value={count}
+                disabled={busy}
+                onChange={(e) => setCount(e.target.value)}
+              />
+            </div>
+          )}
+        </div>
+      )}
+
+      {!creating && (
+        <div className="menu-form-row">
+          <div className="filter-group">
+            <label htmlFor={`bed-ed-label-${id}`}>{t('admin.structure.bedLabel')}</label>
+            <input
+              id={`bed-ed-label-${id}`}
+              type="text"
+              value={label}
+              disabled={busy}
+              onChange={(e) => setLabel(e.target.value)}
+            />
+          </div>
+        </div>
+      )}
+
+      <div className="menu-form-row">
+        <div className="filter-group">
+          <label htmlFor={`bed-ed-adjust-${id}`}>{t('admin.structure.gradeAdjust')}</label>
+          <input
+            id={`bed-ed-adjust-${id}`}
+            type="number"
+            value={adjust}
+            disabled={busy}
+            onChange={(e) => setAdjust(e.target.value)}
+          />
+          <span className="muted">{t('admin.structure.gradeAdjustHint')}</span>
+        </div>
+
+        <div className="filter-group">
+          <label htmlFor={`bed-ed-ovr-${id}`}>{t('admin.structure.gradeOverride')}</label>
+          <span className="filter-check">
+            <input
+              id={`bed-ed-ovr-${id}`}
+              type="checkbox"
+              checked={useOverride}
+              disabled={busy}
+              onChange={(e) => setUseOverride(e.target.checked)}
+            />
+          </span>
+          {useOverride ? (
+            <input
+              type="number"
+              min={1}
+              max={5}
+              value={overrideVal}
+              disabled={busy}
+              onChange={(e) => setOverrideVal(e.target.value)}
+              style={{ marginLeft: '0.4rem', width: '4.5rem' }}
+              aria-label={t('admin.structure.gradeOverride')}
+            />
+          ) : (
+            <span className="muted" style={{ marginLeft: '0.4rem' }}>
+              {t('admin.structure.gradeComputed')}
+            </span>
+          )}
+          <span className="muted">{t('admin.structure.gradeOverrideHint')}</span>
+          {overrideBad && <span className="error-text">{t('admin.structure.gradeRange')}</span>}
+        </div>
+
+        <div className="filter-group">
+          <label htmlFor={`bed-ed-active-${id}`}>{t('admin.structure.active')}</label>
+          <span className="filter-check">
+            <input
+              id={`bed-ed-active-${id}`}
+              type="checkbox"
+              checked={active}
+              disabled={busy || (active && booked)}
+              title={active && booked ? t('admin.structure.bedBooked') : undefined}
+              onChange={(e) => setActive(e.target.checked)}
+            />
+          </span>
+        </div>
+      </div>
+
+      <div className="row" style={{ marginTop: '0.8rem' }}>
+        <button
+          type="button"
+          className="primary"
+          disabled={busy || overrideBad || targetBad}
+          onClick={() => void onSave(body())}
         >
           {t('admin.structure.save')}
         </button>

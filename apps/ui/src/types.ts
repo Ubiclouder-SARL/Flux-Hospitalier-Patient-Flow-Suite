@@ -100,6 +100,11 @@ export interface StructureNode {
   allowed_overflow_specialty_ids?: string[];
   allowed_band_codes?: string[] | null;
   labels?: Record<string, string>;
+  /** Rooms only: how many places the room declares. The bed layer is held
+   *  to this, so the editor has to be able to show it. */
+  capacity?: number | null;
+  /** Rooms only: the room type code, `null` for an untyped room. */
+  type_code?: string | null;
   children_nodes: StructureNode[];
 }
 
@@ -182,6 +187,30 @@ export interface RoomType {
   labels: Record<string, string>;
   rooms_using: number;
   deletable: boolean;
+}
+
+/**
+ * One physical bed in a room.
+ *
+ * `grade_override` is the manual grade that bypasses whatever the room's
+ * attributes compute: `null` means "computed", and the editor has to be
+ * able to put it back to null — an override left by someone who has since
+ * gone is exactly what a new admin needs to undo. `grade_adjust` is only a
+ * nudge on top of the computation, so the two are not interchangeable.
+ */
+export interface Bed {
+  id: string;
+  room_id: string;
+  room_label: string;
+  label: string;
+  grade_adjust: number;
+  grade_override: number | null;
+  is_active: boolean;
+  /** Planned or active stays right now. */
+  occupied: number;
+  /** Every stay this bed has ever had. This, not `occupied`, is what makes
+   *  it undeletable — so it is what the refusal has to cite. */
+  stay_history: number;
 }
 
 export interface Specialty {
