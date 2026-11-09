@@ -209,7 +209,8 @@ async fn get_tree(State(state): State<AppState>, user: AuthUser) -> ApiResult<Js
     let beds: Vec<BedRow> = sqlx::query_as(
         "SELECT b.id, b.room_id, b.label, b.is_active,
                 (SELECT count(*) FROM stays s
-                  WHERE s.bed_id = b.id AND s.status IN ('planned','active')) AS stays
+                  WHERE s.bed_id = b.id AND s.status IN ('planned','active')) AS stays,
+                (SELECT count(*) FROM stays s WHERE s.bed_id = b.id) AS total_stays
            FROM beds b ORDER BY b.label",
     )
     .fetch_all(&state.pool)
@@ -519,9 +520,11 @@ fn room_node(r: &RoomRow, kids: &[BedRow], type_fr: &HashMap<String, String>) ->
     }
 }
 
-/// A bed is a leaf. A live stay is the only thing that can be riding on it,
-/// and there is no bed delete behind this tree, so `deletable` stays false
-/// rather than offering a button that would 404.
+/// A bed is a leaf. What keeps it from being deleted is any stay that ever
+/// rode on it, not merely a live one — the same rule the delete endpoint
+/// enforces, so the button here refuses before the click for the same
+/// reason the server refuses after it. Retiring a used bed is
+/// `is_active = false`, which is what that flag is for.
 fn bed_node(b: &BedRow) -> StructureNode {
     let counts = NodeCounts {
         children: 0,
@@ -535,7 +538,7 @@ fn bed_node(b: &BedRow) -> StructureNode {
         name: b.label.clone(),
         sort_order: 0,
         is_active: b.is_active,
-        deletable: false,
+        deletable: b.total_stays == 0,
         counts,
         color: None,
         parent_id: Some(b.room_id),
@@ -568,6 +571,11 @@ struct BedRow {
     label: String,
     is_active: bool,
     stays: i64,
+    /// Every stay, discharged ones included. `stays` only counts what is
+    /// riding on the bed right now, which is not what the delete guard
+    /// looks at — so `deletable` has to come from this, or the button
+    /// lights up over a bed whose history would refuse it.
+    total_stays: i64,
 }
 
 fn group<'a>(it: impl Iterator<Item = (Uuid, &'a UnitRow)>) -> HashMap<Uuid, Vec<&'a UnitRow>> {
@@ -1450,9 +1458,15 @@ fn check_grade(g: Option<i16>) -> Result<Option<i16>, ApiError> {
 
 async fn list_beds(
     State(state): State<AppState>,
-    _user: AuthUser,
+    user: AuthUser,
     Query(q): Query<BedQuery>,
 ) -> ApiResult<Json<Vec<BedView>>> {
+    // Admin, like every other read in this module. The route sits under
+    // /api/admin but nothing there is enforced by the nest — each handler
+    // guards itself, so a read left unguarded is a read anyone with a
+    // login can make, grades included.
+    user.require(Role::Admin)?;
+
     let rows: Vec<BedView> = sqlx::query_as(
         "SELECT b.id, b.room_id, r.label AS room_label, b.label, b.grade_adjust,
                 b.grade_override, b.is_active,

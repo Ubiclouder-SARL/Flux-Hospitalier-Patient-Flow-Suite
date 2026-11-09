@@ -612,6 +612,14 @@ async function main() {
     });
     status(r, 403);
   });
+  await it('a viewer cannot read the bed list either', async () => {
+    // Nothing enforces the /api/admin prefix from the nest — every handler
+    // in that module guards itself. A read left unguarded is a read any
+    // login can make, grades included, so the guard belongs here and the
+    // test belongs with it.
+    const r = await call('viewer', 'GET', '/api/admin/structure/beds');
+    status(r, 403);
+  });
   await it('an unused bed deletes cleanly', async () => {
     const r = await call('admin', 'DELETE', `/api/admin/structure/beds/${ctx.bedB}`);
     status(r, 200);
