@@ -165,7 +165,12 @@ export function Shell({
         >
           <Icon name={navOpen ? 'close' : 'menu'} size={18} />
         </button>
-        <BrandMark as="strong" size="sm" fallbackName={boot.hospital?.name} />
+        {/* The product title leads and the hospital sits under it. It used to
+            be the other way round, which meant the name the product was
+            given never appeared anywhere inside the app — only on the
+            login card. The hospital is still here, as the instance line,
+            which is what it actually is. */}
+        <BrandMark as="strong" size="sm" fallbackTagline={boot.hospital?.name} />
       </div>
 
       <TopBar user={user} onSignOut={signOut} />

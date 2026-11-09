@@ -173,7 +173,11 @@ a {
 .app-shell {
   display: grid;
   grid-template-columns: 210px 1fr;
-  grid-template-rows: 56px 1fr;
+  /* `auto`, not 56px. The brand band carries the product title and the
+     hospital under it, and a fixed 56px clipped the hospital name off the
+     bottom of the teal as soon as the title wrapped. The row sizes to
+     what the brand needs and the top bar stretches to match. */
+  grid-template-rows: auto 1fr;
   grid-template-areas:
     'brand topbar'
     'nav main';
@@ -185,7 +189,7 @@ a {
   display: flex;
   align-items: center;
   gap: 0.5rem;
-  padding: 0 1rem;
+  padding: 0.55rem 1rem;
   background: var(--accent);
   color: var(--accent-contrast);
   font-weight: 600;
@@ -4170,6 +4174,20 @@ button.ghost.small:hover {
   background-image: var(--brand-logo);
 }
 
+/* The default mark. Sized inside the box rather than filling it, so the
+   glyph keeps the same optical weight as an uploaded logo would, and
+   coloured by `currentColor` so one glyph serves the teal sidebar and the
+   light login card without a variant. */
+.brandmark-logo:not(.has-logo) {
+  display: grid;
+  place-items: center;
+}
+.brandmark-logo:not(.has-logo) svg {
+  width: 82%;
+  height: 82%;
+  display: block;
+}
+
 .brandmark-lg .brandmark-logo {
   width: 2.75rem;
   height: 2.75rem;
@@ -4201,6 +4219,19 @@ button.ghost.small:hover {
 
 .brandmark-sm .brandmark-name {
   font-size: 0.9rem;
+}
+
+/* The sidebar is 210px and the product title is longer than the hospital's
+   name that used to sit here. Wrapping beats the ellipsis, which would cut
+   "Gestion non médicale des patients" down to "Gestion non médica…" and
+   put us right back where the complaint started. Sized to 0.82rem because
+   that is where "Gestion non médicale" actually fits the 143px of text
+   column on one line: measured, not eyeballed, so the band lands at two
+   lines rather than three and the header stays a header. */
+.brand .brandmark-name {
+  white-space: normal;
+  line-height: 1.15;
+  font-size: 0.82rem;
 }
 
 /* Opacity rather than a fixed grey, so the tagline reads correctly on the

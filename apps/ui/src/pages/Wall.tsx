@@ -11,13 +11,13 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
-import { brandingName, brandingTagline, useBranding } from '../theme';
 import { api } from '../api';
 import { useLive } from '../hooks/useLive';
 import { liveMatcher } from '../modules';
 import type { Bootstrap, Cockpit, CurrentUser } from '../types';
 import { buildIconIndex } from '../iconIndex';
 import { BedTile } from '../components/BedTile';
+import { BrandMark, instanceLine } from '../components/BrandMark';
 
 // Seconds each unit stays on screen before rotating.
 const INTERVALS = [10, 15, 20, 30];
@@ -30,7 +30,6 @@ interface Props {
 export function WallPage({ boot }: Props) {
   const { t, i18n } = useTranslation();
   const navigate = useNavigate();
-  const branding = useBranding();
   const [data, setData] = useState<Cockpit | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [unitIdx, setUnitIdx] = useState(0);
@@ -98,13 +97,12 @@ export function WallPage({ boot }: Props) {
     <div className="wall">
       <header className="wall-header">
         <div className="wall-brand">
-          {/* The admin's display name wins over the record: the hospital row
+          {/* The product title leads; the hospital and the screen sit under
+              it. BrandMark reads the branding store itself, so an admin's
+              display name still wins over the record — the hospital row
               carries the legal name, which is not necessarily what a ward
               wants on a public wall. */}
-          <span className="hospital">
-            {brandingName(branding, boot.hospital?.name ?? t('app.title'))}
-          </span>
-          <small>{brandingTagline(branding, t('wall.subtitle'))}</small>
+          <BrandMark size="lg" fallbackTagline={instanceLine(boot.hospital?.name, t('wall.subtitle'))} />
         </div>
 
         <div className="wall-totals">

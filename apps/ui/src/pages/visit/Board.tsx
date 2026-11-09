@@ -12,6 +12,7 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
+import { BrandMark, instanceLine } from '../../components/BrandMark';
 import { api } from '../../api';
 import { useLive } from '../../hooks/useLive';
 import { liveMatcher } from '../../modules';
@@ -95,8 +96,10 @@ export function VisitBoardPage({ boot }: Props) {
     <div className="wall">
       <header className="wall-header">
         <div className="wall-brand">
-          <span className="hospital">{boot.hospital?.name ?? t('app.title')}</span>
-          <small>{t('visit.board.subtitle')}</small>
+          <BrandMark
+            size="lg"
+            fallbackTagline={instanceLine(boot.hospital?.name, t('visit.board.subtitle'))}
+          />
         </div>
 
         <div className="wall-totals">
