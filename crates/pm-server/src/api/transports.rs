@@ -34,6 +34,7 @@ pub fn routes() -> Router<AppState> {
         .route("/requests/{id}/status", post(set_status))
         .route("/requests/{id}/assign", post(assign))
         .route("/vehicles", get(list_vehicles).post(create_vehicle))
+        .route("/vehicles/{id}/toggle", post(toggle_vehicle))
         .route("/board", get(board))
 }
 
@@ -563,6 +564,61 @@ async fn create_vehicle(
 
     publish(&state, MODULE, "vehicle.created", id);
     Ok(Json(serde_json::json!({ "id": id })))
+}
+
+/// Taking a vehicle out of the fleet, or putting it back.
+///
+/// `is_active` was already honoured at the one place it mattered — `assign`
+/// refuses an inactive vehicle — but nothing could set it, so a van sold or
+/// written off stayed in the picker forever and the only way to keep it out
+/// of the rotation was to remember not to tap it.
+///
+/// Retiring is refused while the vehicle still carries runs. This is the
+/// bed rule again: a thing holding live work does not get taken away from
+/// under it. The alternative is a scheduled transport whose vehicle has
+/// quietly left the fleet, which the dispatcher finds out at the hour it
+/// is due — the exact failure this whole module is built to surface early.
+/// Cancelling or reassigning those runs first is not ceremony, it is the
+/// thing that actually needs doing.
+async fn toggle_vehicle(
+    State(state): State<AppState>,
+    user: AuthUser,
+    Path(id): Path<Uuid>,
+) -> ApiResult<Json<serde_json::Value>> {
+    crate::modules::require(&user, MODULE)?;
+
+    let current: Option<bool> = sqlx::query_scalar("SELECT is_active FROM vehicles WHERE id = $1")
+        .bind(id)
+        .fetch_optional(&state.pool)
+        .await?;
+    let current = ApiError::required(current, "vehicle")?;
+
+    if current {
+        let live: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM transport_requests
+              WHERE vehicle_id = $1 AND status IN ('scheduled','en_route') AND scheduled_at >= $2",
+        )
+        .bind(id)
+        .bind(Utc::now())
+        .fetch_one(&state.pool)
+        .await?;
+        ApiError::ensure(
+            live == 0,
+            ApiError::Conflict,
+            format!("ce véhicule a {live} course(s) planifiée(s) : réaffectez-les ou annulez-les avant de le retirer"),
+        )?;
+    }
+
+    let is_active: Option<bool> = sqlx::query_scalar(
+        "UPDATE vehicles SET is_active = NOT is_active WHERE id = $1 RETURNING is_active",
+    )
+    .bind(id)
+    .fetch_optional(&state.pool)
+    .await?;
+    let is_active = ApiError::required(is_active, "vehicle")?;
+
+    publish(&state, MODULE, "vehicle.changed", id);
+    Ok(Json(serde_json::json!({ "id": id, "is_active": is_active })))
 }
 
 async fn list_vehicles(

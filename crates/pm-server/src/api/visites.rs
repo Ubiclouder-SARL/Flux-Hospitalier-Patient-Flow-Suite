@@ -483,16 +483,43 @@ async fn set_hours(
     Ok(Json(serde_json::json!({ "ok": true })))
 }
 
+/// Retiring one day's hours.
+///
+/// The row is read before it is removed, which the old shape skipped, and
+/// both things it got wrong come out of that. The unit carried on the row
+/// is what the access check is actually about: without reading it, anyone
+/// holding the visits grant could delete any unit's hours, including the
+/// wards they are not assigned to. And a delete that answers `ok` against
+/// an id that was never there teaches the caller the row is gone, when
+/// the likelier story is that it never existed or somebody removed it
+/// first.
 async fn delete_hours(
     State(state): State<AppState>,
     user: AuthUser,
     Path(id): Path<Uuid>,
 ) -> ApiResult<Json<serde_json::Value>> {
     crate::modules::require(&user, MODULE)?;
-    sqlx::query("DELETE FROM visiting_hours WHERE id = $1")
+
+    let unit_id: Option<Uuid> = sqlx::query_scalar("SELECT unit_id FROM visiting_hours WHERE id = $1")
+        .bind(id)
+        .fetch_optional(&state.pool)
+        .await?;
+    let unit_id = ApiError::required(unit_id, "visiting hours")?;
+    ApiError::ensure(
+        user.can_access_unit_in(MODULE, unit_id),
+        ApiError::Forbidden,
+        "those hours belong to a unit outside your assignment",
+    )?;
+
+    let res = sqlx::query("DELETE FROM visiting_hours WHERE id = $1")
         .bind(id)
         .execute(&state.pool)
         .await?;
+    ApiError::ensure(
+        res.rows_affected() > 0,
+        ApiError::NotFound,
+        "visiting hours were not found",
+    )?;
     Ok(Json(serde_json::json!({ "ok": true })))
 }
 

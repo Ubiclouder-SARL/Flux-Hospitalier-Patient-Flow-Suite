@@ -30,6 +30,8 @@
  * plan that only lists what works is not much of a plan.
  */
 
+import { crc32, deflateSync } from 'node:zlib';
+
 const BASE = process.env.PM_BASE_URL || 'http://127.0.0.1:8446';
 
 /** The seeded accounts, each picked for the one thing it proves about permissions. */
@@ -1345,6 +1347,301 @@ async function main() {
   });
   await it('the lobby answers', async () => {
     status(await call('reception', 'GET', '/api/visites/lobby'), 200);
+  });
+
+  // =====================================================================
+  // The five non-medical modules were built on `modules::require` alone, and
+  // three of their handlers skipped even that. These pin the closures: a photo
+  // is not a public file, a delete answers truthfully about the row it was
+  // pointed at, and a nullable column can actually be emptied.
+  group('module guards');
+
+  // A real PNG, built here. `uploads::store` runs the bytes through the
+  // image crate, so a hand-written base64 with a correct signature and an
+  // invented IDAT is rejected at the codec and the guard under test never
+  // gets exercised.
+  function pngBytes(w = 8, h = 8) {
+    const sig = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]);
+    const ihdr = Buffer.alloc(13);
+    ihdr.writeUInt32BE(w, 0);
+    ihdr.writeUInt32BE(h, 4);
+    ihdr[8] = 8; // bit depth
+    ihdr[9] = 2; // truecolour RGB
+    const stride = w * 3 + 1;
+    const raw = Buffer.alloc(h * stride);
+    for (let y = 0; y < h; y++) {
+      raw[y * stride] = 0; // filter: none
+      for (let x = 0; x < w; x++) {
+        const o = y * stride + 1 + x * 3;
+        raw[o] = (x * 40) % 256;
+        raw[o + 1] = (y * 40) % 256;
+        raw[o + 2] = 128;
+      }
+    }
+    const chunk = (type, data) => {
+      const len = Buffer.alloc(4);
+      len.writeUInt32BE(data.length, 0);
+      const body = Buffer.concat([Buffer.from(type, 'ascii'), data]);
+      const crc = Buffer.alloc(4);
+      crc.writeUInt32BE(crc32(body) >>> 0, 0);
+      return Buffer.concat([len, body, crc]);
+    };
+    return Buffer.concat([
+      sig,
+      chunk('IHDR', ihdr),
+      chunk('IDAT', deflateSync(raw)),
+      chunk('IEND', Buffer.alloc(0)),
+    ]);
+  }
+  async function uploadPhoto(orderId) {
+    const fd = new FormData();
+    fd.append('photos', new Blob([pngBytes()], { type: 'image/png' }), 'evidence.png');
+    const res = await fetch(`${BASE}/api/materiel/workorders/${orderId}/photos`, {
+      method: 'POST',
+      headers: { authorization: `Bearer ${await login('tech')}` },
+      body: fd,
+    });
+    const text = await res.text();
+    let json = null;
+    try {
+      json = JSON.parse(text);
+    } catch {
+      /* not the envelope */
+    }
+    return { status: res.status, json, msg: json?.message ?? text };
+  }
+
+  await it('upload a photo to a work order', async () => {
+    const ord = await call('tech', 'POST', '/api/materiel/workorders', {
+      title: `${Z} photo evidence`,
+      kind: 'corrective',
+      priority: 'medium',
+      unit_id: ctx.unit.id,
+    });
+    status(ord, 200);
+    const r = await uploadPhoto(ord.json.id);
+    status(r, 200);
+    assert(Array.isArray(r.json) && r.json.length === 1, `expected one stored photo, got ${r.text}`);
+    ctx.storedPhoto = r.json[0].stored_name;
+    present(ctx.storedPhoto, 'stored name');
+  });
+
+  await it('the module owner reads the photo back', async () => {
+    const res = await fetch(`${BASE}/api/materiel/photos/${ctx.storedPhoto}`, {
+      headers: { authorization: `Bearer ${await login('tech')}` },
+    });
+    assert(res.status === 200, `expected 200 for the technician who uploaded it, got ${res.status}`);
+  });
+
+  await it('a user without the materiel grant cannot read the photo', async () => {
+    // This is the hole. The handler took `_user: AuthUser` and went straight
+    // to the disk, so a cook — or any logged-in account with no materiel
+    // grant at all — could pull a photo off a maintenance order by name.
+    for (const who of ['catering', 'viewer', 'reception']) {
+      const res = await fetch(`${BASE}/api/materiel/photos/${ctx.storedPhoto}`, {
+        headers: { authorization: `Bearer ${await login(who)}` },
+      });
+      assert(
+        res.status === 403,
+        `expected ${who} to be refused the photo, got ${res.status}`,
+      );
+      await res.text();
+    }
+  });
+
+  await it('a stored name with no row behind it is a 404, not a disk read', async () => {
+    // The name is resolved in the database before anything touches the
+    // uploads directory, so the directory is not somewhere a logged-in user
+    // can walk by guessing at filenames.
+    const res = await fetch(`${BASE}/api/materiel/photos/00000000-dead-beef-0000-000000000000.jpg`, {
+      headers: { authorization: `Bearer ${await login('tech')}` },
+    });
+    assert(res.status === 404, `expected 404 for a name with no row, got ${res.status}`);
+    await res.text();
+  });
+
+  await it('PATCH clears a serial with null and keeps it when the field is absent', async () => {
+    const mk = await call('tech', 'POST', '/api/materiel/assets', {
+      kind: 'tv',
+      label: `${Z} TV`,
+      serial: 'SN-KEEP-1',
+      notes: 'panel scratched',
+      unit_id: ctx.unit.id,
+    });
+    status(mk, 200);
+    const id = mk.json.id;
+
+    // Absent must mean keep, or a rename would wipe the serial.
+    const renamed = await call('tech', 'PATCH', `/api/materiel/assets/${id}`, { label: `${Z} TV b2` });
+    status(renamed, 200);
+    assert(
+      renamed.json.serial === 'SN-KEEP-1',
+      `an omitted serial should have been kept, got ${JSON.stringify(renamed.json.serial)}`,
+    );
+    assert(
+      renamed.json.notes === 'panel scratched',
+      `an omitted note should have been kept, got ${JSON.stringify(renamed.json.notes)}`,
+    );
+
+    // null must mean clear, or a worn-off label leaves the old number on the
+    // register forever.
+    const cleared = await call('tech', 'PATCH', `/api/materiel/assets/${id}`, {
+      serial: null,
+      notes: null,
+    });
+    status(cleared, 200);
+    assert(
+      cleared.json.serial === null,
+      `serial:null should clear it, got ${JSON.stringify(cleared.json.serial)}`,
+    );
+    assert(
+      cleared.json.notes === null,
+      `notes:null should clear it, got ${JSON.stringify(cleared.json.notes)}`,
+    );
+  });
+
+  await it('PATCH clears the bed slot with null', async () => {
+    // The cockpit's bed row carries its uuid as `bed_id`, not `id` — the
+    // same key every other test here uses.
+    const bedId = ctx.occupiedBed.bed_id;
+    const mk = await call('tech', 'POST', '/api/materiel/assets', {
+      kind: 'mattress',
+      label: `${Z} Mattress`,
+      bed_id: bedId,
+    });
+    status(mk, 200);
+    const id = mk.json.id;
+    assert(mk.json.bed_id === bedId, 'the mattress should start in the bed');
+
+    const r = await call('tech', 'PATCH', `/api/materiel/assets/${id}`, { bed_id: null });
+    status(r, 200);
+    assert(r.json.bed_id === null, `bed_id:null should free the slot, got ${JSON.stringify(r.json.bed_id)}`);
+  });
+
+  // A syntactically valid UUID that nothing hands out, for the "row is not
+  // there" cases.
+  const nowhere = () => '00000000-0000-4000-8000-000000000000';
+  // set_hours answers {ok:true} without the id, so the row is found the way
+  // a screen would find it.
+  async function findHoursId(unitId, dow) {
+    const r = await call('reception', 'GET', '/api/visites/hours');
+    const rows = Array.isArray(r.json) ? r.json : [];
+    return rows.find((h) => h.unit_id === unitId && h.day_of_week === dow)?.id ?? null;
+  }
+
+  await it('delete_hours on an id that never existed is a 404, not ok', async () => {
+    // It used to answer {ok:true} against a row that was not there, which
+    // tells the front desk the hours are gone when the likelier story is
+    // that they never were.
+    const r = await call('reception', 'DELETE', `/api/visites/hours/${nowhere()}`);
+    status(r, 404);
+  });
+
+  await it('delete_hours removes a row that is really there', async () => {
+    const mk = await call('reception', 'POST', '/api/visites/hours', {
+      unit_id: ctx.unit.id,
+      day_of_week: 3,
+      starts: '14:00',
+      ends: '18:00',
+      max_visitors: 2,
+    });
+    status(mk, 200);
+    const id = mk.json.id ?? (await findHoursId(ctx.unit.id, 3));
+    present(id, 'the hours row id');
+
+    const del = await call('reception', 'DELETE', `/api/visites/hours/${id}`);
+    status(del, 200);
+    assert(del.json.ok === true, 'the delete should report ok');
+
+    const again = await call('reception', 'DELETE', `/api/visites/hours/${id}`);
+    status(again, 404);
+  });
+
+  await it('a menu retires, and republishing brings it back', async () => {
+    const key = { date: day(3), meal: 'lunch', unit_id: ctx.unit.id };
+    const mk = await call('catering', 'POST', '/api/repas/menus', {
+      ...key,
+      title: `${Z} Retirement Menu`,
+      options: ['standard'],
+    });
+    status(mk, 200);
+    const id = mk.json.id;
+
+    const off = await call('catering', 'POST', `/api/repas/menus/${id}/toggle`, {});
+    status(off, 200);
+    assert(off.json.is_active === false, `toggle should retire it, got ${JSON.stringify(off.json)}`);
+
+    const listed = await call(
+      'catering',
+      'GET',
+      `/api/repas/menus?date=${key.date}&unit=${key.unit_id}&meal=${key.meal}`,
+    );
+    status(listed, 200);
+    const rows = Array.isArray(listed.json) ? listed.json : [];
+    assert(
+      !rows.some((m) => m.id === id),
+      'a retired menu should not appear in the list',
+    );
+
+    // The trap this is really testing: the upsert used to leave is_active
+    // alone, so republishing a retired menu wrote a menu that stayed
+    // invisible and there was no screen explaining why.
+    const republished = await call('catering', 'POST', '/api/repas/menus', {
+      ...key,
+      title: `${Z} Retirement Menu v2`,
+      options: ['standard', 'vegetarian'],
+    });
+    status(republished, 200);
+    const after = await call(
+      'catering',
+      'GET',
+      `/api/repas/menus?date=${key.date}&unit=${key.unit_id}&meal=${key.meal}`,
+    );
+    status(after, 200);
+    const back = (Array.isArray(after.json) ? after.json : []).find((m) => m.id === id);
+    present(back, 'the republished menu should be visible again');
+  });
+
+  await it('toggling a menu that is not there is a 404', async () => {
+    const r = await call('catering', 'POST', `/api/repas/menus/${nowhere()}/toggle`, {});
+    status(r, 404);
+  });
+
+  await it('a vehicle carrying live runs cannot be retired', async () => {
+    // ctx.vehicle was assigned a scheduled run in the transports group.
+    const r = await call('admin', 'POST', `/api/transports/vehicles/${ctx.vehicle}/toggle`, {});
+    status(r, 409);
+    msgHas(r, 'planifiée');
+  });
+
+  await it('a vehicle with nothing on it retires, and comes back', async () => {
+    const mk = await call('admin', 'POST', '/api/transports/vehicles', {
+      label: `${Z} Spare Van`,
+      kind: 'van',
+      seats: 2,
+    });
+    status(mk, 200);
+    const id = mk.json.id;
+
+    const off = await call('admin', 'POST', `/api/transports/vehicles/${id}/toggle`, {});
+    status(off, 200);
+    assert(off.json.is_active === false, `expected retired, got ${JSON.stringify(off.json)}`);
+
+    // And the guard that was already there still holds: a retired vehicle
+    // cannot be assigned.
+    const asg = await call('crew', 'POST', `/api/transports/requests/${ctx.transport}/assign`, {
+      vehicle_id: id,
+    });
+    status(asg, 409);
+
+    const on = await call('admin', 'POST', `/api/transports/vehicles/${id}/toggle`, {});
+    status(on, 200);
+    assert(on.json.is_active === true, 'expected it back in service');
+  });
+
+  await it('toggling a vehicle or plan that is not there is a 404', async () => {
+    status(await call('admin', 'POST', `/api/transports/vehicles/${nowhere()}/toggle`, {}), 404);
+    status(await call('tech', 'POST', `/api/materiel/plans/${nowhere()}/toggle`, {}), 404);
   });
 
   // =====================================================================

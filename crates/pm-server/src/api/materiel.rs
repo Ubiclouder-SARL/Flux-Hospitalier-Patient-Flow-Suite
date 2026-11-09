@@ -281,18 +281,34 @@ async fn get_asset(
     })))
 }
 
+/// Nullable columns go through `clearable`: absent keeps, `null` clears.
+///
+/// They were plain `Option<T>` before, which means a JSON `null` and an
+/// absent field deserialised to the same thing, and `COALESCE` then kept
+/// both. The practical result was that serial, vendor, model, the three
+/// location columns and notes were write-once through this endpoint — you
+/// could put a serial on an asset and never take it off, which is exactly
+/// the thing the desk needs to do when a label wears off or a machine is
+/// re-serialised under a new inventory number.
 #[derive(Deserialize)]
 pub struct UpdateAsset {
     pub label: Option<String>,
-    pub serial: Option<String>,
-    pub vendor: Option<String>,
-    pub model: Option<String>,
+    #[serde(default, deserialize_with = "crate::api::clearable")]
+    pub serial: Option<Option<String>>,
+    #[serde(default, deserialize_with = "crate::api::clearable")]
+    pub vendor: Option<Option<String>>,
+    #[serde(default, deserialize_with = "crate::api::clearable")]
+    pub model: Option<Option<String>>,
     pub status: Option<String>,
-    pub bed_id: Option<Uuid>,
-    pub unit_id: Option<Uuid>,
-    pub room_id: Option<Uuid>,
+    #[serde(default, deserialize_with = "crate::api::clearable")]
+    pub bed_id: Option<Option<Uuid>>,
+    #[serde(default, deserialize_with = "crate::api::clearable")]
+    pub unit_id: Option<Option<Uuid>>,
+    #[serde(default, deserialize_with = "crate::api::clearable")]
+    pub room_id: Option<Option<Uuid>>,
     pub rentable: Option<bool>,
-    pub notes: Option<String>,
+    #[serde(default, deserialize_with = "crate::api::clearable")]
+    pub notes: Option<Option<String>>,
 }
 
 async fn update_asset(
@@ -315,33 +331,70 @@ async fn update_asset(
         )?;
     }
 
-    // COALESCE so a partial patch leaves untouched columns alone.
+    // The clearable fields are resolved against the stored row and then
+    // written outright; COALESCE is left only on the NOT NULL columns,
+    // where "keep" and "absent" are the same thing regardless.
+    //
+    // Resolving here rather than leaving it to SQL is the point. A COALESCE
+    // collapses absent and null back into one state one layer downstream of
+    // the deserializer, which is precisely how the patients endpoint ended
+    // up wiping a phone number during an unrelated rename. `.flatten()`
+    // would do the same thing here, so none of these use it.
+    let serial = match body.serial {
+        Some(v) => v,
+        None => existing.serial.clone(),
+    };
+    let vendor = match body.vendor {
+        Some(v) => v,
+        None => existing.vendor.clone(),
+    };
+    let model = match body.model {
+        Some(v) => v,
+        None => existing.model.clone(),
+    };
+    let bed_id = match body.bed_id {
+        Some(v) => v,
+        None => existing.bed_id,
+    };
+    let unit_id = match body.unit_id {
+        Some(v) => v,
+        None => existing.unit_id,
+    };
+    let room_id = match body.room_id {
+        Some(v) => v,
+        None => existing.room_id,
+    };
+    let notes = match body.notes {
+        Some(v) => v,
+        None => existing.notes.clone(),
+    };
+
     sqlx::query(
         "UPDATE assets SET
             label = COALESCE($2, label),
-            serial = COALESCE($3, serial),
-            vendor = COALESCE($4, vendor),
-            model = COALESCE($5, model),
+            serial = $3,
+            vendor = $4,
+            model = $5,
             status = COALESCE($6, status),
-            bed_id = COALESCE($7, bed_id),
-            unit_id = COALESCE($8, unit_id),
-            room_id = COALESCE($9, room_id),
+            bed_id = $7,
+            unit_id = $8,
+            room_id = $9,
             rentable = COALESCE($10, rentable),
-            notes = COALESCE($11, notes),
+            notes = $11,
             updated_at = now()
          WHERE id = $1",
     )
     .bind(id)
     .bind(body.label.as_deref())
-    .bind(body.serial.as_deref())
-    .bind(body.vendor.as_deref())
-    .bind(body.model.as_deref())
+    .bind(serial.as_deref())
+    .bind(vendor.as_deref())
+    .bind(model.as_deref())
     .bind(body.status.as_deref())
-    .bind(body.bed_id)
-    .bind(body.unit_id)
-    .bind(body.room_id)
+    .bind(bed_id)
+    .bind(unit_id)
+    .bind(room_id)
     .bind(body.rentable)
-    .bind(body.notes.as_deref())
+    .bind(notes.as_deref())
     .execute(&state.pool)
     .await?;
 
@@ -357,7 +410,6 @@ async fn update_asset(
         .await?;
     }
 
-    let _ = existing;
     publish(&state, MODULE, "asset.updated", id);
     Ok(Json(get_asset_row(&state.pool, id).await.map(to_view)?))
 }
@@ -803,14 +855,28 @@ async fn upload_photos(
 
 /// Serve one stored photo.
 ///
-/// Kept behind the same auth as the rest of the module rather than a public
-/// path: a photo of a ward's broken equipment is still inside the building's
-/// data.
+/// The stored name is the only handle a caller brings here, and it is not a
+/// capability: knowing the filename is not a right to the bytes. The name
+/// is resolved to the order it belongs to and the order's unit decides, the
+/// same way the list decides. A name with no row behind it is a 404 rather
+/// than a read from disk, so the uploads directory is not somewhere a
+/// logged-in user can browse by guessing at names.
 async fn get_photo(
     State(state): State<AppState>,
-    _user: AuthUser,
+    user: AuthUser,
     Path(stored): Path<String>,
 ) -> ApiResult<impl axum::response::IntoResponse> {
+    crate::modules::require(&user, MODULE)?;
+
+    let order_id: Option<Uuid> =
+        sqlx::query_scalar("SELECT work_order_id FROM work_order_photos WHERE stored_name = $1")
+            .bind(&stored)
+            .fetch_optional(&state.pool)
+            .await?;
+    let order_id = ApiError::required(order_id, "photo")?;
+    let order = load_order(&state.pool, order_id).await?;
+    check_order_access(&user, order.unit_id)?;
+
     let bytes = uploads::read(&state.config, &stored)?;
     Ok((
         [
@@ -1152,15 +1218,28 @@ async fn run_plan(State(state): State<AppState>, user: AuthUser, Path(id): Path<
     Ok(Json(serde_json::json!({ "raised": raised, "covered": assets.len() })))
 }
 
-async fn toggle_plan(State(state): State<AppState>, user: AuthUser, Path(id): Path<Uuid>) -> ApiResult<Json<serde_json::Value>> {
+/// Retiring a maintenance plan, or bringing it back.
+///
+/// Plans are hospital-wide, so there is no unit to check here — but there
+/// is an id, and the old shape answered `{ok: true}` whether or not the
+/// plan existed. `RETURNING` makes the response mean something: the
+/// caller sees which way the flag landed, and a plan that is not there is
+/// a 404 rather than a success.
+async fn toggle_plan(
+    State(state): State<AppState>,
+    user: AuthUser,
+    Path(id): Path<Uuid>,
+) -> ApiResult<Json<serde_json::Value>> {
     crate::modules::require(&user, MODULE)?;
-    sqlx::query(
-        "UPDATE maintenance_plans SET is_active = NOT is_active WHERE id = $1",
+    let is_active: Option<bool> = sqlx::query_scalar(
+        "UPDATE maintenance_plans SET is_active = NOT is_active WHERE id = $1 RETURNING is_active",
     )
     .bind(id)
-    .execute(&state.pool)
+    .fetch_optional(&state.pool)
     .await?;
-    Ok(Json(serde_json::json!({ "ok": true })))
+    let is_active = ApiError::required(is_active, "maintenance plan")?;
+    publish(&state, MODULE, "plan.changed", id);
+    Ok(Json(serde_json::json!({ "id": id, "is_active": is_active })))
 }
 
 // ---------------------------------------------------------------------------

@@ -29,6 +29,7 @@ const MODULE: &str = "repas";
 pub fn routes() -> Router<AppState> {
     Router::new()
         .route("/menus", get(list_menus).post(create_menu))
+        .route("/menus/{id}/toggle", post(toggle_menu))
         .route("/orders", get(list_orders).post(create_order))
         .route("/orders/bulk", post(create_orders_bulk))
         .route("/orders/{id}/status", post(order_status))
@@ -138,11 +139,23 @@ async fn create_menu(
     let day = parse_date(&body.date)?;
 
     let id = Uuid::now_v7();
-    sqlx::query(
+    // `is_active = true` on the conflict path: publishing a menu is the act
+    // of turning it on. Without it, a menu that had been retired and was
+    // then republished kept its retired flag, so the kitchen wrote a menu
+    // that never appeared anywhere — the list filtered it out and there was
+    // no screen showing why.
+    //
+    // `RETURNING id` rather than the minted uuid, because on the conflict
+    // path the minted one is thrown away and the existing row keeps its own.
+    // Answering with the discarded id hands the caller an identifier that is
+    // not in the table, so every later call against it — the retire toggle
+    // among them — is a 404 about a menu that plainly exists on screen.
+    let real_id: Uuid = sqlx::query_scalar(
         "INSERT INTO meal_menus (id, menu_date, meal, unit_id, title, options)
          VALUES ($1,$2,$3,$4,$5,$6)
          ON CONFLICT (menu_date, meal, unit_id)
-         DO UPDATE SET title = EXCLUDED.title, options = EXCLUDED.options",
+         DO UPDATE SET title = EXCLUDED.title, options = EXCLUDED.options, is_active = true
+         RETURNING id",
     )
     .bind(id)
     .bind(day)
@@ -150,11 +163,55 @@ async fn create_menu(
     .bind(body.unit_id)
     .bind(&body.title)
     .bind(body.options.clone())
-    .execute(&state.pool)
+    .fetch_one(&state.pool)
     .await?;
 
+    publish(&state, MODULE, "menu.changed", real_id);
+    Ok(Json(serde_json::json!({ "id": real_id })))
+}
+
+/// Taking a menu off, or putting it back.
+///
+/// The column existed and the read filtered on it, but nothing could ever
+/// write it: a menu published in error stayed in the list forever because
+/// the only way to make it disappear was to delete a row nothing deletes.
+///
+/// The unit is read off the row before anything is touched, the same reason
+/// the visiting-hours delete now does it — the module grant says which
+/// kitchen you work in, not which menus you may switch off.
+///
+/// `RETURNING` rather than a bare update because the caller needs to know
+/// which way it landed. `{ok: true}` on a row that was not there, or on a
+/// row whose state the caller cannot see, is how a toggle button ends up
+/// showing the opposite of what the database holds.
+async fn toggle_menu(
+    State(state): State<AppState>,
+    user: AuthUser,
+    Path(id): Path<Uuid>,
+) -> ApiResult<Json<serde_json::Value>> {
+    crate::modules::require(&user, MODULE)?;
+
+    let unit_id: Option<Uuid> = sqlx::query_scalar("SELECT unit_id FROM meal_menus WHERE id = $1")
+        .bind(id)
+        .fetch_optional(&state.pool)
+        .await?;
+    let unit_id = ApiError::required(unit_id, "menu")?;
+    ApiError::ensure(
+        user.can_access_unit_in(MODULE, unit_id),
+        ApiError::Forbidden,
+        "that menu belongs to a unit outside your assignment",
+    )?;
+
+    let is_active: Option<bool> = sqlx::query_scalar(
+        "UPDATE meal_menus SET is_active = NOT is_active WHERE id = $1 RETURNING is_active",
+    )
+    .bind(id)
+    .fetch_optional(&state.pool)
+    .await?;
+    let is_active = ApiError::required(is_active, "menu")?;
+
     publish(&state, MODULE, "menu.changed", id);
-    Ok(Json(serde_json::json!({ "id": id })))
+    Ok(Json(serde_json::json!({ "id": id, "is_active": is_active })))
 }
 
 // ---------------------------------------------------------------------------
