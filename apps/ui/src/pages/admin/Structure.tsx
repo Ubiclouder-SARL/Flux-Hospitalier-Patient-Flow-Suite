@@ -16,7 +16,7 @@ import { Fragment, useCallback, useEffect, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { api, ApiError } from '../../api';
 import { SummaryStrip } from '../../components/SummaryStrip';
-import type { Bed, Bootstrap, NodeInput, RoomType, StructureNode, StructureTree } from '../../types';
+import type { Bed, Bootstrap, NodeInput, RoomType, StructureNode, StructureTree, UnitProfile } from '../../types';
 
 /**
  * The levels that hang below the hospital.
@@ -102,6 +102,7 @@ interface Draft {
   primary: string;
   overflow: string[];
   bands: string[];
+  profile: string;
   labels: Record<string, string>;
 }
 
@@ -115,6 +116,7 @@ function draftFrom(node: StructureNode | null): Draft {
     primary: node?.primary_specialty_id ?? '',
     overflow: [...(node?.allowed_overflow_specialty_ids ?? [])],
     bands: [...(node?.allowed_band_codes ?? [])],
+    profile: node?.profile_code ?? 'general',
     // A specialty that predates the label table still has a name; show it as
     // the French one rather than handing the editor an empty box and letting
     // the save wipe the label it was displaying.
@@ -148,6 +150,7 @@ function toInput(draft: Draft, kind: EditKind, creating: boolean): NodeInput {
     // it is picked as the primary; sending both would be a contradiction.
     body.allowed_overflow_specialty_ids = draft.overflow.filter((id) => id !== draft.primary);
     body.allowed_band_codes = draft.bands.length > 0 ? draft.bands : null;
+    body.profile_code = draft.profile || 'general';
   } else if (kind === 'pole') {
     body.color = draft.color;
   }
@@ -239,6 +242,9 @@ interface RowCtx {
    *  and counts but not its grades, and the form has to show what is
    *  stored rather than a blank the operator fills in blind. */
   beds: Record<string, Bed>;
+  /** The unit profile registry, so the unit editor can offer the choices and
+   *  the room editor can show what a room would inherit. */
+  profiles: UnitProfile[];
 }
 
 export function StructureTab({ boot }: { boot: Bootstrap }) {
@@ -255,6 +261,7 @@ export function StructureTab({ boot }: { boot: Bootstrap }) {
 
   const [roomTypes, setRoomTypes] = useState<RoomType[]>([]);
   const [beds, setBeds] = useState<Record<string, Bed>>({});
+  const [profiles, setProfiles] = useState<UnitProfile[]>([]);
 
   const reload = useCallback(async () => {
     setBusy(true);
@@ -262,14 +269,16 @@ export function StructureTab({ boot }: { boot: Bootstrap }) {
       // Read together so a form opened a second later already has the
       // lists it needs, and every editor in the tree is looking at the
       // same snapshot of the registries.
-      const [t, types, bedList] = await Promise.all([
+      const [t, types, bedList, profileList] = await Promise.all([
         api.admin.structure(),
         api.admin.roomTypes(),
         api.admin.beds(),
+        api.admin.unitProfiles(),
       ]);
       setTree(t);
       setRoomTypes(types);
       setBeds(Object.fromEntries(bedList.map((b) => [b.id, b])));
+      setProfiles(profileList);
       setError(null);
     } catch (e) {
       setError(e instanceof ApiError ? e.message : String(e));
@@ -479,6 +488,7 @@ export function StructureTab({ boot }: { boot: Bootstrap }) {
     saveBed,
     roomTypes,
     beds,
+    profiles,
   };
 
   return (
@@ -551,6 +561,7 @@ export function StructureTab({ boot }: { boot: Bootstrap }) {
               kind="building"
               node={null}
               boot={boot}
+              profiles={profiles}
               busy={busy}
               onCancel={cancel}
               onSave={(body) => save('building', null, hospital.id, body)}
@@ -648,11 +659,15 @@ function TreeRow({
   kind,
   depth,
   parentCapacity = null,
+  parentProfile = null,
 }: {
   ctx: RowCtx;
   node: StructureNode;
   kind: NodeKind;
   depth: number;
+  /** The profile of the unit a room hangs from, so the room editor can show
+   *  what an inherited attribute would resolve to. */
+  parentProfile?: string | null;
   /** The room a bed stands in declares how many places it holds. The bed
    *  editor needs it to say "2 of 3" instead of letting the refusal come
    *  as a surprise from the server. */
@@ -804,6 +819,7 @@ function TreeRow({
             <RoomEditor
               room={node}
               roomTypes={ctx.roomTypes}
+              defaults={profileDefaults(ctx.profiles, parentProfile)}
               busy={ctx.busy}
               onCancel={ctx.cancel}
               onSave={(body) => ctx.saveRoom(node.id, node.parent_id ?? '', body)}
@@ -821,7 +837,7 @@ function TreeRow({
             <NodeEditor
               kind={kind}
               node={node}
-              boot={ctx.boot}
+              boot={ctx.boot} profiles={ctx.profiles}
               busy={ctx.busy}
               onCancel={ctx.cancel}
               onSave={(body) => ctx.save(kind, node.id, node.parent_id ?? '', body)}
@@ -840,6 +856,7 @@ function TreeRow({
             kind={childKind}
             depth={depth + 1}
             parentCapacity={kind === 'room' ? node.capacity ?? null : null}
+            parentProfile={kind === 'unit' ? node.profile_code ?? null : null}
           />
         ))}
 
@@ -857,6 +874,7 @@ function TreeRow({
             <RoomEditor
               room={null}
               roomTypes={ctx.roomTypes}
+              defaults={profileDefaults(ctx.profiles, node.profile_code ?? null)}
               busy={ctx.busy}
               onCancel={ctx.cancel}
               onSave={(body) => ctx.saveRoom(null, node.id, body)}
@@ -874,7 +892,7 @@ function TreeRow({
             <NodeEditor
               kind={childKind}
               node={null}
-              boot={ctx.boot}
+              boot={ctx.boot} profiles={ctx.profiles}
               busy={ctx.busy}
               onCancel={ctx.cancel}
               onSave={(body) => ctx.save(childKind, null, node.id, body)}
@@ -897,6 +915,7 @@ function NodeEditor({
   kind,
   node,
   boot,
+  profiles,
   busy,
   onSave,
   onCancel,
@@ -904,6 +923,7 @@ function NodeEditor({
   kind: EditKind;
   node: StructureNode | null;
   boot: Bootstrap;
+  profiles: UnitProfile[];
   busy: boolean;
   onSave: (body: NodeInput) => Promise<void>;
   onCancel: () => void;
@@ -1025,6 +1045,30 @@ function NodeEditor({
                 ))}
               </select>
             </div>
+
+            {/* The profile refines the hospital's defaults for this ward. It
+                never changes a room that carries an explicit override, and the
+                matcher never reads it — it reads the resolved attributes. */}
+            <div className="filter-group">
+              <label htmlFor={`struct-ed-profile-${kind}`}>
+                {t('admin.structure.unitProfile')}
+              </label>
+              <select
+                id={`struct-ed-profile-${kind}`}
+                value={draft.profile}
+                disabled={busy}
+                onChange={(e) => setDraft({ ...draft, profile: e.target.value })}
+              >
+                {profiles
+                  .filter((p) => p.is_active || p.code === draft.profile)
+                  .map((p) => (
+                    <option key={p.code} value={p.code}>
+                      {localized(p.labels, i18n.language, p.code)}
+                    </option>
+                  ))}
+              </select>
+              <span className="muted">{t('admin.structure.unitProfileHint')}</span>
+            </div>
           </div>
 
           <div className="menu-options">
@@ -1137,15 +1181,39 @@ function NodeEditor({
  * Both are shown because neither can be inferred from the other, and a
  * three-bed ward typed "chambre simple" is a sticker, not a type.
  */
+/** The attribute defaults a room inherits from its unit's profile. */
+function profileDefaults(
+  profiles: UnitProfile[],
+  code: string | null,
+): Record<string, boolean> {
+  const profile = profiles.find((p) => p.code === (code ?? 'general'));
+  return profile?.attrs ?? {};
+}
+
+/** The attributes a room can override. `single` is derived from capacity. */
+const ROOM_ATTRS = [
+  'private_bath',
+  'window',
+  'quiet',
+  'near_nurses_base',
+  'accessible',
+  'bariatric',
+  'isolation',
+  'monitored',
+] as const;
+
 function RoomEditor({
   room,
   roomTypes,
+  defaults,
   busy,
   onSave,
   onCancel,
 }: {
   room: StructureNode | null;
   roomTypes: RoomType[];
+  /** The parent unit's profile defaults, so an inherited value can be shown. */
+  defaults: Record<string, boolean>;
   busy: boolean;
   onSave: (body: Record<string, unknown>) => Promise<void>;
   onCancel: () => void;
@@ -1155,6 +1223,14 @@ function RoomEditor({
   const [capacity, setCapacity] = useState(room?.capacity != null ? String(room.capacity) : '1');
   const [typeCode, setTypeCode] = useState(room?.type_code ?? '');
   const [active, setActive] = useState(room?.is_active ?? true);
+  // `single` is absent on purpose: it follows the capacity, and offering it
+  // here would let an operator mark a three-bed room as a single one.
+  const [attrs, setAttrs] = useState<Record<string, boolean | null>>(() => {
+    const raw = room?.attributes ?? {};
+    const out: Record<string, boolean | null> = {};
+    for (const a of ROOM_ATTRS) out[a] = raw[a] ?? null;
+    return out;
+  });
 
   const chosen = roomTypes.find((x) => x.code === typeCode) ?? null;
   const blank = !label.trim();
@@ -1226,6 +1302,45 @@ function RoomEditor({
         </div>
       </div>
 
+      {/* Attribute overrides. "Hérité" shows what the room would get from its
+          unit's profile, so the operator can tell "not set" from "set to no" —
+          the difference the server needs to resolve inheritance. */}
+      <div className="filter-group" style={{ marginTop: '0.8rem' }}>
+        <label>{t('admin.structure.roomAttributes')}</label>
+        <span className="muted">{t('admin.structure.roomAttributesHint')}</span>
+        <div className="row wrap" style={{ marginTop: '0.4rem' }}>
+          {ROOM_ATTRS.map((a) => {
+            const inherited = !!defaults[a];
+            return (
+              <label key={a} className="struct-attr" style={{ minWidth: '15rem' }}>
+                <span>{t(`roomAttr.${a}`)}</span>
+                <select
+                  value={attrs[a] === null ? 'inherit' : attrs[a] ? 'yes' : 'no'}
+                  disabled={busy}
+                  onChange={(e) => {
+                    const v = e.target.value;
+                    setAttrs((prev) => ({
+                      ...prev,
+                      [a]: v === 'inherit' ? null : v === 'yes',
+                    }));
+                  }}
+                >
+                  <option value="inherit">
+                    {t('admin.structure.attrInherit', {
+                      value: inherited
+                        ? t('admin.structure.attrYes')
+                        : t('admin.structure.attrNo'),
+                    })}
+                  </option>
+                  <option value="yes">{t('admin.structure.attrYes')}</option>
+                  <option value="no">{t('admin.structure.attrNo')}</option>
+                </select>
+              </label>
+            );
+          })}
+        </div>
+      </div>
+
       <div className="row" style={{ marginTop: '0.8rem' }}>
         <button
           type="button"
@@ -1237,6 +1352,7 @@ function RoomEditor({
               capacity: capacity === '' ? null : Number(capacity),
               type_code: typeCode || null,
               is_active: active,
+              attributes: attrs,
             })
           }
         >
@@ -1588,7 +1704,7 @@ function SpecialtiesCard({ ctx, specialties }: { ctx: RowCtx; specialties: Struc
                         <NodeEditor
                           kind="specialty"
                           node={s}
-                          boot={ctx.boot}
+                          boot={ctx.boot} profiles={ctx.profiles}
                           busy={ctx.busy}
                           onCancel={ctx.cancel}
                           onSave={(body) => ctx.save('specialty', s.id, '', body)}
@@ -1608,7 +1724,7 @@ function SpecialtiesCard({ ctx, specialties }: { ctx: RowCtx; specialties: Struc
           <NodeEditor
             kind="specialty"
             node={null}
-            boot={ctx.boot}
+            boot={ctx.boot} profiles={ctx.profiles}
             busy={ctx.busy}
             onCancel={ctx.cancel}
             onSave={(body) => ctx.save('specialty', null, '', body)}

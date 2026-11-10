@@ -4522,3 +4522,16 @@ button.ghost.small:hover {
   margin-top: 0.35rem;
 }
 
+/* One room attribute: its label, and the inherit/yes/no select that decides
+   whether the room overrides its unit's profile. */
+.struct-attr {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  font-size: 0.85rem;
+}
+.struct-attr select {
+  min-width: 8.5rem;
+}
+

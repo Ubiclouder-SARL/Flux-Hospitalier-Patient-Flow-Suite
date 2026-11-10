@@ -41,6 +41,7 @@ import type {
   StayView,
   NodeInput,
   StructureTree,
+  UnitProfile,
   TransportBoard,
   TransportRequest,
   Visit,
@@ -693,6 +694,7 @@ export const api = {
      * reading a sentence the server wrote.
      */
     structure: () => request<StructureTree>('/api/admin/structure'),
+    unitProfiles: () => request<UnitProfile[]>('/api/admin/unit-profiles'),
     updateHospital: (id: string, body: { name: string; timezone: string }) =>
       request<{ ok: boolean }>(`/api/admin/structure/hospital/${id}`, {
         method: 'PUT',

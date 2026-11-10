@@ -632,6 +632,113 @@ async function main() {
   });
 
   // =====================================================================
+  group('unit profiles');
+  await it('the profile registry answers with its defaults', async () => {
+    const r = await call('admin', 'GET', '/api/admin/unit-profiles');
+    status(r, 200);
+    const codes = (r.json ?? []).map((p) => p.code);
+    assert(
+      codes.includes('general') && codes.includes('ehpad'),
+      `expected general and ehpad, got ${JSON.stringify(codes)}`,
+    );
+    const ehpad = r.json.find((p) => p.code === 'ehpad');
+    assert(ehpad.attrs.quiet === true, `ehpad should default quiet: ${JSON.stringify(ehpad.attrs)}`);
+  });
+  await it('a non-admin cannot read the profile registry', async () => {
+    status(await call('viewer', 'GET', '/api/admin/unit-profiles'), 403);
+  });
+  await it('an unknown profile is refused by name, not by the FK', async () => {
+    const r = await call('admin', 'PUT', `/api/admin/structure/units/${ctx.unitNew}`, {
+      name: `${Z} Unit`,
+      profile_code: 'teleportation',
+    });
+    status(r, 400);
+    msgHas(r, 'unit profile');
+  });
+  await it('a profile becomes the ward baseline for rooms that do not override', async () => {
+    status(
+      await call('admin', 'PUT', `/api/admin/structure/units/${ctx.unitNew}`, {
+        name: `${Z} Unit`,
+        profile_code: 'ehpad',
+      }),
+      200,
+    );
+    const room = await call('admin', 'POST', '/api/admin/structure/rooms', {
+      parent_id: ctx.unitNew,
+      name: `${Z}ProfileRoom`,
+      capacity: 1,
+    });
+    status(room, 200);
+    ctx.profileRoom = room.json.id;
+    status(
+      await call('admin', 'POST', '/api/admin/structure/beds', {
+        room_id: ctx.profileRoom,
+        count: 1,
+      }),
+      200,
+    );
+
+    const supply = await call('admin', 'GET', `/api/forecast/supply?unit_id=${ctx.unitNew}`);
+    status(supply, 200);
+    const bed = (supply.json.beds ?? []).find((b) => b.room_id === ctx.profileRoom);
+    present(bed, 'the inheriting room should appear in supply');
+    assert(bed.attributes.quiet === true, `quiet should be inherited: ${bed.attributes.quiet}`);
+    assert(
+      bed.attributes.near_nurses_base === true,
+      'near_nurses_base should be inherited too',
+    );
+  });
+  await it('a room override wins, and a null override returns to inherited', async () => {
+    status(
+      await call('admin', 'PUT', `/api/admin/structure/rooms/${ctx.profileRoom}`, {
+        name: `${Z}ProfileRoom`,
+        attributes: { quiet: false },
+      }),
+      200,
+    );
+    let supply = await call('admin', 'GET', `/api/forecast/supply?unit_id=${ctx.unitNew}`);
+    let bed = (supply.json.beds ?? []).find((b) => b.room_id === ctx.profileRoom);
+    assert(bed.attributes.quiet === false, 'the room override should win');
+    assert(
+      bed.attributes.private_bath === true,
+      `untouched attributes still inherit: ${bed.attributes.private_bath}`,
+    );
+
+    status(
+      await call('admin', 'PUT', `/api/admin/structure/rooms/${ctx.profileRoom}`, {
+        name: `${Z}ProfileRoom`,
+        attributes: { quiet: null },
+      }),
+      200,
+    );
+    supply = await call('admin', 'GET', `/api/forecast/supply?unit_id=${ctx.unitNew}`);
+    bed = (supply.json.beds ?? []).find((b) => b.room_id === ctx.profileRoom);
+    assert(bed.attributes.quiet === true, 'a null override should fall back to inherited');
+  });
+  await it('renaming a room does not wipe its attribute overrides', async () => {
+    // Put an explicit override in place, then rename without sending
+    // `attributes`. The override has to survive: an absent field means "keep",
+    // the same rule every other nullable column follows.
+    status(
+      await call('admin', 'PUT', `/api/admin/structure/rooms/${ctx.profileRoom}`, {
+        name: `${Z}ProfileRoom`,
+        attributes: { quiet: false },
+      }),
+      200,
+    );
+    status(
+      await call('admin', 'PUT', `/api/admin/structure/rooms/${ctx.profileRoom}`, {
+        name: `${Z}ProfileRoom2`,
+      }),
+      200,
+    );
+    const supply = await call('admin', 'GET', `/api/forecast/supply?unit_id=${ctx.unitNew}`);
+    const bed = (supply.json.beds ?? []).find((b) => b.room_id === ctx.profileRoom);
+    assert(bed.room_label === `${Z}ProfileRoom2`, 'the rename should land');
+    assert(bed.attributes.quiet === false, 'a rename must not reset the override');
+  });
+
+  // =====================================================================
   group('blocks');
   await it('place a block on a bed', async () => {
     const bed = await freeBedFor(ctx.start, ctx.end);

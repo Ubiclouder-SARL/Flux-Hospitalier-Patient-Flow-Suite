@@ -105,6 +105,10 @@ export interface StructureNode {
   capacity?: number | null;
   /** Rooms only: the room type code, `null` for an untyped room. */
   type_code?: string | null;
+  /** Units only: the profile that refines the hospital defaults for this ward. */
+  profile_code?: string | null;
+  /** Rooms only: raw attribute overrides. `null` means "inherit the unit". */
+  attributes?: Record<string, boolean | null> | null;
   children_nodes: StructureNode[];
 }
 
@@ -127,6 +131,8 @@ export interface NodeInput {
   primary_specialty_id?: string | null;
   allowed_overflow_specialty_ids?: string[] | null;
   allowed_band_codes?: string[] | null;
+  /** Units only: the profile that refines the hospital defaults. */
+  profile_code?: string | null;
   labels?: Record<string, string> | null;
 }
 
@@ -187,6 +193,21 @@ export interface RoomType {
   labels: Record<string, string>;
   rooms_using: number;
   deletable: boolean;
+}
+
+/**
+ * A unit profile: the layer between the hospital's defaults and a room.
+ *
+ * `attrs` are the defaults the profile contributes; a room inherits them
+ * unless it carries its own override. The engine never reads the profile —
+ * it reads the resolved room attributes — so this is configuration, not a
+ * second placement rulebook.
+ */
+export interface UnitProfile {
+  code: string;
+  attrs: Record<string, boolean>;
+  is_active: boolean;
+  labels: Record<string, string>;
 }
 
 /**

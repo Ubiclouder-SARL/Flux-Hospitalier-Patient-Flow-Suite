@@ -41,6 +41,61 @@ impl RoomAttributes {
     pub fn is_single(&self) -> bool {
         self.single
     }
+
+    /// Set one attribute by name.
+    pub fn set(&mut self, attr: Attr, value: bool) {
+        match attr {
+            Attr::Single => self.single = value,
+            Attr::PrivateBath => self.private_bath = value,
+            Attr::Window => self.window = value,
+            Attr::Quiet => self.quiet = value,
+            Attr::NearNursesBase => self.near_nurses_base = value,
+            Attr::Accessible => self.accessible = value,
+            Attr::Bariatric => self.bariatric = value,
+            Attr::Isolation => self.isolation = value,
+            Attr::Monitored => self.monitored = value,
+        }
+    }
+}
+
+/// Per-room attribute overrides. `None` means "inherit the unit's profile".
+///
+/// This is the same override-with-fallback idiom the app already uses for
+/// band policy (`Room::accepts_band` falls back to the unit). A room that has
+/// never been configured does not become a room with nine explicit "no"s.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RoomAttrOverrides {
+    pub single: Option<bool>,
+    pub private_bath: Option<bool>,
+    pub window: Option<bool>,
+    pub quiet: Option<bool>,
+    pub near_nurses_base: Option<bool>,
+    pub accessible: Option<bool>,
+    pub bariatric: Option<bool>,
+    pub isolation: Option<bool>,
+    pub monitored: Option<bool>,
+}
+
+impl RoomAttrOverrides {
+    /// Resolve a room's attributes against its unit's profile defaults.
+    ///
+    /// `single` is derived from capacity and never from the profile or the
+    /// override. A room that holds three people cannot also be single, and
+    /// letting the two disagree gives the matcher two answers for one fact —
+    /// the same trap as storing an asset's unit and its bed's unit at once.
+    pub fn resolve(&self, capacity: u8, defaults: &RoomAttributes) -> RoomAttributes {
+        RoomAttributes {
+            single: capacity <= 1,
+            private_bath: self.private_bath.unwrap_or(defaults.private_bath),
+            window: self.window.unwrap_or(defaults.window),
+            quiet: self.quiet.unwrap_or(defaults.quiet),
+            near_nurses_base: self.near_nurses_base.unwrap_or(defaults.near_nurses_base),
+            accessible: self.accessible.unwrap_or(defaults.accessible),
+            bariatric: self.bariatric.unwrap_or(defaults.bariatric),
+            isolation: self.isolation.unwrap_or(defaults.isolation),
+            monitored: self.monitored.unwrap_or(defaults.monitored),
+        }
+    }
 }
 
 /// The names of the nine attributes.

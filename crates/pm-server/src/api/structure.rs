@@ -62,6 +62,7 @@ pub fn routes() -> Router<AppState> {
             "/structure/specialties/{id}",
             put(update_specialty).delete(delete_specialty),
         )
+        .route("/unit-profiles", get(list_unit_profiles))
 }
 
 // ---------------------------------------------------------------------------
@@ -129,6 +130,16 @@ pub struct StructureNode {
     /// Specialty-only: the translated names.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub labels: Option<HashMap<String, String>>,
+    /// Unit-only: which profile refines the hospital defaults for this ward.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub profile_code: Option<String>,
+    /// Room-only: the raw attribute overrides, as stored.
+    ///
+    /// `null` means "inherit the unit's profile"; `true`/`false` means the room
+    /// decided. The editor needs the difference, which is why this is the raw
+    /// object rather than a resolved set of booleans.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub attributes: Option<serde_json::Value>,
     #[serde(default)]
     pub children_nodes: Vec<StructureNode>,
 }
@@ -169,6 +180,7 @@ async fn get_tree(State(state): State<AppState>, user: AuthUser) -> ApiResult<Js
     let units: Vec<UnitRow> = sqlx::query_as(
         "SELECT u.id, u.pole_id, u.code, u.name, u.is_active, u.sort_order,
                 u.primary_specialty_id, u.allowed_overflow_specialty_ids, u.allowed_band_codes,
+                u.profile_code,
                 (SELECT count(*) FROM rooms r WHERE r.unit_id = u.id) AS rooms,
                 (SELECT count(*) FROM beds d JOIN rooms r ON r.id = d.room_id
                   WHERE r.unit_id = u.id) AS beds,
@@ -198,6 +210,9 @@ async fn get_tree(State(state): State<AppState>, user: AuthUser) -> ApiResult<Js
     // keep it one pass each.
     let rooms: Vec<RoomRow> = sqlx::query_as(
         "SELECT r.id, r.unit_id, r.label, r.capacity, r.type_code, r.is_active,
+                r.attr_single, r.attr_private_bath, r.attr_window, r.attr_quiet,
+                r.attr_near_nurses_base, r.attr_accessible, r.attr_bariatric,
+                r.attr_isolation, r.attr_monitored,
                 (SELECT count(*) FROM beds b WHERE b.room_id = r.id) AS beds,
                 (SELECT count(*) FROM stays s
                   WHERE s.room_id = r.id AND s.status IN ('planned','active')) AS stays
@@ -299,6 +314,8 @@ async fn get_tree(State(state): State<AppState>, user: AuthUser) -> ApiResult<Js
             capacity: None,
             type_code: None,
             labels: None,
+            profile_code: None,
+            attributes: None,
             children_nodes: mine
                 .into_iter()
                 .map(|u| {
@@ -353,6 +370,8 @@ async fn get_tree(State(state): State<AppState>, user: AuthUser) -> ApiResult<Js
                 capacity: None,
                 type_code: None,
                 labels: None,
+                profile_code: None,
+                attributes: None,
                 children_nodes: kids,
             }
         })
@@ -402,6 +421,8 @@ async fn get_tree(State(state): State<AppState>, user: AuthUser) -> ApiResult<Js
                 capacity: None,
                 type_code: None,
                 labels: Some(labels),
+                profile_code: None,
+                attributes: None,
                 children_nodes: Vec::new(),
             }
         })
@@ -431,6 +452,8 @@ async fn get_tree(State(state): State<AppState>, user: AuthUser) -> ApiResult<Js
             capacity: None,
             type_code: None,
             labels: None,
+            profile_code: None,
+            attributes: None,
             children_nodes: hospital_children,
         },
         specialties: specialty_nodes,
@@ -450,6 +473,7 @@ struct UnitRow {
     allowed_overflow: Vec<Uuid>,
     #[sqlx(rename = "allowed_band_codes")]
     allowed_bands: Option<Vec<String>>,
+    profile_code: String,
     rooms: i64,
     beds: i64,
     stays: i64,
@@ -478,6 +502,8 @@ fn unit_node(u: &UnitRow, rooms: Vec<StructureNode>) -> StructureNode {
         capacity: None,
         type_code: None,
         labels: None,
+        profile_code: Some(u.profile_code.clone()),
+        attributes: None,
         children_nodes: rooms,
     }
 }
@@ -516,6 +542,18 @@ fn room_node(r: &RoomRow, kids: &[BedRow], type_fr: &HashMap<String, String>) ->
         capacity: Some(r.capacity),
         type_code: r.type_code.clone(),
         labels: None,
+        profile_code: None,
+        attributes: Some(serde_json::json!({
+            "single": r.attr_single,
+            "private_bath": r.attr_private_bath,
+            "window": r.attr_window,
+            "quiet": r.attr_quiet,
+            "near_nurses_base": r.attr_near_nurses_base,
+            "accessible": r.attr_accessible,
+            "bariatric": r.attr_bariatric,
+            "isolation": r.attr_isolation,
+            "monitored": r.attr_monitored,
+        })),
         children_nodes: kids.iter().map(bed_node).collect(),
     }
 }
@@ -548,6 +586,8 @@ fn bed_node(b: &BedRow) -> StructureNode {
         capacity: None,
         type_code: None,
         labels: None,
+        profile_code: None,
+        attributes: None,
         children_nodes: Vec::new(),
     }
 }
@@ -560,6 +600,15 @@ struct RoomRow {
     capacity: i16,
     type_code: Option<String>,
     is_active: bool,
+    attr_single: Option<bool>,
+    attr_private_bath: Option<bool>,
+    attr_window: Option<bool>,
+    attr_quiet: Option<bool>,
+    attr_near_nurses_base: Option<bool>,
+    attr_accessible: Option<bool>,
+    attr_bariatric: Option<bool>,
+    attr_isolation: Option<bool>,
+    attr_monitored: Option<bool>,
     beds: i64,
     stays: i64,
 }
@@ -654,6 +703,9 @@ pub struct NodeInput {
     pub primary_specialty_id: Option<Uuid>,
     pub allowed_overflow_specialty_ids: Option<Vec<Uuid>>,
     pub allowed_band_codes: Option<Vec<String>>,
+    /// Unit only: the profile that refines the hospital defaults for this ward.
+    /// Absent keeps what is stored; a new unit defaults to `general`.
+    pub profile_code: Option<String>,
     /// Specialty only: locale → name.
     pub labels: Option<HashMap<String, String>>,
 }
@@ -662,6 +714,78 @@ fn clean(raw: &str, why: &str) -> Result<String, ApiError> {
     let t = raw.trim();
     ApiError::ensure(!t.is_empty(), ApiError::BadRequest, why)?;
     Ok(t.to_string())
+}
+
+/// Refuse a profile code the hospital does not know, or knows and has retired.
+///
+/// The FK would reject the unknown code anyway, but as a 500 with a Postgres
+/// constraint name in it. This turns the same fact into a sentence the admin
+/// can act on.
+async fn require_profile(pool: &sqlx::PgPool, code: &str) -> ApiResult<()> {
+    let row: Option<(bool,)> =
+        sqlx::query_as("SELECT is_active FROM unit_profiles WHERE code = $1")
+            .bind(code)
+            .fetch_optional(pool)
+            .await?;
+    let Some((active,)) = row else {
+        return Err(ApiError::BadRequest(format!(
+            "`{code}` is not a unit profile this hospital knows"
+        )));
+    };
+    ApiError::ensure(
+        active,
+        ApiError::BadRequest,
+        format!("the unit profile `{code}` is retired and cannot be applied to a unit"),
+    )?;
+    Ok(())
+}
+
+#[derive(Serialize)]
+pub struct UnitProfileView {
+    pub code: String,
+    /// The attribute defaults, as stored: name -> true.
+    pub attrs: serde_json::Value,
+    pub is_active: bool,
+    /// locale -> label, so the unit editor can show the name the admin reads.
+    pub labels: HashMap<String, String>,
+}
+
+/// The profile registry, for the unit editor's select.
+async fn list_unit_profiles(
+    State(state): State<AppState>,
+    user: AuthUser,
+) -> ApiResult<Json<Vec<UnitProfileView>>> {
+    user.require(Role::Admin)?;
+
+    let rows: Vec<(String, serde_json::Value, bool)> = sqlx::query_as(
+        "SELECT code, attrs, is_active FROM unit_profiles ORDER BY sort_order, code",
+    )
+    .fetch_all(&state.pool)
+    .await?;
+
+    let translations: Vec<(String, String, String)> = sqlx::query_as(
+        "SELECT p.code, t.locale, t.label
+           FROM unit_profile_translations t
+           JOIN unit_profiles p ON p.id = t.profile_id",
+    )
+    .fetch_all(&state.pool)
+    .await?;
+
+    let mut labels: HashMap<String, HashMap<String, String>> = HashMap::new();
+    for (code, locale, label) in translations {
+        labels.entry(code).or_default().insert(locale, label);
+    }
+
+    Ok(Json(
+        rows.into_iter()
+            .map(|(code, attrs, is_active)| UnitProfileView {
+                labels: labels.remove(&code).unwrap_or_default(),
+                code,
+                attrs,
+                is_active,
+            })
+            .collect(),
+    ))
 }
 
 /// The code is chosen once and then fixed. Everything downstream — room
@@ -891,11 +1015,19 @@ async fn create_unit(
     let code = require_code(&body.code)?;
     let name = clean(&body.name, "an unité needs a name")?;
     let id = Uuid::now_v7();
+    let profile = match &body.profile_code {
+        Some(code) => {
+            require_profile(&state.pool, code).await?;
+            code.clone()
+        }
+        None => "general".to_string(),
+    };
 
     sqlx::query(
         "INSERT INTO units (id, pole_id, code, name, primary_specialty_id,
-                          allowed_overflow_specialty_ids, allowed_band_codes, is_active, sort_order)
-         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)",
+                          allowed_overflow_specialty_ids, allowed_band_codes, profile_code,
+                          is_active, sort_order)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)",
     )
     .bind(id)
     .bind(pole)
@@ -904,6 +1036,7 @@ async fn create_unit(
     .bind(body.primary_specialty_id)
     .bind(body.allowed_overflow_specialty_ids.clone().unwrap_or_default())
     .bind(body.allowed_band_codes.clone())
+    .bind(&profile)
     .bind(body.is_active.unwrap_or(true))
     .bind(body.sort_order.unwrap_or(0))
     .execute(&state.pool)
@@ -924,13 +1057,17 @@ async fn update_unit(
 ) -> ApiResult<Json<serde_json::Value>> {
     user.require(Role::Admin)?;
     let name = clean(&body.name, "an unité needs a name")?;
+    if let Some(code) = &body.profile_code {
+        require_profile(&state.pool, code).await?;
+    }
     let res = sqlx::query(
         "UPDATE units SET name = $2,
                 primary_specialty_id = $3,
                 allowed_overflow_specialty_ids = $4,
                 allowed_band_codes = $5,
                 is_active = $6,
-                sort_order = $7
+                sort_order = $7,
+                profile_code = COALESCE($8, profile_code)
          WHERE id = $1",
     )
     .bind(id)
@@ -940,6 +1077,7 @@ async fn update_unit(
     .bind(body.allowed_band_codes.clone())
     .bind(body.is_active.unwrap_or(true))
     .bind(body.sort_order.unwrap_or(0))
+    .bind(body.profile_code.clone())
     .execute(&state.pool)
     .await?;
     ApiError::ensure(
@@ -1036,10 +1174,34 @@ pub struct RoomInput {
     pub capacity: Option<i16>,
     pub gender_policy: Option<String>,
     pub is_active: Option<bool>,
+    /// Attribute overrides. A key present with `null` means "inherit the
+    /// unit's profile"; `true`/`false` means the room decided. The whole map
+    /// is replaced when present, so leaving it out keeps what is stored.
+    pub attributes: Option<HashMap<String, Option<bool>>>,
     /// Rooms have no sort_order column; they order by label. Accepted for
     /// shape parity and deliberately not written.
     #[allow(dead_code)]
     pub sort_order: Option<i32>,
+}
+
+/// Pull the nine attribute columns out of the submitted map.
+///
+/// A missing key and a `null` value both mean "inherit": the editor sends the
+/// full map anyway, so a key that is absent is a caller who did not think
+/// about that attribute, and inheriting is the only safe reading of that.
+fn attr_cols(attrs: &Option<HashMap<String, Option<bool>>>) -> [Option<bool>; 9] {
+    let get = |k: &str| attrs.as_ref().and_then(|m| m.get(k)).copied().flatten();
+    [
+        get("single"),
+        get("private_bath"),
+        get("window"),
+        get("quiet"),
+        get("near_nurses_base"),
+        get("accessible"),
+        get("bariatric"),
+        get("isolation"),
+        get("monitored"),
+    ]
 }
 
 #[derive(sqlx::FromRow)]
@@ -1198,9 +1360,14 @@ async fn create_room(
     )?;
 
     let id = Uuid::now_v7();
+    let [single, private_bath, window, quiet, near_nurses_base, accessible, bariatric, isolation, monitored] =
+        attr_cols(&body.attributes);
     sqlx::query(
-        "INSERT INTO rooms (id, unit_id, label, capacity, gender_policy, type_code, is_active)
-         VALUES ($1,$2,$3,$4,$5,$6,$7)",
+        "INSERT INTO rooms (id, unit_id, label, capacity, gender_policy, type_code, is_active,
+                            attr_single, attr_private_bath, attr_window, attr_quiet,
+                            attr_near_nurses_base, attr_accessible, attr_bariatric,
+                            attr_isolation, attr_monitored)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16)",
     )
     .bind(id)
     .bind(unit)
@@ -1209,6 +1376,15 @@ async fn create_room(
     .bind(&gender)
     .bind(rtype.as_ref().map(|t| t.code.clone()))
     .bind(body.is_active.unwrap_or(true))
+    .bind(single)
+    .bind(private_bath)
+    .bind(window)
+    .bind(quiet)
+    .bind(near_nurses_base)
+    .bind(accessible)
+    .bind(bariatric)
+    .bind(isolation)
+    .bind(monitored)
     .execute(&state.pool)
     .await
     .map_err(unique_as_conflict(
@@ -1302,6 +1478,32 @@ async fn update_room(
         ApiError::NotFound,
         "that room was not found",
     )?;
+
+    // The overrides are written only when the caller sent them. A rename that
+    // leaves `attributes` out must not reset a room that was deliberately
+    // marked accessible — the same rule as every other nullable column.
+    if body.attributes.is_some() {
+        let [single, private_bath, window, quiet, near_nurses_base, accessible, bariatric, isolation, monitored] =
+            attr_cols(&body.attributes);
+        sqlx::query(
+            "UPDATE rooms SET attr_single = $2, attr_private_bath = $3, attr_window = $4,
+                    attr_quiet = $5, attr_near_nurses_base = $6, attr_accessible = $7,
+                    attr_bariatric = $8, attr_isolation = $9, attr_monitored = $10
+              WHERE id = $1",
+        )
+        .bind(id)
+        .bind(single)
+        .bind(private_bath)
+        .bind(window)
+        .bind(quiet)
+        .bind(near_nurses_base)
+        .bind(accessible)
+        .bind(bariatric)
+        .bind(isolation)
+        .bind(monitored)
+        .execute(&state.pool)
+        .await?;
+    }
 
     audit_room(&state, &user, "room.updated", id, &body).await;
     Ok(Json(serde_json::json!({ "ok": true, "id": id })))

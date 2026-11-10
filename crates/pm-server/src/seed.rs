@@ -427,8 +427,9 @@ async fn seed_structure(pool: &PgPool, report: &mut SeedReport) -> Result<(), St
         let unit_id = id(&format!("unit:{code}"));
         sqlx::query(
             "INSERT INTO units (id, pole_id, code, name, primary_specialty_id,
-                              allowed_overflow_specialty_ids, allowed_band_codes, is_active, sort_order)
-             VALUES ($1,$2,$3,$4,$5,$6,$7,true,$8) ON CONFLICT (id) DO NOTHING",
+                              allowed_overflow_specialty_ids, allowed_band_codes, is_active, sort_order,
+                              profile_code)
+             VALUES ($1,$2,$3,$4,$5,$6,$7,true,$8,$9) ON CONFLICT (id) DO NOTHING",
         )
         .bind(unit_id)
         .bind(pole)
@@ -438,6 +439,10 @@ async fn seed_structure(pool: &PgPool, report: &mut SeedReport) -> Result<(), St
         .bind(&overflow_ids)
         .bind(&band_codes)
         .bind(unit_idx as i32)
+        // The demo shows the inheritance on one ward: Gériatrie is an EHPAD
+        // profile, so its rooms pick up the quieter, closer-to-the-base
+        // defaults the profile carries.
+        .bind(if *code == "GER" { "ehpad" } else { "general" })
         .execute(pool)
         .await
         .map_err(|e| e.to_string())?;
@@ -461,15 +466,17 @@ async fn seed_structure(pool: &PgPool, report: &mut SeedReport) -> Result<(), St
             .bind(format!("{code}{room_num}"))
             .bind(capacity as i16)
             .bind(policy)
-            .bind(attrs.contains(&"single"))
-            .bind(attrs.contains(&"private_bath"))
-            .bind(attrs.contains(&"window"))
-            .bind(attrs.contains(&"quiet"))
-            .bind(attrs.contains(&"near_nurses_base"))
-            .bind(attrs.contains(&"accessible"))
-            .bind(attrs.contains(&"bariatric"))
-            .bind(attrs.contains(&"isolation"))
-            .bind(attrs.contains(&"monitored"))
+            // NULL means "inherit the unit's profile". `single` is derived from
+            // capacity by the loader, so it is never written here.
+            .bind(None::<bool>)
+            .bind(attrs.contains(&"private_bath").then_some(true))
+            .bind(attrs.contains(&"window").then_some(true))
+            .bind(attrs.contains(&"quiet").then_some(true))
+            .bind(attrs.contains(&"near_nurses_base").then_some(true))
+            .bind(attrs.contains(&"accessible").then_some(true))
+            .bind(attrs.contains(&"bariatric").then_some(true))
+            .bind(attrs.contains(&"isolation").then_some(true))
+            .bind(attrs.contains(&"monitored").then_some(true))
             .execute(pool)
             .await
             .map_err(|e| e.to_string())?;

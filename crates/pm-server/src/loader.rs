@@ -14,7 +14,7 @@ use uuid::Uuid;
 
 use pm_core::availability::bed_state_at;
 use pm_core::bands::{age_at, AgeBand, BandSet};
-use pm_core::grade::{effective_grade, GradeWeights, RoomAttributes};
+use pm_core::grade::{effective_grade, GradeWeights, RoomAttrOverrides, RoomAttributes};
 use pm_core::model::{Bed, BedBlock, BlockKind, Movement, MovementStatus, Patient, Room, RoomGenderPolicy, Sex, Specialty, Stay, StayStatus, TimeRange};
 use pm_core::profiles::{CompatibilityMatrix, Verdict};
 use pm_core::rules::Occupant;
@@ -109,6 +109,16 @@ impl Snapshot {
 
         let weights = load_grade_weights(pool).await?;
 
+        let profile_rows: Vec<(String, serde_json::Value)> = sqlx::query_as(
+            "SELECT code, attrs FROM unit_profiles WHERE is_active = true",
+        )
+        .fetch_all(pool)
+        .await?;
+        let profile_defaults_by_code: HashMap<String, RoomAttributes> = profile_rows
+            .into_iter()
+            .map(|(code, attrs)| (code, profile_defaults(&attrs)))
+            .collect();
+
         let specialty_rows: Vec<SpecialtyRow> = sqlx::query_as(
             "SELECT id, code, color, sort_order, is_active FROM specialties ORDER BY sort_order",
         )
@@ -117,6 +127,19 @@ impl Snapshot {
 
         let unit_rows: Vec<UnitRow> =
             sqlx::query_as("SELECT * FROM units ORDER BY sort_order").fetch_all(pool).await?;
+
+        // The unit's profile defaults, resolved once, so each room can be
+        // resolved against its own ward without a lookup per row.
+        let unit_defaults: HashMap<Uuid, RoomAttributes> = unit_rows
+            .iter()
+            .map(|u| {
+                let defaults = profile_defaults_by_code
+                    .get(&u.profile_code)
+                    .cloned()
+                    .unwrap_or_default();
+                (u.id, defaults)
+            })
+            .collect();
 
         let room_rows: Vec<RoomRow> =
             sqlx::query_as("SELECT * FROM rooms ORDER BY label").fetch_all(pool).await?;
@@ -177,7 +200,14 @@ impl Snapshot {
             weights,
             specialties: specialty_rows.into_iter().map(|r| (r.id, r.into())).collect(),
             units: unit_rows.into_iter().map(|r| (r.id, r.into())).collect(),
-            rooms: room_rows.into_iter().map(|r| (r.id, r.into())).collect(),
+            rooms: room_rows
+                .into_iter()
+                .map(|r| {
+                    let defaults = unit_defaults.get(&r.unit_id).cloned().unwrap_or_default();
+                    let room = r.into_room(&defaults);
+                    (room.id, room)
+                })
+                .collect(),
             room_type_delta: room_type_delta.into_iter().collect(),
             beds: bed_rows.into_iter().map(|r| (r.id, r.into())).collect(),
             patients,
@@ -613,6 +643,7 @@ struct UnitRow {
     primary_specialty_id: Option<Uuid>,
     allowed_overflow_specialty_ids: Vec<Uuid>,
     allowed_band_codes: Option<Vec<String>>,
+    profile_code: String,
     is_active: bool,
     sort_order: i32,
 }
@@ -643,46 +674,70 @@ struct RoomRow {
     allowed_band_codes: Option<Vec<String>>,
     grade_override: Option<i16>,
     is_active: bool,
-    attr_single: bool,
-    attr_private_bath: bool,
-    attr_window: bool,
-    attr_quiet: bool,
-    attr_near_nurses_base: bool,
-    attr_accessible: bool,
-    attr_bariatric: bool,
-    attr_isolation: bool,
-    attr_monitored: bool,
+    attr_single: Option<bool>,
+    attr_private_bath: Option<bool>,
+    attr_window: Option<bool>,
+    attr_quiet: Option<bool>,
+    attr_near_nurses_base: Option<bool>,
+    attr_accessible: Option<bool>,
+    attr_bariatric: Option<bool>,
+    attr_isolation: Option<bool>,
+    attr_monitored: Option<bool>,
 }
 
-impl From<RoomRow> for Room {
-    fn from(r: RoomRow) -> Self {
-        Self {
-            id: r.id,
-            unit_id: r.unit_id,
-            label: r.label,
-            capacity: r.capacity.max(1) as u8,
-            gender_policy: match r.gender_policy.as_str() {
+impl RoomRow {
+    /// Turn the row into a room, resolving the overrides against the unit's
+    /// profile defaults. `capacity` is clamped first because `single` is
+    /// derived from it.
+    fn into_room(self, defaults: &RoomAttributes) -> Room {
+        let capacity = self.capacity.max(1) as u8;
+        let overrides = RoomAttrOverrides {
+            single: self.attr_single,
+            private_bath: self.attr_private_bath,
+            window: self.attr_window,
+            quiet: self.attr_quiet,
+            near_nurses_base: self.attr_near_nurses_base,
+            accessible: self.attr_accessible,
+            bariatric: self.attr_bariatric,
+            isolation: self.attr_isolation,
+            monitored: self.attr_monitored,
+        };
+        Room {
+            id: self.id,
+            unit_id: self.unit_id,
+            label: self.label,
+            capacity,
+            gender_policy: match self.gender_policy.as_str() {
                 "any" => RoomGenderPolicy::Any,
                 "female_only" => RoomGenderPolicy::FemaleOnly,
                 "male_only" => RoomGenderPolicy::MaleOnly,
                 _ => RoomGenderPolicy::SameSex,
             },
-            attributes: RoomAttributes {
-                single: r.attr_single,
-                private_bath: r.attr_private_bath,
-                window: r.attr_window,
-                quiet: r.attr_quiet,
-                near_nurses_base: r.attr_near_nurses_base,
-                accessible: r.attr_accessible,
-                bariatric: r.attr_bariatric,
-                isolation: r.attr_isolation,
-                monitored: r.attr_monitored,
-            },
-            allowed_band_codes: r.allowed_band_codes,
-            grade_override: r.grade_override.map(|g| g as u8),
-            is_active: r.is_active,
+            attributes: overrides.resolve(capacity, defaults),
+            allowed_band_codes: self.allowed_band_codes,
+            grade_override: self.grade_override.map(|g| g as u8),
+            is_active: self.is_active,
         }
     }
+}
+
+/// Parse a profile's `attrs` jsonb into the defaults it means.
+///
+/// Only `true` entries count; names the build does not know are ignored, which
+/// is what lets a newer build write a tenth attribute that an older one
+/// deployed beside it simply does not see.
+fn profile_defaults(attrs: &serde_json::Value) -> RoomAttributes {
+    let mut out = RoomAttributes::default();
+    if let Some(map) = attrs.as_object() {
+        for (name, value) in map {
+            if value.as_bool() == Some(true) {
+                if let Some(attr) = pm_core::grade::Attr::parse(name) {
+                    out.set(attr, true);
+                }
+            }
+        }
+    }
+    out
 }
 
 #[derive(sqlx::FromRow)]

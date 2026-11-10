@@ -1262,6 +1262,15 @@ const fr = {
           'Change ce que chaque écran veut dire : heures de visite, rendez-vous, heures de sortie.',
         active: 'Active',
         primarySpecialty: 'Spécialité principale',
+        unitProfile: 'Profil du service',
+        unitProfileHint:
+          'Affine les réglages de l’hôpital pour ce service. Les chambres en héritent sauf surcharge.',
+        roomAttributes: 'Caractéristiques de la chambre',
+        roomAttributesHint:
+          '« Hérité » suit le profil du service. Un choix explicite s’applique à cette chambre seulement.',
+        attrInherit: 'Hérité ({{value}})',
+        attrYes: 'Oui',
+        attrNo: 'Non',
         overflowSpecialties: 'Débordements autorisés',
         bandCodes: 'Tranches d’âge admises',
         bandCodesHint: 'Vide = toutes les tranches sont admises.',
@@ -2699,6 +2708,15 @@ const en: typeof fr = {
           'Changes what every screen means: visiting hours, appointments, discharge times.',
         active: 'Active',
         primarySpecialty: 'Primary specialty',
+        unitProfile: 'Unit profile',
+        unitProfileHint:
+          'Refines the hospital defaults for this ward. Rooms inherit them unless they override.',
+        roomAttributes: 'Room features',
+        roomAttributesHint:
+          '“Inherited” follows the unit profile. An explicit choice applies to this room only.',
+        attrInherit: 'Inherited ({{value}})',
+        attrYes: 'Yes',
+        attrNo: 'No',
         overflowSpecialties: 'Allowed overflow',
         bandCodes: 'Accepted age bands',
         bandCodesHint: 'Empty means every band is accepted.',
@@ -4135,6 +4153,15 @@ const de: typeof fr = {
           'Ändert, was jeder Bildschirm bedeutet: Besuchszeiten, Termine, Entlassungszeiten.',
         active: 'Aktiv',
         primarySpecialty: 'Hauptfachrichtung',
+        unitProfile: 'Stationsprofil',
+        unitProfileHint:
+          'Verfeinert die Standardwerte des Krankenhauses für diese Station. Zimmer erben sie, solange sie sie nicht überschreiben.',
+        roomAttributes: 'Zimmermerkmale',
+        roomAttributesHint:
+          '„Geerbt“ folgt dem Stationsprofil. Eine ausdrückliche Wahl gilt nur für dieses Zimmer.',
+        attrInherit: 'Geerbt ({{value}})',
+        attrYes: 'Ja',
+        attrNo: 'Nein',
         overflowSpecialties: 'Erlaubte Überläufe',
         bandCodes: 'Zulässige Altersgruppen',
         bandCodesHint: 'Leer bedeutet: jede Gruppe ist zulässig.',
