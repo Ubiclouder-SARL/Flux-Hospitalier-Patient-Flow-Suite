@@ -62,7 +62,14 @@ pub fn routes() -> Router<AppState> {
             "/structure/specialties/{id}",
             put(update_specialty).delete(delete_specialty),
         )
-        .route("/unit-profiles", get(list_unit_profiles))
+        .route(
+            "/unit-profiles",
+            get(list_unit_profiles).post(create_unit_profile),
+        )
+        .route(
+            "/unit-profiles/{code}",
+            put(update_unit_profile).delete(delete_unit_profile),
+        )
 }
 
 // ---------------------------------------------------------------------------
@@ -748,17 +755,24 @@ pub struct UnitProfileView {
     pub is_active: bool,
     /// locale -> label, so the unit editor can show the name the admin reads.
     pub labels: HashMap<String, String>,
+    pub sort_order: i32,
+    /// Units pointing at this profile right now.
+    pub units_using: i64,
+    /// False while a unit still points here, and never for the default.
+    pub deletable: bool,
 }
 
-/// The profile registry, for the unit editor's select.
+/// The profile registry, for the unit editor's select and its own admin tab.
 async fn list_unit_profiles(
     State(state): State<AppState>,
     user: AuthUser,
 ) -> ApiResult<Json<Vec<UnitProfileView>>> {
     user.require(Role::Admin)?;
 
-    let rows: Vec<(String, serde_json::Value, bool)> = sqlx::query_as(
-        "SELECT code, attrs, is_active FROM unit_profiles ORDER BY sort_order, code",
+    let rows: Vec<(String, serde_json::Value, bool, i32, i64)> = sqlx::query_as(
+        "SELECT p.code, p.attrs, p.is_active, p.sort_order,
+                (SELECT count(*) FROM units u WHERE u.profile_code = p.code) AS units_using
+           FROM unit_profiles p ORDER BY p.sort_order, p.code",
     )
     .fetch_all(&state.pool)
     .await?;
@@ -778,14 +792,263 @@ async fn list_unit_profiles(
 
     Ok(Json(
         rows.into_iter()
-            .map(|(code, attrs, is_active)| UnitProfileView {
-                labels: labels.remove(&code).unwrap_or_default(),
-                code,
-                attrs,
-                is_active,
+            .map(|(code, attrs, is_active, sort_order, units_using)| {
+                // The default is never removable: new units land on it, so
+                // deleting it would leave the column's default dangling.
+                let deletable = units_using == 0 && code != "general";
+                UnitProfileView {
+                    labels: labels.remove(&code).unwrap_or_default(),
+                    code,
+                    attrs,
+                    is_active,
+                    sort_order,
+                    units_using,
+                    deletable,
+                }
             })
             .collect(),
     ))
+}
+
+#[derive(Deserialize)]
+pub struct UnitProfileInput {
+    /// Only read on create. After that the code is fixed.
+    pub code: Option<String>,
+    /// Attribute name -> true. `false` is normalised away: a default of false
+    /// is the same as absent, and storing it would read as an opinion.
+    pub attrs: Option<serde_json::Value>,
+    pub labels: Option<HashMap<String, String>>,
+    pub sort_order: Option<i32>,
+    pub is_active: Option<bool>,
+}
+
+/// Lowercase, unlike the structural codes: these are registry codes people
+/// type (`ehpad`, `autisme`), not identifiers baked into room labels.
+fn require_profile_code(raw: &Option<String>) -> Result<String, ApiError> {
+    let c = raw
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| s.to_lowercase());
+    ApiError::ensure(
+        c.is_some(),
+        ApiError::BadRequest,
+        "a profile code is required, and cannot be left blank",
+    )?;
+    Ok(c.unwrap())
+}
+
+/// Accept only known attribute names set to `true`.
+///
+/// An unknown name would be stored and silently ignored by the loader, which is
+/// worse than a 400: the profile would look configured and change nothing.
+fn validate_profile_attrs(raw: &serde_json::Value) -> ApiResult<serde_json::Value> {
+    let obj = raw
+        .as_object()
+        .ok_or_else(|| ApiError::BadRequest("attrs must be a JSON object".into()))?;
+    let mut out = serde_json::Map::new();
+    for (name, value) in obj {
+        let Some(attr) = pm_core::grade::Attr::parse(name) else {
+            return Err(ApiError::BadRequest(format!(
+                "unknown room attribute `{name}`"
+            )));
+        };
+        let on = value.as_bool().ok_or_else(|| {
+            ApiError::BadRequest(format!("`{name}` must be true or false"))
+        })?;
+        if on {
+            out.insert(
+                attr.as_str().to_owned(),
+                serde_json::Value::Bool(true),
+            );
+        }
+    }
+    Ok(serde_json::Value::Object(out))
+}
+
+async fn write_profile_labels(
+    pool: &sqlx::PgPool,
+    id: Uuid,
+    labels: &HashMap<String, String>,
+) -> ApiResult<()> {
+    sqlx::query("DELETE FROM unit_profile_translations WHERE profile_id = $1")
+        .bind(id)
+        .execute(pool)
+        .await?;
+    for (locale, label) in labels {
+        let label = label.trim();
+        if label.is_empty() {
+            continue;
+        }
+        sqlx::query(
+            "INSERT INTO unit_profile_translations (profile_id, locale, label) VALUES ($1,$2,$3)",
+        )
+        .bind(id)
+        .bind(locale.as_str())
+        .bind(label)
+        .execute(pool)
+        .await?;
+    }
+    Ok(())
+}
+
+async fn create_unit_profile(
+    State(state): State<AppState>,
+    user: AuthUser,
+    Json(body): Json<UnitProfileInput>,
+) -> ApiResult<Json<serde_json::Value>> {
+    user.require(Role::Admin)?;
+    let code = require_profile_code(&body.code)?;
+    let empty = serde_json::json!({});
+    let attrs = validate_profile_attrs(body.attrs.as_ref().unwrap_or(&empty))?;
+    let labels = body.labels.clone().unwrap_or_default();
+    ApiError::ensure(
+        labels
+            .get("fr")
+            .map(|s| !s.trim().is_empty())
+            .unwrap_or(false),
+        ApiError::BadRequest,
+        "a unit profile needs a French label",
+    )?;
+
+    let id = Uuid::now_v7();
+    sqlx::query(
+        "INSERT INTO unit_profiles (id, code, attrs, sort_order, is_active)
+         VALUES ($1,$2,$3,$4,$5)",
+    )
+    .bind(id)
+    .bind(&code)
+    .bind(&attrs)
+    .bind(body.sort_order.unwrap_or(0))
+    .bind(body.is_active.unwrap_or(true))
+    .execute(&state.pool)
+    .await
+    .map_err(unique_as_conflict(
+        "a unit profile with that code already exists",
+    ))?;
+
+    write_profile_labels(&state.pool, id, &labels).await?;
+    crate::audit::record(
+        &state.pool,
+        Some(&user),
+        "unit_profile.created",
+        "unit_profile",
+        Some(id),
+        serde_json::json!({ "code": code, "attrs": attrs }),
+    )
+    .await;
+
+    Ok(Json(serde_json::json!({ "ok": true, "id": id, "code": code })))
+}
+
+async fn update_unit_profile(
+    State(state): State<AppState>,
+    user: AuthUser,
+    Path(code): Path<String>,
+    Json(body): Json<UnitProfileInput>,
+) -> ApiResult<Json<serde_json::Value>> {
+    user.require(Role::Admin)?;
+
+    let existing: Option<(Uuid,)> =
+        sqlx::query_as("SELECT id FROM unit_profiles WHERE code = $1")
+            .bind(&code)
+            .fetch_optional(&state.pool)
+            .await?;
+    let (id,) = ApiError::required(existing, "unit profile")?;
+
+    if let Some(raw) = &body.attrs {
+        let attrs = validate_profile_attrs(raw)?;
+        sqlx::query("UPDATE unit_profiles SET attrs = $2 WHERE code = $1")
+            .bind(&code)
+            .bind(&attrs)
+            .execute(&state.pool)
+            .await?;
+    }
+    if let Some(active) = body.is_active {
+        sqlx::query("UPDATE unit_profiles SET is_active = $2 WHERE code = $1")
+            .bind(&code)
+            .bind(active)
+            .execute(&state.pool)
+            .await?;
+    }
+    if let Some(sort) = body.sort_order {
+        sqlx::query("UPDATE unit_profiles SET sort_order = $2 WHERE code = $1")
+            .bind(&code)
+            .bind(sort)
+            .execute(&state.pool)
+            .await?;
+    }
+    if let Some(labels) = &body.labels {
+        ApiError::ensure(
+            labels
+                .get("fr")
+                .map(|s| !s.trim().is_empty())
+                .unwrap_or(false),
+            ApiError::BadRequest,
+            "a unit profile needs a French label",
+        )?;
+        write_profile_labels(&state.pool, id, labels).await?;
+    }
+
+    crate::audit::record(
+        &state.pool,
+        Some(&user),
+        "unit_profile.updated",
+        "unit_profile",
+        Some(id),
+        serde_json::json!({ "code": code }),
+    )
+    .await;
+
+    Ok(Json(serde_json::json!({ "ok": true, "code": code })))
+}
+
+async fn delete_unit_profile(
+    State(state): State<AppState>,
+    user: AuthUser,
+    Path(code): Path<String>,
+) -> ApiResult<Json<serde_json::Value>> {
+    user.require(Role::Admin)?;
+
+    // The default is the column's default; removing it would leave every new
+    // unit pointing at nothing.
+    ApiError::ensure(
+        code != "general",
+        ApiError::BadRequest,
+        "the general profile is the default for every unit and cannot be removed",
+    )?;
+
+    let used: i64 = sqlx::query_scalar("SELECT count(*) FROM units WHERE profile_code = $1")
+        .bind(&code)
+        .fetch_one(&state.pool)
+        .await?;
+    ApiError::ensure(
+        used == 0,
+        ApiError::Conflict,
+        format!("{used} unit(s) still use this profile"),
+    )?;
+
+    let res = sqlx::query("DELETE FROM unit_profiles WHERE code = $1")
+        .bind(&code)
+        .execute(&state.pool)
+        .await?;
+    ApiError::ensure(
+        res.rows_affected() > 0,
+        ApiError::NotFound,
+        "that unit profile was not found",
+    )?;
+
+    crate::audit::record(
+        &state.pool,
+        Some(&user),
+        "unit_profile.deleted",
+        "unit_profile",
+        None,
+        serde_json::json!({ "code": code }),
+    )
+    .await;
+
+    Ok(Json(serde_json::json!({ "ok": true })))
 }
 
 /// The code is chosen once and then fixed. Everything downstream — room

@@ -738,6 +738,56 @@ async function main() {
     assert(bed.attributes.quiet === false, 'a rename must not reset the override');
   });
 
+  await it('a profile can be created, and unknown attributes are refused by name', async () => {
+    const bad = await call('admin', 'POST', '/api/admin/unit-profiles', {
+      code: `${Z}bad`,
+      labels: { fr: 'Mauvais' },
+      attrs: { teleportation: true },
+    });
+    status(bad, 400);
+    msgHas(bad, 'unknown room attribute');
+
+    const ok = await call('admin', 'POST', '/api/admin/unit-profiles', {
+      code: `${Z}usld`,
+      labels: { fr: 'USLD de test' },
+      attrs: { quiet: true, near_nurses_base: true },
+    });
+    status(ok, 200);
+    ctx.newProfile = ok.json.code;
+  });
+  await it('a duplicate profile code is a conflict', async () => {
+    const r = await call('admin', 'POST', '/api/admin/unit-profiles', {
+      code: ctx.newProfile,
+      labels: { fr: 'Doublon' },
+    });
+    status(r, 409);
+  });
+  await it('the default profile cannot be deleted', async () => {
+    const r = await call('admin', 'DELETE', '/api/admin/unit-profiles/general');
+    status(r, 400);
+    msgHas(r, 'default');
+  });
+  await it('a profile a unit still points at cannot be deleted, and can once released', async () => {
+    status(
+      await call('admin', 'PUT', `/api/admin/structure/units/${ctx.unitNew}`, {
+        name: `${Z} Unit`,
+        profile_code: ctx.newProfile,
+      }),
+      200,
+    );
+    const blocked = await call('admin', 'DELETE', `/api/admin/unit-profiles/${ctx.newProfile}`);
+    status(blocked, 409);
+
+    status(
+      await call('admin', 'PUT', `/api/admin/structure/units/${ctx.unitNew}`, {
+        name: `${Z} Unit`,
+        profile_code: 'general',
+      }),
+      200,
+    );
+    status(await call('admin', 'DELETE', `/api/admin/unit-profiles/${ctx.newProfile}`), 200);
+  });
+
   // =====================================================================
   group('blocks');
   await it('place a block on a bed', async () => {

@@ -695,6 +695,18 @@ export const api = {
      */
     structure: () => request<StructureTree>('/api/admin/structure'),
     unitProfiles: () => request<UnitProfile[]>('/api/admin/unit-profiles'),
+    createUnitProfile: (body: Record<string, unknown>) =>
+      request<{ ok: boolean; id: string; code: string }>('/api/admin/unit-profiles', {
+        method: 'POST',
+        body: JSON.stringify(body),
+      }),
+    updateUnitProfile: (code: string, body: Record<string, unknown>) =>
+      request<{ ok: boolean; code: string }>(`/api/admin/unit-profiles/${code}`, {
+        method: 'PUT',
+        body: JSON.stringify(body),
+      }),
+    deleteUnitProfile: (code: string) =>
+      request<{ ok: boolean }>(`/api/admin/unit-profiles/${code}`, { method: 'DELETE' }),
     updateHospital: (id: string, body: { name: string; timezone: string }) =>
       request<{ ok: boolean }>(`/api/admin/structure/hospital/${id}`, {
         method: 'PUT',

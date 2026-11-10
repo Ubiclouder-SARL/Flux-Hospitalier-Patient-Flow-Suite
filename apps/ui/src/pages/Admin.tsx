@@ -20,6 +20,7 @@ import { PolicyTab } from './admin/Policy';
 import { StructureTab } from './admin/Structure';
 import { BlockReasonsTab } from './admin/BlockReasons';
 import { RoomTypesTab } from './admin/RoomTypes';
+import { UnitProfilesTab } from './admin/UnitProfiles';
 
 interface Props {
   boot: Bootstrap;
@@ -35,6 +36,7 @@ type Tab =
   | 'users'
   | 'blockReasons'
   | 'roomTypes'
+  | 'unitProfiles'
   | 'audit';
 
 const TABS: Tab[] = [
@@ -46,6 +48,7 @@ const TABS: Tab[] = [
   'users',
   'blockReasons',
   'roomTypes',
+  'unitProfiles',
   'audit',
 ];
 
@@ -83,6 +86,7 @@ export function AdminPage({ boot, user }: Props) {
       {tab === 'users' && <UsersTab />}
       {tab === 'blockReasons' && <BlockReasonsTab />}
       {tab === 'roomTypes' && <RoomTypesTab />}
+      {tab === 'unitProfiles' && <UnitProfilesTab />}
       {tab === 'audit' && <AuditTab />}
     </>
   );

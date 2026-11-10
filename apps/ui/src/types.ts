@@ -208,6 +208,9 @@ export interface UnitProfile {
   attrs: Record<string, boolean>;
   is_active: boolean;
   labels: Record<string, string>;
+  sort_order: number;
+  units_using: number;
+  deletable: boolean;
 }
 
 /**
