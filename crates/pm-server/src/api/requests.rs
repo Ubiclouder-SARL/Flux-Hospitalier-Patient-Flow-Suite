@@ -13,7 +13,7 @@ use uuid::Uuid;
 
 use pm_core::grade::{parse_attrs, Attr};
 use pm_core::model::TimeRange;
-use pm_core::placement::{rank_candidates, Origin, ScoreWeights};
+use pm_core::placement::{rank_candidates, Origin};
 use pm_core::rules::{evaluate_placement, PlacementRequest, RoomCandidate, Role, Severity};
 
 use std::collections::BTreeMap;
@@ -347,7 +347,7 @@ async fn propose(
         &placement,
         &options,
         &|unit_id| snap.matrix_for(unit_id),
-        &ScoreWeights::default(),
+        &|unit_id| snap.policy_for(unit_id),
         origin,
     );
 

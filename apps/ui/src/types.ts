@@ -206,11 +206,39 @@ export interface RoomType {
 export interface UnitProfile {
   code: string;
   attrs: Record<string, boolean>;
+  /** The matching policy, as stored. Partial on a non-general profile: the
+   *  missing keys are inherited from `general`. */
+  policy: PlacementPolicyView;
   is_active: boolean;
   labels: Record<string, string>;
   sort_order: number;
   units_using: number;
   deletable: boolean;
+}
+
+/** The scoring coefficients the engine uses. Mirrors pm-core's ScoreWeights. */
+export interface ScoreWeightsView {
+  same_unit: number;
+  same_pole: number;
+  primary_specialty: number;
+  overflow: number;
+  grade_surplus: number;
+  grade_surplus_cap: number;
+  band_allowed: number;
+  no_mixed_bands: number;
+  move_penalty: number;
+}
+
+/**
+ * A ward's matching policy.
+ *
+ * `escalate` raises a check's severity and `ignore` drops warnings; neither can
+ * soften a hard block. A profile may tighten, never loosen.
+ */
+export interface PlacementPolicyView {
+  weights?: Partial<ScoreWeightsView>;
+  escalate?: Record<string, 'info' | 'warn' | 'approval' | 'block'>;
+  ignore?: string[];
 }
 
 /**

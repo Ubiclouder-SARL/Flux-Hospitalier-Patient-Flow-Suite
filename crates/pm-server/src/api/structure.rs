@@ -28,6 +28,7 @@ use axum::{Json, Router};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
+use pm_core::placement::PlacementPolicy;
 use pm_core::rules::Role;
 
 use crate::auth::AuthUser;
@@ -752,6 +753,9 @@ pub struct UnitProfileView {
     pub code: String,
     /// The attribute defaults, as stored: name -> true.
     pub attrs: serde_json::Value,
+    /// The matching policy, as stored. The general profile's is the hospital
+    /// default; every other profile is layered on top of it.
+    pub policy: serde_json::Value,
     pub is_active: bool,
     /// locale -> label, so the unit editor can show the name the admin reads.
     pub labels: HashMap<String, String>,
@@ -769,8 +773,8 @@ async fn list_unit_profiles(
 ) -> ApiResult<Json<Vec<UnitProfileView>>> {
     user.require(Role::Admin)?;
 
-    let rows: Vec<(String, serde_json::Value, bool, i32, i64)> = sqlx::query_as(
-        "SELECT p.code, p.attrs, p.is_active, p.sort_order,
+    let rows: Vec<(String, serde_json::Value, serde_json::Value, bool, i32, i64)> = sqlx::query_as(
+        "SELECT p.code, p.attrs, p.policy, p.is_active, p.sort_order,
                 (SELECT count(*) FROM units u WHERE u.profile_code = p.code) AS units_using
            FROM unit_profiles p ORDER BY p.sort_order, p.code",
     )
@@ -792,7 +796,7 @@ async fn list_unit_profiles(
 
     Ok(Json(
         rows.into_iter()
-            .map(|(code, attrs, is_active, sort_order, units_using)| {
+            .map(|(code, attrs, policy, is_active, sort_order, units_using)| {
                 // The default is never removable: new units land on it, so
                 // deleting it would leave the column's default dangling.
                 let deletable = units_using == 0 && code != "general";
@@ -800,6 +804,7 @@ async fn list_unit_profiles(
                     labels: labels.remove(&code).unwrap_or_default(),
                     code,
                     attrs,
+                    policy,
                     is_active,
                     sort_order,
                     units_using,
@@ -818,6 +823,10 @@ pub struct UnitProfileInput {
     /// is the same as absent, and storing it would read as an opinion.
     pub attrs: Option<serde_json::Value>,
     pub labels: Option<HashMap<String, String>>,
+    /// The matching policy: weights, escalations and ignores. Validated by
+    /// deserializing, so a malformed severity is a 400 rather than a policy
+    /// that silently does nothing.
+    pub policy: Option<serde_json::Value>,
     pub sort_order: Option<i32>,
     pub is_active: Option<bool>,
 }
@@ -866,6 +875,21 @@ fn validate_profile_attrs(raw: &serde_json::Value) -> ApiResult<serde_json::Valu
     Ok(serde_json::Value::Object(out))
 }
 
+/// Refuse a policy that cannot be deserialized.
+///
+/// A malformed severity (`"escalate": {"mixed_age_bands": "hard"}`) would be
+/// stored and then ignored by `unwrap_or_default`, producing a profile that
+/// looks configured and changes nothing. Refusing it at the boundary turns a
+/// silent no-op into a sentence.
+fn validate_policy(raw: &serde_json::Value) -> ApiResult<serde_json::Value> {
+    if !raw.is_object() {
+        return Err(ApiError::BadRequest("policy must be a JSON object".into()));
+    }
+    serde_json::from_value::<PlacementPolicy>(raw.clone())
+        .map_err(|e| ApiError::BadRequest(format!("invalid placement policy: {e}")))?;
+    Ok(raw.clone())
+}
+
 async fn write_profile_labels(
     pool: &sqlx::PgPool,
     id: Uuid,
@@ -912,13 +936,18 @@ async fn create_unit_profile(
     )?;
 
     let id = Uuid::now_v7();
+    let policy = match &body.policy {
+        Some(raw) => validate_policy(raw)?,
+        None => serde_json::json!({}),
+    };
     sqlx::query(
-        "INSERT INTO unit_profiles (id, code, attrs, sort_order, is_active)
-         VALUES ($1,$2,$3,$4,$5)",
+        "INSERT INTO unit_profiles (id, code, attrs, policy, sort_order, is_active)
+         VALUES ($1,$2,$3,$4,$5,$6)",
     )
     .bind(id)
     .bind(&code)
     .bind(&attrs)
+    .bind(&policy)
     .bind(body.sort_order.unwrap_or(0))
     .bind(body.is_active.unwrap_or(true))
     .execute(&state.pool)
@@ -961,6 +990,14 @@ async fn update_unit_profile(
         sqlx::query("UPDATE unit_profiles SET attrs = $2 WHERE code = $1")
             .bind(&code)
             .bind(&attrs)
+            .execute(&state.pool)
+            .await?;
+    }
+    if let Some(raw) = &body.policy {
+        let policy = validate_policy(raw)?;
+        sqlx::query("UPDATE unit_profiles SET policy = $2 WHERE code = $1")
+            .bind(&code)
+            .bind(&policy)
             .execute(&state.pool)
             .await?;
     }

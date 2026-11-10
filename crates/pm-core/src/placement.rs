@@ -3,6 +3,8 @@
 //! The engine never auto-assigns. It produces a ranked list of beds with the
 //! score explained, so a human decides with the reasoning visible.
 
+use std::collections::HashMap;
+
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
@@ -11,6 +13,7 @@ use crate::rules::{evaluate_placement, Check, RoomCandidate, PlacementRequest, S
 
 /// Tunable scoring weights.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct ScoreWeights {
     /// Bed in the patient's own unit.
     pub same_unit: i32,
@@ -46,6 +49,44 @@ impl Default for ScoreWeights {
             move_penalty: -10,
         }
     }
+}
+
+/// A ward's matching policy.
+///
+/// `general` in the profile registry is the hospital default; every other
+/// profile is layered on top. The engine reads this object, never the profile
+/// code — a matcher that branched on the name would be three engines in one
+/// coat.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct PlacementPolicy {
+    pub weights: ScoreWeights,
+    /// Check code -> the severity to raise it to. Only ever upward.
+    pub escalate: HashMap<String, Severity>,
+    /// Check codes to drop. Applied to warnings and infos only.
+    pub ignore: Vec<String>,
+}
+
+/// Apply a ward policy to a set of checks.
+///
+/// Two one-directional rules, and both matter:
+///
+///  * an escalation can only *raise* a severity. A profile may tighten a
+///    warning into a block; it may never soften a block into an advisory.
+///  * an ignore removes only warnings and infos. A Block is not a preference
+///    that a ward can switch off — if "the room is full" could be ignored, the
+///    app would be lying about the one thing it exists to know.
+pub fn apply_policy(policy: &PlacementPolicy, checks: &mut Vec<Check>) {
+    for check in checks.iter_mut() {
+        if let Some(target) = policy.escalate.get(&check.code) {
+            if *target > check.severity {
+                check.severity = *target;
+            }
+        }
+    }
+    checks.retain(|c| {
+        !(c.severity < Severity::Block && policy.ignore.iter().any(|code| code == &c.code))
+    });
 }
 
 /// Where the patient is coming from.
@@ -99,23 +140,25 @@ pub struct Candidate {
 /// Blocked candidates are kept in the result — the UI wants to show *why* a bed
 /// was rejected — but always sorted after the usable ones.
 ///
-/// `matrix_for` resolves the compatibility matrix **per unit** rather than
-/// taking one matrix for the whole ranking. A candidate list spans several
-/// wards, and since each ward may carry its own overrides and hard floors, a
-/// single matrix would judge every bed by the wrong rulebook: a unit that
-/// tightened a rule would still be proposed the bed it forbids, and a unit
-/// that softened one would be told its own beds are unusable.
+/// `matrix_for` and `policy_for` resolve **per unit** rather than taking one
+/// for the whole ranking. A candidate list spans several wards, and each ward
+/// may carry its own rulebook: a unit that tightened a rule must not be
+/// proposed the bed it forbids, and a long-stay ward that values occupant
+/// compatibility above proximity must be scored by its own weights.
 pub fn rank_candidates(
     req: &PlacementRequest<'_>,
     options: &[RoomCandidate<'_>],
     matrix_for: &dyn Fn(Uuid) -> CompatibilityMatrix,
-    weights: &ScoreWeights,
+    policy_for: &dyn Fn(Uuid) -> PlacementPolicy,
     origin: Origin,
 ) -> Vec<Candidate> {
     let mut candidates: Vec<Candidate> = options
         .iter()
         .map(|cand| {
-            let checks = evaluate_placement(req, cand, &matrix_for(cand.unit.id));
+            let policy = policy_for(cand.unit.id);
+            let weights = &policy.weights;
+            let mut checks = evaluate_placement(req, cand, &matrix_for(cand.unit.id));
+            apply_policy(&policy, &mut checks);
             let blocked = checks
                 .iter()
                 .any(|c| c.severity == Severity::Block && c.override_role.is_none());
@@ -345,7 +388,7 @@ mod tests {
             &req(&p, &band),
             &options,
             &|_| CompatibilityMatrix::new(),
-            &ScoreWeights::default(),
+            &|_| PlacementPolicy::default(),
             Origin {
                 unit_id: Some(home),
                 pole_id: Some(pole),
@@ -373,7 +416,7 @@ mod tests {
             &req(&p, &band),
             &options,
             &|_| CompatibilityMatrix::new(),
-            &ScoreWeights::default(),
+            &|_| PlacementPolicy::default(),
             Origin {
                 unit_id: Some(home),
                 pole_id: Some(pole),
@@ -407,7 +450,7 @@ mod tests {
             &req(&p, &band),
             &options,
             &|_| CompatibilityMatrix::new(),
-            &ScoreWeights::default(),
+            &|_| PlacementPolicy::default(),
             Origin {
                 unit_id: Some(home),
                 pole_id: Some(pole),
@@ -449,7 +492,7 @@ mod tests {
             &r,
             &options,
             &|_| CompatibilityMatrix::new(),
-            &ScoreWeights::default(),
+            &|_| PlacementPolicy::default(),
             Origin::default(),
         );
         assert_eq!(ranked[0].unit_id, u_primary.id);
@@ -469,7 +512,7 @@ mod tests {
             &req(&p, &band),
             &[cand(&b, &r, &u, 4)],
             &|_| CompatibilityMatrix::new(),
-            &ScoreWeights::default(),
+            &|_| PlacementPolicy::default(),
             Origin {
                 unit_id: Some(home),
                 pole_id: Some(pole),
@@ -478,5 +521,60 @@ mod tests {
         let keys: Vec<&str> = ranked[0].reasons.iter().map(|r| r.i18n_key.as_str()).collect();
         assert!(keys.contains(&"placement.same_unit"));
         assert!(keys.contains(&"placement.grade_surplus"));
+    }
+
+    fn raw_check(code: &str, severity: Severity) -> Check {
+        Check {
+            code: code.into(),
+            severity,
+            i18n_key: format!("rules.{code}"),
+            params: Vec::new(),
+            override_role: None,
+        }
+    }
+
+    #[test]
+    fn a_policy_may_raise_a_severity_but_never_lower_it() {
+        let mut policy = PlacementPolicy::default();
+        policy
+            .escalate
+            .insert("mixed_age_bands".into(), Severity::Block);
+        // An attempt to soften a block must be ignored.
+        policy.escalate.insert("sex_mismatch".into(), Severity::Warn);
+
+        let mut checks = vec![
+            raw_check("mixed_age_bands", Severity::Warn),
+            raw_check("sex_mismatch", Severity::Block),
+        ];
+        apply_policy(&policy, &mut checks);
+
+        assert_eq!(checks[0].severity, Severity::Block, "a warning is raised");
+        assert_eq!(
+            checks[1].severity,
+            Severity::Block,
+            "a block is never softened by a policy"
+        );
+    }
+
+    #[test]
+    fn a_policy_cannot_ignore_a_block() {
+        let mut policy = PlacementPolicy::default();
+        policy.ignore.push("bed_occupied".into());
+        policy.ignore.push("move_fatigue".into());
+
+        let mut checks = vec![
+            raw_check("bed_occupied", Severity::Block),
+            raw_check("move_fatigue", Severity::Warn),
+        ];
+        apply_policy(&policy, &mut checks);
+
+        assert!(
+            checks.iter().any(|c| c.code == "bed_occupied"),
+            "a block cannot be switched off by a ward"
+        );
+        assert!(
+            !checks.iter().any(|c| c.code == "move_fatigue"),
+            "a warning can be ignored"
+        );
     }
 }

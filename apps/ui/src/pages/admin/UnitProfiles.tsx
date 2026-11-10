@@ -2,13 +2,16 @@
  * The unit profile registry.
  *
  * Same shape as the room types — codes with three labels, retired rather than
- * deleted — with one thing the other registries do not have: each profile
- * carries the room-attribute defaults its units pass down to their rooms.
+ * deleted — with two things the other registries do not have:
  *
- * The engine never reads this table. It reads the *resolved* room attributes
- * the loader computes from these defaults plus the room's overrides, which is
- * what keeps a profile an administrative shortcut rather than a second
- * placement rulebook.
+ *   - room-attribute defaults the ward passes down to its rooms, resolved by
+ *     the loader against each room's own overrides;
+ *   - a matching policy: scoring weights, which warnings a ward tightens into
+ *     blocks, and which warnings it ignores.
+ *
+ * Neither is a second rulebook. The hard checks — occupied, blocked, full,
+ * sex, inactive — stay in code and are not configurable; a profile can only
+ * raise a severity, never lower one.
  */
 import { useCallback, useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
@@ -30,10 +33,33 @@ const PROFILE_ATTRS = [
   'monitored',
 ] as const;
 
+/** The scoring coefficients, in the order the engine reads them. */
+const WEIGHT_KEYS = [
+  'same_unit',
+  'same_pole',
+  'primary_specialty',
+  'overflow',
+  'grade_surplus',
+  'grade_surplus_cap',
+  'band_allowed',
+  'no_mixed_bands',
+  'move_penalty',
+] as const;
+
+/** The checks a ward may tighten from a warning into a block. */
+const ESCALATE_KEYS = [
+  'mixed_age_bands',
+  'band_not_allowed',
+  'specialty_not_allowed',
+] as const;
+
 interface Draft {
   code: string;
   labels: Record<string, string>;
   attrs: Set<string>;
+  weights: Record<string, string>;
+  escalate: Record<string, string>;
+  ignore: string[];
   sort: string;
   active: boolean;
 }
@@ -42,12 +68,23 @@ const EMPTY: Draft = {
   code: '',
   labels: { fr: '', en: '', de: '' },
   attrs: new Set(),
+  weights: {},
+  escalate: {},
+  ignore: [],
   sort: '',
   active: true,
 };
 
 function draftFrom(profile: UnitProfile | null): Draft {
   if (!profile) return { ...EMPTY, labels: { fr: '', en: '', de: '' }, attrs: new Set() };
+  const policy = profile.policy ?? {};
+  const weights: Record<string, string> = {};
+  for (const k of WEIGHT_KEYS) {
+    const v = policy.weights?.[k];
+    weights[k] = v === undefined ? '' : String(v);
+  }
+  const escalate: Record<string, string> = {};
+  for (const k of ESCALATE_KEYS) escalate[k] = policy.escalate?.[k] ?? '';
   return {
     code: profile.code,
     labels: { fr: profile.code, en: '', de: '', ...(profile.labels ?? {}) },
@@ -56,6 +93,9 @@ function draftFrom(profile: UnitProfile | null): Draft {
         .filter(([, on]) => on)
         .map(([name]) => name),
     ),
+    weights,
+    escalate,
+    ignore: policy.ignore ?? [],
     sort: String(profile.sort_order),
     active: profile.is_active,
   };
@@ -103,10 +143,18 @@ export function UnitProfilesTab() {
     }
     setBusy(true);
     setError(null);
+    const weights: Record<string, number> = {};
+    for (const k of WEIGHT_KEYS) {
+      const raw = (draft.weights[k] ?? '').trim();
+      if (raw !== '') weights[k] = Number(raw);
+    }
+    const escalate: Record<string, string> = {};
+    for (const k of ESCALATE_KEYS) if (draft.escalate[k]) escalate[k] = draft.escalate[k];
     const body: Record<string, unknown> = {
       code: draft.code.trim().toLowerCase(),
       labels: draft.labels,
       attrs: Object.fromEntries([...draft.attrs].map((a) => [a, true])),
+      policy: { weights, escalate, ignore: draft.ignore },
       sort_order: draft.sort === '' ? 0 : Number(draft.sort),
       is_active: draft.active,
     };
@@ -372,6 +420,58 @@ function ProfileEditor({
           ))}
         </div>
       </div>
+      <div style={{ gridColumn: '1 / -1' }}>
+        <label>{t('admin.unitProfiles.policy')}</label>
+        <p className="muted">{t('admin.unitProfiles.policyHint')}</p>
+        <div className="grid-controls">
+          {WEIGHT_KEYS.map((k) => (
+            <div key={k}>
+              <label>{t(`admin.unitProfiles.weight.${k}`)}</label>
+              <input
+                type="number"
+                value={draft.weights[k] ?? ''}
+                placeholder="—"
+                onChange={(e) =>
+                  setDraft({ ...draft, weights: { ...draft.weights, [k]: e.target.value } })
+                }
+              />
+            </div>
+          ))}
+        </div>
+      </div>
+
+      <div style={{ gridColumn: '1 / -1' }}>
+        <label>{t('admin.unitProfiles.escalate')}</label>
+        <p className="muted">{t('admin.unitProfiles.escalateHint')}</p>
+        <div className="grid-controls">
+          {ESCALATE_KEYS.map((k) => (
+            <div key={k}>
+              <label>{t(`admin.unitProfiles.escalateKey.${k}`)}</label>
+              <select
+                value={draft.escalate[k] ?? ''}
+                onChange={(e) =>
+                  setDraft({ ...draft, escalate: { ...draft.escalate, [k]: e.target.value } })
+                }
+              >
+                <option value="">{t('admin.unitProfiles.inherit')}</option>
+                <option value="warn">{t('admin.unitProfiles.sevWarn')}</option>
+                <option value="block">{t('admin.unitProfiles.sevBlock')}</option>
+              </select>
+            </div>
+          ))}
+        </div>
+        <label className="checkbox-line" style={{ marginTop: '0.4rem' }}>
+          <input
+            type="checkbox"
+            checked={draft.ignore.includes('move_fatigue')}
+            onChange={(e) =>
+              setDraft({ ...draft, ignore: e.target.checked ? ['move_fatigue'] : [] })
+            }
+          />
+          {t('admin.unitProfiles.ignoreMoveFatigue')}
+        </label>
+      </div>
+
       <div className="row" style={{ gridColumn: '1 / -1', marginTop: '0.6rem' }}>
         <button className="primary" disabled={busy} onClick={() => void onSave()}>
           {t('common.save')}

@@ -755,6 +755,41 @@ async function main() {
     status(ok, 200);
     ctx.newProfile = ok.json.code;
   });
+  await it('a profile stores its matching policy, and a malformed one is refused', async () => {
+    const bad = await call('admin', 'POST', '/api/admin/unit-profiles', {
+      code: `${Z}badp`,
+      labels: { fr: 'Politique invalide' },
+      policy: { escalate: { mixed_age_bands: 'hard' } },
+    });
+    status(bad, 400);
+    msgHas(bad, 'invalid placement policy');
+
+    const ok = await call('admin', 'POST', '/api/admin/unit-profiles', {
+      code: `${Z}policy`,
+      labels: { fr: 'Politique de test' },
+      policy: {
+        weights: { same_unit: 0 },
+        escalate: { mixed_age_bands: 'block' },
+        ignore: ['move_fatigue'],
+      },
+    });
+    status(ok, 200);
+
+    const list = await call('admin', 'GET', '/api/admin/unit-profiles');
+    const row = (list.json ?? []).find((p) => p.code === ok.json.code);
+    present(row, 'the policy profile should be listed');
+    assert(row.policy.weights.same_unit === 0, `weights not stored: ${JSON.stringify(row.policy)}`);
+    assert(
+      row.policy.escalate.mixed_age_bands === 'block',
+      `escalation not stored: ${JSON.stringify(row.policy)}`,
+    );
+    assert(
+      Array.isArray(row.policy.ignore) && row.policy.ignore.includes('move_fatigue'),
+      'ignore list not stored',
+    );
+
+    status(await call('admin', 'DELETE', `/api/admin/unit-profiles/${ok.json.code}`), 200);
+  });
   await it('a duplicate profile code is a conflict', async () => {
     const r = await call('admin', 'POST', '/api/admin/unit-profiles', {
       code: ctx.newProfile,

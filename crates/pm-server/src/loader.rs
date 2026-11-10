@@ -16,6 +16,7 @@ use pm_core::availability::bed_state_at;
 use pm_core::bands::{age_at, AgeBand, BandSet};
 use pm_core::grade::{effective_grade, GradeWeights, RoomAttrOverrides, RoomAttributes};
 use pm_core::model::{Bed, BedBlock, BlockKind, Movement, MovementStatus, Patient, Room, RoomGenderPolicy, Sex, Specialty, Stay, StayStatus, TimeRange};
+use pm_core::placement::PlacementPolicy;
 use pm_core::profiles::{CompatibilityMatrix, Verdict};
 use pm_core::rules::Occupant;
 use pm_core::types::CalDate;
@@ -46,6 +47,12 @@ pub struct Snapshot {
     pub stays: Vec<Stay>,
     pub blocks: Vec<BedBlock>,
     pub movements: Vec<Movement>,
+    /// The matching policy each unit runs, keyed by unit.
+    ///
+    /// Resolved here rather than at each call site: the general profile is the
+    /// hospital default and a unit's own profile is layered on top, so the
+    /// engine only ever sees one policy per ward.
+    pub policies: HashMap<Uuid, PlacementPolicy>,
 }
 
 /// Alias kept for readability at the call sites below.
@@ -109,15 +116,24 @@ impl Snapshot {
 
         let weights = load_grade_weights(pool).await?;
 
-        let profile_rows: Vec<(String, serde_json::Value)> = sqlx::query_as(
-            "SELECT code, attrs FROM unit_profiles WHERE is_active = true",
+        // Every profile, active or not. A retired profile still has to resolve
+        // for the units already pointing at it — retirement stops it being
+        // *applied* to a new unit, it does not rewrite the wards using it.
+        let profile_rows: Vec<(String, serde_json::Value, serde_json::Value)> = sqlx::query_as(
+            "SELECT code, attrs, policy FROM unit_profiles",
         )
         .fetch_all(pool)
         .await?;
-        let profile_defaults_by_code: HashMap<String, RoomAttributes> = profile_rows
-            .into_iter()
-            .map(|(code, attrs)| (code, profile_defaults(&attrs)))
-            .collect();
+        let mut profile_defaults_by_code: HashMap<String, RoomAttributes> = HashMap::new();
+        let mut profile_policy_json: HashMap<String, serde_json::Value> = HashMap::new();
+        for (code, attrs, policy) in profile_rows {
+            profile_defaults_by_code.insert(code.clone(), profile_defaults(&attrs));
+            profile_policy_json.insert(code, policy);
+        }
+        let general_policy_json = profile_policy_json
+            .get("general")
+            .cloned()
+            .unwrap_or_else(|| serde_json::json!({}));
 
         let specialty_rows: Vec<SpecialtyRow> = sqlx::query_as(
             "SELECT id, code, color, sort_order, is_active FROM specialties ORDER BY sort_order",
@@ -138,6 +154,21 @@ impl Snapshot {
                     .cloned()
                     .unwrap_or_default();
                 (u.id, defaults)
+            })
+            .collect();
+
+        // One policy per unit: the hospital's general profile, with the unit's
+        // own profile layered on top and its keys winning.
+        let policies: HashMap<Uuid, PlacementPolicy> = unit_rows
+            .iter()
+            .map(|u| {
+                let overlay = profile_policy_json
+                    .get(&u.profile_code)
+                    .cloned()
+                    .unwrap_or_else(|| serde_json::json!({}));
+                let merged = merge_json(&general_policy_json, &overlay);
+                let policy = serde_json::from_value(merged).unwrap_or_default();
+                (u.id, policy)
             })
             .collect();
 
@@ -214,6 +245,7 @@ impl Snapshot {
             stays: stay_rows.into_iter().map(Into::into).collect(),
             blocks: block_rows.into_iter().map(Into::into).collect(),
             movements: movement_rows.into_iter().map(Into::into).collect(),
+            policies,
         })
     }
 
@@ -267,6 +299,12 @@ impl Snapshot {
                 CompatibilityMatrix::resolved_from(&self.matrix, overrides).matrix
             }
         }
+    }
+
+    /// The matching policy a given unit runs: its profile layered on the
+    /// hospital's general profile.
+    pub fn policy_for(&self, unit_id: Uuid) -> PlacementPolicy {
+        self.policies.get(&unit_id).cloned().unwrap_or_default()
     }
 
     pub fn band_of_patient(&self, patient: &Patient, at: DateTime<Utc>) -> Option<&AgeBand> {
@@ -631,6 +669,30 @@ impl From<SpecialtyRow> for Specialty {
             sort_order: r.sort_order,
             is_active: r.is_active,
         }
+    }
+}
+
+/// Merge `overlay` onto `base`, recursively for objects. Overlay keys win.
+///
+/// This is how a profile inherits the hospital's policy: it states only the
+/// keys it changes, and the rest come from the general profile. Merging at the
+/// JSON level rather than after deserialization matters — a deserialized
+/// `ScoreWeights` has default values that are indistinguishable from explicit
+/// ones, so it could not tell "inherited" from "zeroed".
+fn merge_json(base: &serde_json::Value, overlay: &serde_json::Value) -> serde_json::Value {
+    match (base, overlay) {
+        (serde_json::Value::Object(a), serde_json::Value::Object(b)) => {
+            let mut out = a.clone();
+            for (key, value) in b {
+                let merged = match out.get(key) {
+                    Some(existing) => merge_json(existing, value),
+                    None => value.clone(),
+                };
+                out.insert(key.clone(), merged);
+            }
+            serde_json::Value::Object(out)
+        }
+        (_, overlay) => overlay.clone(),
     }
 }
 
