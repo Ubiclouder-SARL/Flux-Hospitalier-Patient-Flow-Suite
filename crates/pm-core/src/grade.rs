@@ -43,6 +43,88 @@ impl RoomAttributes {
     }
 }
 
+/// The names of the nine attributes.
+///
+/// [`RoomAttributes`] stores them as booleans, which is right for a room. A
+/// *request* cannot say "accessible: false" and mean anything — it can only
+/// say which attributes it needs — so the demand side speaks names rather than
+/// a second struct of booleans that could contradict the first.
+///
+/// One spelling for JSON, the API and the database. A second spelling is how
+/// drift starts, and the i18n key is derived from this string.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Attr {
+    Single,
+    PrivateBath,
+    Window,
+    Quiet,
+    NearNursesBase,
+    Accessible,
+    Bariatric,
+    Isolation,
+    Monitored,
+}
+
+impl Attr {
+    /// Every attribute, in the order a room form lists them.
+    pub const ALL: [Attr; 9] = [
+        Attr::Single,
+        Attr::PrivateBath,
+        Attr::Window,
+        Attr::Quiet,
+        Attr::NearNursesBase,
+        Attr::Accessible,
+        Attr::Bariatric,
+        Attr::Isolation,
+        Attr::Monitored,
+    ];
+
+    /// The stored, submitted and translated-by-suffix name.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Attr::Single => "single",
+            Attr::PrivateBath => "private_bath",
+            Attr::Window => "window",
+            Attr::Quiet => "quiet",
+            Attr::NearNursesBase => "near_nurses_base",
+            Attr::Accessible => "accessible",
+            Attr::Bariatric => "bariatric",
+            Attr::Isolation => "isolation",
+            Attr::Monitored => "monitored",
+        }
+    }
+
+    /// Parse a name off the wire or out of a database row.
+    pub fn parse(raw: &str) -> Option<Attr> {
+        Attr::ALL.into_iter().find(|a| a.as_str() == raw.trim())
+    }
+
+    /// Does this room carry the attribute?
+    pub fn get(self, a: &RoomAttributes) -> bool {
+        match self {
+            Attr::Single => a.single,
+            Attr::PrivateBath => a.private_bath,
+            Attr::Window => a.window,
+            Attr::Quiet => a.quiet,
+            Attr::NearNursesBase => a.near_nurses_base,
+            Attr::Accessible => a.accessible,
+            Attr::Bariatric => a.bariatric,
+            Attr::Isolation => a.isolation,
+            Attr::Monitored => a.monitored,
+        }
+    }
+}
+
+/// Parse a list of attribute names, dropping anything unknown.
+///
+/// Dropping rather than failing is deliberate at the *read* boundary: a
+/// database row written by an older or newer build must not make the whole
+/// board unreadable. The write boundary is where unknown names are refused.
+pub fn parse_attrs(raw: &[String]) -> Vec<Attr> {
+    raw.iter().filter_map(|s| Attr::parse(s)).collect()
+}
+
 /// Weights applied to [`RoomAttributes`] when computing a grade.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct GradeWeights {

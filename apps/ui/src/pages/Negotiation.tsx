@@ -23,6 +23,19 @@ interface Props {
   user: { role: string };
 }
 
+/** The nine room attributes, in the order a room form lists them. */
+const ATTRS = [
+  'single',
+  'private_bath',
+  'window',
+  'quiet',
+  'near_nurses_base',
+  'accessible',
+  'bariatric',
+  'isolation',
+  'monitored',
+] as const;
+
 export function NegotiationPage({ boot, user }: Props) {
   const { t } = useTranslation();
   const [requests, setRequests] = useState<BedRequest[]>([]);
@@ -66,7 +79,7 @@ export function NegotiationPage({ boot, user }: Props) {
 
   const overdueShown = useMemo(() => visible.filter((r) => r.overdue).length, [visible]);
 
-  async function act(id: string, verb: 'accept' | 'decline' | 'escalate') {
+  async function act(id: string, verb: 'accept' | 'decline' | 'escalate', proposalId?: string) {
     let reason: string | null = null;
     if (verb !== 'accept') {
       const entered = window.prompt(t('common.reason'));
@@ -75,7 +88,7 @@ export function NegotiationPage({ boot, user }: Props) {
     }
     setBusyId(`${id}:${verb}`);
     try {
-      if (verb === 'accept') await api.acceptRequest(id);
+      if (verb === 'accept') await api.acceptRequest(id, proposalId ?? '');
       else if (verb === 'decline') await api.declineRequest(id, reason ?? '');
       else await api.escalateRequest(id, reason ?? '');
       await load();
@@ -84,6 +97,17 @@ export function NegotiationPage({ boot, user }: Props) {
     } finally {
       setBusyId(null);
     }
+  }
+
+  // A blocking check that nobody can override is why a proposal is no longer
+  // available. Anything with an override role is a decision, not a wall, so it
+  // is left to the accept-time gate rather than hidden here.
+  function blockingText(checks: BedRequest['proposals'][number]['checks']): string | null {
+    const hard = checks.find((c) => c.severity === 'block' && !c.override_role);
+    if (!hard) return null;
+    const params: Record<string, string> = {};
+    for (const [k, v] of hard.params) params[k] = k === 'attribute' ? t(`roomAttr.${v}`) : v;
+    return t(hard.i18n_key, params);
   }
 
   return (
@@ -143,6 +167,16 @@ export function NegotiationPage({ boot, user }: Props) {
                 <span className="chip">
                   {t('negotiation.neededAt')} {new Date(r.needed_at).toLocaleDateString()}
                 </span>
+                {r.preset_code && (
+                  <span className="chip">
+                    {t('negotiation.preset')}: {r.preset_code}
+                  </span>
+                )}
+                {r.required_attrs.map((a) => (
+                  <span className="chip" key={a}>
+                    {t(`roomAttr.${a}`)}
+                  </span>
+                ))}
                 {r.overdue && <span className="badge block">{t('negotiation.overdue')}</span>}
                 <span className="badge info" style={{ marginLeft: 'auto' }}>
                   {r.status}
@@ -157,40 +191,53 @@ export function NegotiationPage({ boot, user }: Props) {
                     <thead>
                       <tr>
                         <th>{t('common.bed')}</th>
-                        <th>{t('common.of')}</th>
+                        <th>{t('common.unit')}</th>
                         <th>{t('common.grade')}</th>
                         <th>{t('negotiation.score')}</th>
+                        <th>{t('negotiation.available')}</th>
                         {canAct && <th>{t('common.actions')}</th>}
                       </tr>
                     </thead>
                     <tbody>
-                      {r.proposals.map((p) => (
-                        <tr key={p.id}>
-                          <td>{p.bed_label}</td>
-                          <td className="muted">{p.unit_name}</td>
-                          <td>{p.grade}</td>
-                          <td>{p.score.toFixed(1)}</td>
-                          {canAct && (
+                      {r.proposals.map((p) => {
+                        const blocked = blockingText(p.checks);
+                        return (
+                          <tr key={p.id} className={p.available ? undefined : 'muted'}>
+                            <td>{p.bed_label}</td>
+                            <td className="muted">{p.unit_name}</td>
+                            <td>{p.grade}</td>
+                            <td>{p.score.toFixed(1)}</td>
                             <td>
-                              <div className="row">
-                                <button
-                                  className="primary"
-                                  disabled={busyId === `${r.id}:accept`}
-                                  onClick={() => void act(r.id, 'accept')}
-                                >
-                                  {t('negotiation.accept')}
-                                </button>
-                                <button
-                                  disabled={busyId === `${r.id}:decline`}
-                                  onClick={() => void act(r.id, 'decline')}
-                                >
-                                  {t('negotiation.decline')}
-                                </button>
-                              </div>
+                              {p.available ? (
+                                <span className="badge info">{t('negotiation.available')}</span>
+                              ) : (
+                                <span className="badge block" title={blocked ?? undefined}>
+                                  {blocked ?? t('negotiation.unavailable')}
+                                </span>
+                              )}
                             </td>
-                          )}
-                        </tr>
-                      ))}
+                            {canAct && (
+                              <td>
+                                <div className="row">
+                                  <button
+                                    className="primary"
+                                    disabled={!p.available || busyId === `${r.id}:accept`}
+                                    onClick={() => void act(r.id, 'accept', p.id)}
+                                  >
+                                    {t('negotiation.accept')}
+                                  </button>
+                                  <button
+                                    disabled={busyId === `${r.id}:decline`}
+                                    onClick={() => void act(r.id, 'decline')}
+                                  >
+                                    {t('negotiation.decline')}
+                                  </button>
+                                </div>
+                              </td>
+                            )}
+                          </tr>
+                        );
+                      })}
                     </tbody>
                   </table>
                 </>
@@ -228,8 +275,23 @@ function NewRequest({
   const [neededAt, setNeededAt] = useState(() => zonedInputValue(tz));
   const [grade, setGrade] = useState('1');
   const [reason, setReason] = useState('');
+  const [required, setRequired] = useState<Set<string>>(() => new Set());
+  const [preferred, setPreferred] = useState<Set<string>>(() => new Set());
+  const [preset, setPreset] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+
+  function toggle(
+    setter: (fn: (prev: Set<string>) => Set<string>) => void,
+    name: string,
+  ) {
+    setter((prev) => {
+      const next = new Set(prev);
+      if (next.has(name)) next.delete(name);
+      else next.add(name);
+      return next;
+    });
+  }
 
   async function search(q: string) {
     setQuery(q);
@@ -251,6 +313,9 @@ function NewRequest({
         needed_at: inputToIso(neededAt, tz),
         required_grade: Number(grade),
         reason: reason || null,
+        required_attrs: [...required],
+        preferred_attrs: Object.fromEntries([...preferred].map((a) => [a, 1])),
+        preset_code: preset || null,
       });
       onCreated();
     } catch (e) {
@@ -319,6 +384,50 @@ function NewRequest({
               {t('common.reason')} <span className="muted">({t('common.optional')})</span>
             </label>
             <textarea rows={3} value={reason} onChange={(e) => setReason(e.target.value)} />
+          </div>
+
+          {/* What the room must have. This is the half the board was missing:
+              a request could say "when" but not "with a bathroom". */}
+          <div>
+            <label>{t('negotiation.requiredAttrs')}</label>
+            <div className="row wrap">
+              {ATTRS.map((a) => (
+                <label className="checkbox-line" key={a}>
+                  <input
+                    type="checkbox"
+                    checked={required.has(a)}
+                    onChange={() => toggle(setRequired, a)}
+                  />
+                  {t(`roomAttr.${a}`)}
+                </label>
+              ))}
+            </div>
+          </div>
+
+          <div>
+            <label>{t('negotiation.preferredAttrs')}</label>
+            <div className="row wrap">
+              {ATTRS.map((a) => (
+                <label className="checkbox-line" key={a}>
+                  <input
+                    type="checkbox"
+                    checked={preferred.has(a)}
+                    onChange={() => toggle(setPreferred, a)}
+                  />
+                  {t(`roomAttr.${a}`)}
+                </label>
+              ))}
+            </div>
+          </div>
+
+          <div>
+            <label>{t('negotiation.preset')}</label>
+            <select value={preset} onChange={(e) => setPreset(e.target.value)}>
+              <option value="">{t('negotiation.presetNone')}</option>
+              <option value="ehpad">{t('market.ehpad')}</option>
+              <option value="handicap">{t('market.handicap')}</option>
+              <option value="autisme">{t('market.autisme')}</option>
+            </select>
           </div>
         </div>
         <div className="modal-foot">

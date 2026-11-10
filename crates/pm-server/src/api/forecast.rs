@@ -28,9 +28,11 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use pm_core::availability::{bed_state_at, BedState};
+use pm_core::grade::{Attr, RoomAttributes};
 use pm_core::model::TimeRange;
 
 use crate::api::hospital_tz;
+use crate::api::requests::candidate_for;
 use crate::auth::AuthUser;
 use crate::error::{ApiError, ApiResult};
 use crate::loader::Snapshot;
@@ -39,7 +41,9 @@ use crate::state::AppState;
 use super::board::visible_units;
 
 pub fn routes() -> Router<AppState> {
-    Router::new().route("/forecast", get(forecast))
+    Router::new()
+        .route("/forecast", get(forecast))
+        .route("/forecast/supply", get(supply))
 }
 
 /// Mid-afternoon: the classic capacity census moment. Late enough that the
@@ -353,5 +357,222 @@ async fn forecast(
         horizon_end,
         days: out_days,
         stuck,
+    }))
+}
+
+// ---------------------------------------------------------------------------
+// Supply: the list behind the counts
+// ---------------------------------------------------------------------------
+
+/// Parse a `YYYY-MM-DD` date the way a caller types one.
+fn parse_local_date(raw: &str) -> ApiResult<NaiveDate> {
+    NaiveDate::parse_from_str(raw.trim(), "%Y-%m-%d")
+        .map_err(|_| ApiError::BadRequest(format!("`{raw}` is not a date (YYYY-MM-DD)")))
+}
+
+#[derive(Debug, Deserialize)]
+pub struct SupplyQuery {
+    /// Hospital-local date to look at. Defaults to today.
+    pub date: Option<String>,
+    /// Hospital-local hour, 0..=23. Defaults to the same 14:00 as the forecast.
+    pub at: Option<u32>,
+    /// End date of the window, at the same hour. Absent means "at this instant".
+    pub until: Option<String>,
+    pub unit_id: Option<Uuid>,
+    #[serde(default, deserialize_with = "crate::api::csv_opt_uuids")]
+    pub units: Option<Vec<Uuid>>,
+    /// Comma-separated room attributes every returned bed must have.
+    pub attrs: Option<String>,
+}
+
+#[derive(Serialize)]
+struct SupplyResponse {
+    timezone: String,
+    from: DateTime<Utc>,
+    until: Option<DateTime<Utc>>,
+    /// `instant` answers "is it free right now"; `window` answers "is it free
+    /// for the whole interval". They are different questions and the field
+    /// says which one was asked, so a caller cannot mistake one for the other.
+    mode: &'static str,
+    beds: Vec<SupplyBed>,
+}
+
+#[derive(Serialize)]
+struct SupplyBed {
+    bed_id: Uuid,
+    bed_label: String,
+    room_id: Uuid,
+    room_label: String,
+    unit_id: Uuid,
+    unit_name: String,
+    grade: u8,
+    attributes: RoomAttributes,
+    /// The bed's state at `from`, in the board's vocabulary.
+    state: &'static str,
+    /// Whether this bed can take a patient for what was asked: free at the
+    /// instant, or free for the whole window.
+    assignable: bool,
+    /// In window mode, which physical facts stand in the way. Empty means none.
+    blocking: Vec<&'static str>,
+}
+
+/// The offer, listed rather than counted.
+///
+/// `forecast` answers "how many beds will I have on Thursday". This answers
+/// "which beds, and what do they look like" — the question a coordinator asks
+/// when a request has specifications ("accessible, quiet") and needs a room to
+/// put against them. Same snapshot, same state derivation, no second model.
+async fn supply(
+    State(state): State<AppState>,
+    user: AuthUser,
+    Query(q): Query<SupplyQuery>,
+) -> ApiResult<Json<SupplyResponse>> {
+    crate::modules::require(&user, "lits")?;
+
+    let hour = q.at.unwrap_or(DEFAULT_HOUR);
+    if hour > 23 {
+        return Err(ApiError::BadRequest(
+            "`at` must be an hour of the day, 0 to 23".into(),
+        ));
+    }
+
+    let tz = hospital_tz(&state.pool).await;
+    let today = Utc::now().with_timezone(&tz).date_naive();
+    let date = match q.date.as_deref() {
+        Some(s) => parse_local_date(s)?,
+        None => today,
+    };
+    let from = local_instant(tz, date, hour).ok_or_else(|| {
+        ApiError::BadRequest(format!(
+            "{hour}:00 does not exist on {date} in {}",
+            tz.name()
+        ))
+    })?;
+    let until = match q.until.as_deref() {
+        Some(s) => {
+            let d = parse_local_date(s)?;
+            Some(local_instant(tz, d, hour).ok_or_else(|| {
+                ApiError::BadRequest(format!(
+                    "{hour}:00 does not exist on {d} in {}",
+                    tz.name()
+                ))
+            })?)
+        }
+        None => None,
+    };
+
+    // A window that ends before it starts is not a window. Refusing here beats
+    // returning every bed as free because the overlap test never fires.
+    if let Some(end) = until {
+        if end < from {
+            return Err(ApiError::BadRequest(
+                "`until` must be after the start".into(),
+            ));
+        }
+    }
+
+    let required: Vec<Attr> = match q.attrs.as_deref() {
+        Some(s) => s
+            .split(',')
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(|s| {
+                Attr::parse(s)
+                    .ok_or_else(|| ApiError::BadRequest(format!("unknown room attribute `{s}`")))
+            })
+            .collect::<ApiResult<Vec<_>>>()?,
+        None => Vec::new(),
+    };
+
+    let snap = Snapshot::load(&state.pool).await?;
+    let visible = visible_units(&user);
+    let window = TimeRange::new(from, until);
+
+    let mut beds = Vec::new();
+    for bed in snap.beds.values().filter(|b| b.is_active) {
+        let Some(room) = snap.rooms.get(&bed.room_id) else {
+            continue;
+        };
+        let Some(unit) = snap.units.get(&room.unit_id) else {
+            continue;
+        };
+        if !room.is_active || !unit.is_active {
+            continue;
+        }
+        if let Some(allowed) = &visible {
+            if !allowed.contains(&unit.id) {
+                continue;
+            }
+        }
+        if let Some(want) = q.unit_id {
+            if unit.id != want {
+                continue;
+            }
+        }
+        if let Some(wants) = &q.units {
+            if !wants.contains(&unit.id) {
+                continue;
+            }
+        }
+        if required.iter().any(|a| !a.get(&room.attributes)) {
+            continue;
+        }
+
+        let stays = snap.stays_on_bed(bed.id);
+        let blocks = snap.blocks_on_bed(bed.id);
+        let st = bed_state_at(true, &stays, &blocks, from);
+
+        let (assignable, blocking) = match until {
+            None => (st.is_assignable(), Vec::new()),
+            Some(_) => match candidate_for(&snap, bed.id, window) {
+                Some(cand) => {
+                    let mut blocking = Vec::new();
+                    if cand.bed_stays.iter().any(|s| s.occupies_bed()) {
+                        blocking.push("occupied");
+                    }
+                    if !cand.bed_blocks.is_empty() {
+                        blocking.push("blocked");
+                    }
+                    if cand.occupants.len() as u8 >= cand.room.capacity {
+                        blocking.push("room_full");
+                    }
+                    (blocking.is_empty(), blocking)
+                }
+                None => (false, vec!["unknown"]),
+            },
+        };
+
+        beds.push(SupplyBed {
+            bed_id: bed.id,
+            bed_label: bed.label.clone(),
+            room_id: room.id,
+            room_label: room.label.clone(),
+            unit_id: unit.id,
+            unit_name: unit.name.clone(),
+            grade: snap.grade_of_bed(bed.id),
+            attributes: room.attributes,
+            state: st.token(),
+            assignable,
+            blocking,
+        });
+    }
+
+    beds.sort_by(|a, b| {
+        // Usable first, then the better room, then a stable label order so the
+        // list does not reshuffle between two identical requests.
+        (!a.assignable)
+            .cmp(&(!b.assignable))
+            .then(b.grade.cmp(&a.grade))
+            .then(a.unit_name.cmp(&b.unit_name))
+            .then(a.room_label.cmp(&b.room_label))
+            .then(a.bed_label.cmp(&b.bed_label))
+    });
+
+    Ok(Json(SupplyResponse {
+        timezone: tz.name().to_string(),
+        from,
+        until,
+        mode: if until.is_some() { "window" } else { "instant" },
+        beds,
     }))
 }

@@ -18,6 +18,7 @@ import type {
   EffectivePolicy,
   Evaluation,
   ForecastResponse,
+  SupplyResponse,
   HkChecklistItem,
   HkTurnover,
   HkUnitBoard,
@@ -142,6 +143,24 @@ export const api = {
   },
   forecast: (params: { days?: number; at?: number; unit_id?: string; units?: string } = {}) =>
     request<ForecastResponse>(`/api/forecast${qs(params)}`),
+  /**
+   * The offer, listed rather than counted.
+   *
+   * `until` switches the question from "free at this instant" to "free for the
+   * whole interval". Without it a bed free at 14:00 but taken the next morning
+   * reads as an offer for a three-day request, which is exactly the mistake
+   * the field exists to prevent.
+   */
+  forecastSupply: (
+    params: {
+      date?: string;
+      at?: number;
+      until?: string;
+      unit_id?: string;
+      units?: string;
+      attrs?: string;
+    } = {},
+  ) => request<SupplyResponse>(`/api/forecast/supply${qs(params)}`),
 
   patients: (q: string = '') =>
     request<PatientView[]>(`/api/patients?q=${encodeURIComponent(q)}`),
@@ -179,8 +198,11 @@ export const api = {
     request<BedRequest>('/api/requests', { method: 'POST', body: JSON.stringify(body) }),
   proposeRequest: (id: string, body: Record<string, unknown>) =>
     request<BedRequest>(`/api/requests/${id}/propose`, { method: 'POST', body: JSON.stringify(body) }),
-  acceptRequest: (id: string) =>
-    request<BedRequest>(`/api/requests/${id}/accept`, { method: 'POST' }),
+  acceptRequest: (id: string, proposalId: string) =>
+    request<BedRequest>(`/api/requests/${id}/accept`, {
+      method: 'POST',
+      body: JSON.stringify({ proposal_id: proposalId }),
+    }),
   declineRequest: (id: string, reason: string) =>
     request<BedRequest>(`/api/requests/${id}/decline`, {
       method: 'POST',

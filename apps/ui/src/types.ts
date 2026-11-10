@@ -567,6 +567,12 @@ export interface BedRequest {
   status: string;
   due_at: string | null;
   overdue: boolean;
+  /** Room attributes the bed must have, e.g. ["accessible", "quiet"]. */
+  required_attrs: string[];
+  /** Attribute -> points when the room has it. Never a penalty when absent. */
+  preferred_attrs: Record<string, number>;
+  /** The market preset this came in under. A label; the engine never reads it. */
+  preset_code: string | null;
   proposals: {
     id: string;
     bed_id: string;
@@ -574,7 +580,35 @@ export interface BedRequest {
     unit_name: string;
     grade: number;
     score: number;
+    /** Still assignable for this window, judged now rather than at proposal. */
+    available: boolean;
+    /** The current checks behind `available`. */
+    checks: CheckView[];
   }[];
+}
+
+/** One bed in the offer list, with the characteristics a request is matched on. */
+export interface SupplyBed {
+  bed_id: string;
+  bed_label: string;
+  room_id: string;
+  room_label: string;
+  unit_id: string;
+  unit_name: string;
+  grade: number;
+  attributes: Record<string, boolean>;
+  state: string;
+  assignable: boolean;
+  blocking: string[];
+}
+
+export interface SupplyResponse {
+  timezone: string;
+  from: string;
+  until: string | null;
+  /** `instant` = free right now; `window` = free for the whole interval. */
+  mode: 'instant' | 'window';
+  beds: SupplyBed[];
 }
 
 // ---------------------------------------------------------------------------

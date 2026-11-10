@@ -63,6 +63,10 @@ export function CheckDialog({
   // it only when the param is actually there.
   function messageFor(c: CheckView): string {
     const p = paramObject(c.params);
+    // A required room attribute arrives as its machine name. Translate it here
+    // rather than shipping nine pre-formatted strings from the server: the
+    // check carries the fact, the locale decides how to say it.
+    if (p.attribute) p.attribute = t(`roomAttr.${p.attribute}`);
     if (p.reason && i18n.exists(`${c.i18n_key}_reason`)) return t(`${c.i18n_key}_reason`, p);
     if (p.until && i18n.exists(`${c.i18n_key}_until`)) return t(`${c.i18n_key}_until`, p);
     return t(c.i18n_key, p);

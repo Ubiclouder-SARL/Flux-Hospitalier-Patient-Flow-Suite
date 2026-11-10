@@ -981,6 +981,106 @@ async function main() {
   });
 
   // =====================================================================
+  group('bed requests');
+  await it('a demand can carry the room features it needs', async () => {
+    const r = await call('coord', 'POST', '/api/requests', {
+      patient_id: ctx.zzPatient.id,
+      needed_at: iso(ctx.start),
+      needed_until: iso(ctx.end),
+      required_grade: 1,
+      required_attrs: ['accessible', 'quiet'],
+      preferred_attrs: { private_bath: 2 },
+      preset_code: 'handicap',
+      reason: 'needs an accessible room',
+    });
+    status(r, 200);
+    ctx.bedRequest = r.json.id;
+  });
+  await it('an unknown room attribute is refused, not silently stored', async () => {
+    const r = await call('coord', 'POST', '/api/requests', {
+      patient_id: ctx.zzPatient.id,
+      needed_at: iso(ctx.start),
+      required_attrs: ['teleportation'],
+    });
+    status(r, 400);
+    msgHas(r, 'unknown room attribute');
+  });
+  await it('the request lists with its specifications', async () => {
+    const r = await call('coord', 'GET', '/api/requests');
+    status(r, 200);
+    const row = (r.json ?? []).find((x) => x.id === ctx.bedRequest);
+    present(row, 'the request should be listed');
+    assert(
+      Array.isArray(row.required_attrs) && row.required_attrs.includes('accessible'),
+      `required_attrs not echoed: ${JSON.stringify(row.required_attrs)}`,
+    );
+    assert(row.preset_code === 'handicap', `preset_code not echoed: ${row.preset_code}`);
+  });
+  await it('proposals say whether each bed is still free', async () => {
+    status(await call('beds', 'POST', `/api/requests/${ctx.bedRequest}/propose`, { limit: 5 }), 200);
+    const list = await call('coord', 'GET', '/api/requests');
+    const row = (list.json ?? []).find((x) => x.id === ctx.bedRequest);
+    present(row, 'request after propose');
+    assert(Array.isArray(row.proposals), 'proposals should be an array');
+    for (const p of row.proposals) {
+      assert(typeof p.available === 'boolean', `proposal lacks available: ${JSON.stringify(p)}`);
+      assert(Array.isArray(p.checks), 'proposal lacks checks');
+    }
+    // Every proposal must satisfy the required features, or the requirement
+    // filtered nothing and the list is noise.
+    const supply = await call('admin', 'GET', '/api/forecast/supply?attrs=accessible,quiet');
+    const allowed = new Set((supply.json.beds ?? []).map((b) => b.bed_id));
+    for (const p of row.proposals) {
+      assert(
+        allowed.has(p.bed_id),
+        `proposed bed ${p.bed_label} lacks a required feature`,
+      );
+    }
+    ctx.proposal = row.proposals?.[0]?.id ?? null;
+  });
+  await it('accepting names the proposal it accepts', async () => {
+    if (!ctx.proposal) return;
+    status(
+      await call('coord', 'POST', `/api/requests/${ctx.bedRequest}/accept`, {
+        proposal_id: ctx.proposal,
+      }),
+      200,
+    );
+  });
+  await it('supply lists beds with their characteristics', async () => {
+    const r = await call('viewer', 'GET', '/api/forecast/supply');
+    status(r, 200);
+    assert(r.json.mode === 'instant', `expected instant mode, got ${r.json.mode}`);
+    assert(Array.isArray(r.json.beds), 'beds should be an array');
+    if (r.json.beds.length > 0) {
+      present(r.json.beds[0].attributes, 'a supply bed should carry its attributes');
+      assert(typeof r.json.beds[0].assignable === 'boolean', 'assignable should be a boolean');
+    }
+  });
+  await it('a supply window asks a different question than an instant', async () => {
+    const today = new Date().toISOString().slice(0, 10);
+    const later = new Date(Date.now() + 2 * 86400000).toISOString().slice(0, 10);
+    const r = await call('viewer', 'GET', `/api/forecast/supply?date=${today}&until=${later}`);
+    status(r, 200);
+    assert(r.json.mode === 'window', `expected window mode, got ${r.json.mode}`);
+  });
+  await it('the supply filter returns only rooms carrying the attribute', async () => {
+    const r = await call('viewer', 'GET', '/api/forecast/supply?attrs=accessible');
+    status(r, 200);
+    for (const b of r.json.beds) {
+      assert(
+        b.attributes.accessible === true,
+        `bed ${b.bed_label} lacks accessible but was returned`,
+      );
+    }
+  });
+  await it('an unknown supply attribute is a 400, not an empty list', async () => {
+    const r = await call('viewer', 'GET', '/api/forecast/supply?attrs=teleportation');
+    status(r, 400);
+    msgHas(r, 'unknown room attribute');
+  });
+
+  // =====================================================================
   group('hygiene');
   await it('list turnovers', async () => {
     status(await call('admin', 'GET', '/api/hygiene/turnovers'), 200);

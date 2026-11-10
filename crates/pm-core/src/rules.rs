@@ -11,6 +11,7 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use crate::bands::AgeBand;
+use crate::grade::Attr;
 use crate::model::{Bed, BedBlock, Patient, Room, Sex, Stay, Unit};
 use crate::profiles::{CompatibilityMatrix, Verdict};
 
@@ -132,6 +133,15 @@ pub struct PlacementRequest<'a> {
     pub actor: Role,
     /// Whether the actor's scope covers the target unit.
     pub actor_owns_target: bool,
+    /// Room attributes the placement cannot do without.
+    ///
+    /// Empty for an ordinary admission: the ward staff know the building and
+    /// pick the room. It is the *bed request* that carries these, because the
+    /// person asking may be three buildings away and the whole point of the
+    /// request is to say what the room must have.
+    pub required_attrs: Vec<Attr>,
+    /// Room attributes worth points when present. Never a penalty when absent.
+    pub preferred_attrs: Vec<(Attr, i32)>,
     /// Interval the placement is meant to cover.
     pub window_start: DateTime<Utc>,
     pub window_end: Option<DateTime<Utc>>,
@@ -142,6 +152,7 @@ pub fn evaluate_placement(req: &PlacementRequest<'_>, cand: &RoomCandidate<'_>, 
     let mut checks = Vec::new();
 
     check_physical(req, cand, &mut checks);
+    check_attributes(req, cand, &mut checks);
     check_gender(cand, req, &mut checks);
     check_bands(req, cand, &mut checks);
     check_profiles(req, cand, matrix, &mut checks);
@@ -199,6 +210,29 @@ fn check_physical(
 
     let _ = req.window_start;
     let _ = req.window_end;
+}
+
+/// Room attributes the request says it cannot do without.
+///
+/// One check per missing attribute rather than one check listing them: the UI
+/// has to name the thing that is absent ("no private bathroom"), and a single
+/// comma-joined blob would need re-splitting at exactly the place where the
+/// label is translated.
+///
+/// Overridable by a bed manager. Physical access is a real constraint, but it
+/// is not a physical impossibility — a room can be adapted, a decision can be
+/// taken, and refusing outright would leave no way to say yes when that is the
+/// right answer. Nobody below a bed manager may wave it away.
+fn check_attributes(req: &PlacementRequest<'_>, cand: &RoomCandidate<'_>, out: &mut Vec<Check>) {
+    for attr in &req.required_attrs {
+        if !attr.get(&cand.room.attributes) {
+            out.push(
+                Check::new("attribute_missing", Severity::Block, "rules.attribute_missing")
+                    .with("attribute", attr.as_str())
+                    .overridable_by(Role::BedManager),
+            );
+        }
+    }
 }
 
 fn check_gender(cand: &RoomCandidate<'_>, req: &PlacementRequest<'_>, out: &mut Vec<Check>) {
@@ -503,6 +537,8 @@ mod tests {
             current_move_count: 0,
             actor: Role::Admin,
             actor_owns_target: true,
+            required_attrs: Vec::new(),
+            preferred_attrs: Vec::new(),
             window_start: dt(10, 8),
             window_end: Some(dt(12, 8)),
         }

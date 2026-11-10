@@ -127,6 +127,8 @@ fn build_checks<'a>(
         current_move_count: move_count,
         actor: user.role,
         actor_owns_target: user.can_access_unit(unit.id),
+        required_attrs: Vec::new(),
+        preferred_attrs: Vec::new(),
         window_start: window.start,
         window_end: window.end,
     };

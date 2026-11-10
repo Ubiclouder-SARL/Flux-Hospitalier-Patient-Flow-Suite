@@ -149,6 +149,21 @@ pub fn rank_candidates(
                 reasons.push(Reason::plus("placement.grade_surplus", bonus));
             }
 
+            // Preferred attributes earn points; a room without one is not
+            // penalised. That asymmetry is the whole difference between
+            // "preferred" and "required", and reversing it would make the
+            // soft constraint a hard one with extra steps.
+            for (attr, weight) in &req.preferred_attrs {
+                if attr.get(&cand.room.attributes) {
+                    score += *weight;
+                    let mut reason = Reason::plus("placement.pref_present", *weight);
+                    reason
+                        .params
+                        .push(("attribute".to_owned(), attr.as_str().to_owned()));
+                    reasons.push(reason);
+                }
+            }
+
             if !checks.iter().any(|c| c.code == "band_not_allowed") {
                 score += weights.band_allowed;
                 reasons.push(Reason::plus("placement.band_allowed", weights.band_allowed));
@@ -284,6 +299,8 @@ mod tests {
             current_move_count: 0,
             actor: crate::rules::Role::BedManager,
             actor_owns_target: true,
+            required_attrs: Vec::new(),
+            preferred_attrs: Vec::new(),
             window_start: NaiveDate::from_ymd_opt(2026, 11, 10)
                 .unwrap()
                 .and_hms_opt(8, 0, 0)
