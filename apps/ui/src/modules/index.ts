@@ -24,6 +24,7 @@ import { RepasModule } from './repas';
 import { TransportsModule } from './transports';
 import { ServicesModule } from './services';
 import { VisitesModule } from './visites';
+import { PlanBlancModule } from './planblanc';
 import { WallPage } from '../pages/Wall';
 import { HkBoardPage } from '../pages/hk/Board';
 import { AssetBoardPage } from '../pages/asset/Board';
@@ -31,6 +32,7 @@ import { MealBoardPage } from '../pages/meal/Board';
 import { TransportBoardPage } from '../pages/transport/Board';
 import { ServiceBoardPage } from '../pages/service/Board';
 import { VisitBoardPage } from '../pages/visit/Board';
+import { PbWallPage } from '../pages/planblanc/Wall';
 
 /** What every module page receives. */
 export interface ModulePageProps {
@@ -48,6 +50,7 @@ export const MODULE_PAGES: Record<string, ComponentType<ModulePageProps>> = {
   transports: TransportsModule,
   services: ServicesModule,
   visites: VisitesModule,
+  'plan-blanc': PlanBlancModule,
 };
 
 /** Which component renders each module's wall / TV board. */
@@ -59,6 +62,7 @@ export const MODULE_WALLS: Record<string, ComponentType<ModulePageProps>> = {
   transports: TransportBoardPage,
   services: ServiceBoardPage,
   visites: VisitBoardPage,
+  'plan-blanc': PbWallPage,
 };
 
 /** Every module the backend declared, in presentation order. */

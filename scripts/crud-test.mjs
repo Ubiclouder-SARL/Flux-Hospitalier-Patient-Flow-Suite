@@ -45,6 +45,8 @@ const ACCOUNTS = {
   crew: ['driver', 'transport-libre-2026'],
   reception: ['reception', 'accueil-libre-2026'],
   svc: ['svc', 'services-libre-2026'],
+  crisis: ['crisis', 'crise-libre-2026'],
+  recall: ['recall', 'rappel-libre-2026'],
 };
 
 const tokens = new Map();
@@ -2375,6 +2377,297 @@ async function main() {
     });
     status(r, 409);
     msgHas(r, 'only an active stay');
+  });
+
+  // =====================================================================
+  // Plan blanc. Last, because it moves real beds into real rooms and the
+  // assertions want to watch what the lift does to them.
+  group('plan blanc');
+
+  /**
+   * Put a stay into a specific bed, whatever the matcher says.
+   *
+   * The held-bed case needs a patient actually in a surge bed, and a surge
+   * bed is a bed that did not exist an hour ago in a room that was not
+   * described as holding it — so whether it admits anyone is a matter of
+   * grade and sex policy, not of anything this case is about. Admin can
+   * acknowledge everything, and trying patients until one lands keeps the
+   * case testing the lift rather than the matcher.
+   */
+  async function admitIntoBed(bedId) {
+    const patients = await call('admin', 'GET', '/api/patients?limit=200');
+    status(patients, 200);
+    const list = patients.json?.patients ?? patients.json ?? [];
+    const tried = [];
+    for (const p of list) {
+      if (p.current_bed) continue;
+      const ev = await call('admin', 'POST', '/api/stays/evaluate', {
+        patient_id: p.id,
+        bed_id: bedId,
+        planned_start: iso(ctx.start),
+        planned_end: iso(ctx.end),
+      });
+      if (ev.status !== 200) continue;
+      const forbidden = ev.json.forbidden ?? [];
+      const ack = ev.json.needs_acknowledgement ?? [];
+      if (forbidden.length > 0) {
+        tried.push(`${p.last_name}:${forbidden.join('/')}`);
+        continue;
+      }
+      const admit = await call('admin', 'POST', '/api/stays/admit', {
+        patient_id: p.id,
+        bed_id: bedId,
+        planned_start: iso(ctx.start),
+        planned_end: iso(ctx.end),
+        grade_required: 0,
+        acknowledge: ack,
+        reason: 'plan blanc harness',
+      });
+      if (admit.status === 200) return { stay: admit.json.stay_id, patient: p.id };
+      tried.push(`${p.last_name}:admit ${admit.status}`);
+    }
+    throw new Error(`no patient would admit into the surge bed - tried ${tried.length}`);
+  }
+
+  await it('a plan blanc with no stated reason is refused', async () => {
+    const r = await call('crisis', 'POST', '/api/plan-blanc/activate', { reason: '   ' });
+    status(r, 400);
+  });
+
+  await it('a non-manager grant cannot trigger the surge', async () => {
+    const r = await call('recall', 'POST', '/api/plan-blanc/activate', { reason: 'essai de rappel' });
+    status(r, 403);
+    msgHas(r, 'crisis_manager');
+    msgHas(r, 'recall_worker');
+  });
+
+  await it('a room with no headroom is refused rather than silently converted', async () => {
+    const sup = await call('crisis', 'GET', '/api/plan-blanc/supply');
+    status(sup, 200);
+    const room = (sup.json.rooms ?? []).find((x) => x.headroom === 0 && x.convertible > 0);
+    present(room, 'a room with no headroom but convertible capacity');
+    const r = await call('crisis', 'POST', '/api/plan-blanc/activate', {
+      reason: `${Z} conversion non autorisee`,
+      open: { rooms: [{ room_id: room.room_id, beds: 1, convert: false }] },
+    });
+    status(r, 200);
+    assert((r.json.report.opened ?? []).length === 0, 'nothing should have opened without convert');
+    assert(
+      (r.json.report.refused ?? []).some((x) => x.includes('convert')),
+      `the refusal should name convert, got ${JSON.stringify(r.json.report.refused)}`,
+    );
+    // Clean the empty activation back up so the next case can start one.
+    const cur = await call('crisis', 'GET', '/api/plan-blanc/current');
+    status(cur, 200);
+    const lift = await call('crisis', 'POST', `/api/plan-blanc/${cur.json.id}/lift`, {
+      reason: 'nettoyage',
+    });
+    status(lift, 200);
+  });
+
+  await it('converting opens beds and records the previous capacity', async () => {
+    const sup = await call('crisis', 'GET', '/api/plan-blanc/supply');
+    status(sup, 200);
+    const room = (sup.json.rooms ?? []).find((x) => x.convertible >= 2);
+    present(room, 'a convertible room');
+    const r = await call('crisis', 'POST', '/api/plan-blanc/activate', {
+      reason: `${Z} afflux`,
+      open: { rooms: [{ room_id: room.room_id, beds: 2, convert: true }] },
+    });
+    status(r, 200);
+    ctx.pbActivation = r.json.activation.id;
+    ctx.pbRoom = room;
+    assert(r.json.report.opened.length === 2, `expected 2 beds opened, got ${r.json.report.opened.length}`);
+    assert(r.json.report.expanded.length === 1, 'the expansion should be recorded');
+    assert(
+      r.json.report.expanded[0].previous_capacity === room.capacity,
+      'the recorded previous capacity must be the value the room had',
+    );
+    assert(r.json.report.expanded[0].raised_to === room.capacity + 2, 'raised_to should be +2');
+  });
+
+  await it('a second concurrent activation is refused by name', async () => {
+    const r = await call('crisis', 'POST', '/api/plan-blanc/activate', { reason: `${Z} second` });
+    status(r, 409);
+    assert(
+      r.json?.code === 'activation_already_open',
+      `expected code activation_already_open, got ${JSON.stringify(r.json)}`,
+    );
+  });
+
+  await it('the surge beds are real beds and show on the cockpit', async () => {
+    const beds = await call('crisis', 'GET', `/api/plan-blanc/${ctx.pbActivation}/beds`);
+    status(beds, 200);
+    assert(beds.json.length === 2, 'two surge beds should be recorded');
+    const ids = beds.json.map((b) => b.bed_id);
+    const cock = await call('crisis', 'GET', '/api/cockpit');
+    status(cock, 200);
+    const seen = JSON.stringify(cock.json);
+    for (const id of ids) assert(seen.includes(id), `surge bed ${id} is not on the cockpit`);
+  });
+
+  await it('a non-manager can work the phone list and read the surge', async () => {
+    const rec = await call('recall', 'POST', `/api/plan-blanc/${ctx.pbActivation}/recalls`, {
+      full_name: 'Test Personne',
+      role_label: 'IDE',
+    });
+    status(rec, 200);
+    const patch = await call('recall', 'PATCH', `/api/plan-blanc/${ctx.pbActivation}/recalls/${rec.json.id}`, {
+      status: 'acknowledged',
+      expected_at: iso(ctx.start),
+    });
+    status(patch, 200);
+    assert(patch.json.acknowledged_at !== null, 'acknowledging should stamp the time itself');
+    const jr = await call('recall', 'POST', `/api/plan-blanc/${ctx.pbActivation}/journal`, {
+      text: 'note du standard',
+    });
+    status(jr, 200);
+    const cap = await call('recall', 'GET', `/api/plan-blanc/${ctx.pbActivation}/capacity`);
+    status(cap, 200);
+  });
+
+  await it('a non-manager cannot declare a target or close a bed', async () => {
+    const t = await call('recall', 'POST', `/api/plan-blanc/${ctx.pbActivation}/targets`, {
+      unit_id: ctx.pbRoom.unit_id,
+      free_beds: 2,
+    });
+    status(t, 403);
+    const beds = await call('crisis', 'GET', `/api/plan-blanc/${ctx.pbActivation}/beds`);
+    const c = await call('recall', 'POST', `/api/plan-blanc/${ctx.pbActivation}/beds/${beds.json[0].bed_id}/close`, {});
+    status(c, 403);
+  });
+
+  await it('a bed carrying a stay at lift time is held, not forced', async () => {
+    const beds = await call('crisis', 'GET', `/api/plan-blanc/${ctx.pbActivation}/beds`);
+    status(beds, 200);
+    const held = await admitIntoBed(beds.json[0].bed_id);
+    ctx.pbHeldBed = beds.json[0];
+    ctx.pbHeldStay = held.stay;
+    const lift = await call('crisis', 'POST', `/api/plan-blanc/${ctx.pbActivation}/lift`, {
+      reason: `${Z} fin`,
+    });
+    status(lift, 200);
+    ctx.pbLift = lift.json;
+    assert(lift.json.held === 1, `expected 1 held bed, got ${lift.json.held}`);
+    assert(
+      lift.json.removed === 1,
+      `the other bed had no history and should be removed, got ${lift.json.removed}`,
+    );
+    assert(
+      lift.json.held_detail.some((x) => x.includes(ctx.pbHeldBed.bed_label)),
+      'the held bed should be named in the report',
+    );
+  });
+
+  await it('the capacity restore is refused and named when rows exceed the previous value', async () => {
+    const rep = ctx.pbLift;
+    present(rep, 'the lift report');
+    assert(
+      rep.capacity_restored === 0,
+      `nothing should be restored while the room still holds a bed above its old ceiling, got ${rep.capacity_restored}`,
+    );
+    assert(
+      rep.capacity_blocked.some((x) => x.includes(ctx.pbRoom.room_label)),
+      `the blocked room should be named, got ${JSON.stringify(rep.capacity_blocked)}`,
+    );
+  });
+
+  await it('a held bed is reported standing rather than silently closed', async () => {
+    const beds = await call('crisis', 'GET', `/api/plan-blanc/${ctx.pbActivation}/beds`);
+    status(beds, 200);
+    const row = beds.json.find((b) => b.bed_id === ctx.pbHeldBed.bed_id);
+    present(row, 'the held bed row');
+    assert(row.closed_as === 'held', `the lift should have marked it held, got ${row.closed_as}`);
+    assert(row.is_active === true, 'a held bed is still standing and still assigned');
+  });
+
+  await it('closing a held bed before the patient has gone is refused', async () => {
+    const r = await call(
+      'crisis',
+      'POST',
+      `/api/plan-blanc/${ctx.pbActivation}/beds/${ctx.pbHeldBed.bed_id}/close`,
+      {},
+    );
+    status(r, 409);
+    msgHas(r, 'still carries a stay');
+  });
+
+  await it('a bed closed after its stay ends is retired, not deleted', async () => {
+    // A planned stay cannot be discharged directly, so it is activated first.
+    const act = await call('admin', 'POST', `/api/stays/${ctx.pbHeldStay}/activate`, {});
+    status(act, 200);
+    const dis = await call('admin', 'POST', `/api/stays/${ctx.pbHeldStay}/discharge`, {
+      cleaning_minutes: 0,
+      reason: 'plan blanc harness',
+    });
+    status(dis, 200);
+
+    const r = await call(
+      'crisis',
+      'POST',
+      `/api/plan-blanc/${ctx.pbActivation}/beds/${ctx.pbHeldBed.bed_id}/close`,
+      {},
+    );
+    status(r, 200);
+    assert(r.json.closed_as === 'retired', `expected retired, got ${r.json.closed_as}`);
+
+    const beds = await call('crisis', 'GET', `/api/plan-blanc/${ctx.pbActivation}/beds`);
+    const row = beds.json.find((b) => b.bed_id === ctx.pbHeldBed.bed_id);
+    assert(row.is_active === false, 'a retired bed is deactivated, not deleted');
+    assert(row.state === 'out-of-service', `expected out-of-service, got ${row.state}`);
+  });
+
+  await it('lifting the same activation twice is refused', async () => {
+    const r = await call('crisis', 'POST', `/api/plan-blanc/${ctx.pbActivation}/lift`, {
+      reason: 'encore',
+    });
+    status(r, 409);
+    assert(r.json?.code === 'activation_not_active', `expected activation_not_active, got ${JSON.stringify(r.json)}`);
+  });
+
+  await it('a new activation is allowed once the previous one is lifted', async () => {
+    const cur = await call('crisis', 'GET', '/api/plan-blanc/current');
+    status(cur, 200);
+    assert(cur.json === null, 'no activation should be running after the lift');
+    const r = await call('crisis', 'POST', '/api/plan-blanc/activate', { reason: `${Z} deuxieme` });
+    status(r, 200);
+    ctx.pbSecond = r.json.activation.id;
+  });
+
+  await it('a lift closes only the beds its own activation opened', async () => {
+    const first = await call('crisis', 'GET', `/api/plan-blanc/${ctx.pbActivation}/beds`);
+    status(first, 200);
+    const before = first.json.find((b) => b.bed_id === ctx.pbHeldBed.bed_id);
+    present(before, 'the first activation still owns its bed');
+
+    const second = await call('crisis', 'GET', `/api/plan-blanc/${ctx.pbSecond}/beds`);
+    status(second, 200);
+    assert(second.json.length === 0, 'the second activation opened no beds');
+
+    const lift = await call('crisis', 'POST', `/api/plan-blanc/${ctx.pbSecond}/lift`, {
+      reason: `${Z} fin deuxieme`,
+    });
+    status(lift, 200);
+    for (const k of ['removed', 'retired', 'restored', 'held']) {
+      assert(lift.json[k] === 0, `the second lift should have touched no ${k}, got ${lift.json[k]}`);
+    }
+
+    // The invariant is that nothing changed, whatever the previous case left
+    // behind. Comparing the row to itself rather than to a remembered value
+    // means this case cannot be broken by a case that legitimately moved it.
+    const after = await call('crisis', 'GET', `/api/plan-blanc/${ctx.pbActivation}/beds`);
+    const row = after.json.find((b) => b.bed_id === ctx.pbHeldBed.bed_id);
+    present(row, 'the first activation still lists its bed');
+    assert(
+      row.closed_as === before.closed_as && row.is_active === before.is_active,
+      `the second lift must not touch another activation's bed: was ${before.closed_as}/${before.is_active}, now ${row.closed_as}/${row.is_active}`,
+    );
+    assert(first.json.length === 2, 'the first activation still lists two beds');
+  });
+
+  await it('a granted non-manager still cannot lift the new activation', async () => {
+    const r = await call('recall', 'POST', `/api/plan-blanc/${ctx.pbSecond}/lift`, { reason: 'x' });
+    status(r, 403);
   });
 
   report();

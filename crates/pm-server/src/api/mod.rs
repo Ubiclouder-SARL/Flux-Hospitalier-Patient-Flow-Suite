@@ -10,6 +10,7 @@ pub mod hygiene;
 pub mod import;
 pub mod materiel;
 pub mod patients;
+pub mod plan_blanc;
 pub mod providers;
 pub mod repas;
 pub mod requests;
@@ -227,6 +228,10 @@ pub fn router(state: AppState) -> Router {
         .nest("/api/transports", transports::routes())
         .nest("/api/services", services::routes())
         .nest("/api/visites", visites::routes())
+        // The surge plan nests its own id into every route below `/activate`,
+        // so nothing here can be a bare `/recalls/{id}` — that would collide
+        // with `/{id}/lift` at the same depth.
+        .nest("/api/plan-blanc", plan_blanc::routes())
         .nest("/api/admin", admin::routes())
         .nest("/api/admin", settings::admin_routes())
         // Both must sit above the /api/{*rest} catch-all below, or every

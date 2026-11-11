@@ -66,13 +66,27 @@ function walk(dir, acc = []) {
  */
 const CALL = /(?:^|[^\w$.])(?:i18n\.)?t\(\s*(['"`])((?:\\.|(?!\1)[^\\])*)\1/g;
 
+/**
+ * Whether a key resolves in a locale tree.
+ *
+ * A count-bearing key is accepted when the locale carries the `_one` /
+ * `_other` pair rather than a bare base key, because that is what i18next
+ * itself resolves at runtime. Without this, correct French — « 1 lit ouvert »
+ * next to « 3 lits ouverts » — reads as a missing translation, and the
+ * tempting fix is to delete the singular. That is how « 1 chambres agrandies »
+ * gets into a hospital's printed crisis report.
+ */
 function resolveKey(tree, key) {
+  const parts = key.split('.');
+  const leaf = parts.pop();
   let node = tree;
-  for (const part of key.split('.')) {
+  for (const part of parts) {
     if (node === null || typeof node !== 'object' || !(part in node)) return false;
     node = node[part];
   }
-  return true;
+  if (node === null || typeof node !== 'object') return false;
+  if (leaf in node) return true;
+  return `${leaf}_one` in node && `${leaf}_other` in node;
 }
 
 function isObject(tree, key) {

@@ -1305,3 +1305,206 @@ export interface Lobby {
   units: UnitOpen[];
   total_inside: number;
 }
+
+// ---------------------------------------------------------------------------
+// Plan Blanc / surge
+// ---------------------------------------------------------------------------
+
+/**
+ * A plan blanc is an event with a start, an owner and an end — not a view.
+ * `beds_opened` against `beds_live` is what the lift has already undone.
+ */
+export interface PbActivation {
+  id: string;
+  status: 'active' | 'lifted';
+  trigger_reason: string;
+  triggered_by: string | null;
+  triggered_by_name: string | null;
+  triggered_at: string;
+  lifted_by: string | null;
+  lifted_by_name: string | null;
+  lifted_at: string | null;
+  lift_reason: string | null;
+  beds_opened: number;
+  beds_live: number;
+  recalls_total: number;
+  recalls_acknowledged: number;
+}
+
+/** One room's surge potential, split by what it costs to use. */
+export interface PbRoomSupply {
+  room_id: string;
+  room_label: string;
+  unit_id: string;
+  unit_name: string;
+  capacity: number;
+  bed_rows: number;
+  /** Beds that fit without touching the room's stated capacity. */
+  headroom: number;
+  /** Beds that fit only by re-describing the room. */
+  convertible: number;
+  reactivatable: number;
+}
+
+export interface PbUnitSupply {
+  unit_id: string;
+  unit_name: string;
+  active_beds: number;
+  free_beds: number;
+  headroom: number;
+  convertible: number;
+  reactivatable: number;
+}
+
+export interface PbSupply {
+  units: PbUnitSupply[];
+  rooms: PbRoomSupply[];
+  total_headroom: number;
+  total_convertible: number;
+  total_reactivatable: number;
+}
+
+export interface PbOpenedBed {
+  bed_id: string;
+  label: string;
+  room_label: string;
+  unit_name: string;
+  source: 'headroom' | 'open_space' | 'reactivated' | 'moved' | 'delestage';
+}
+
+export interface PbExpandedRoom {
+  room_id: string;
+  room_label: string;
+  previous_capacity: number;
+  raised_to: number;
+}
+
+/** What an open request actually did. Refusals are per item, not all-or-nothing. */
+export interface PbOpenReport {
+  opened: PbOpenedBed[];
+  expanded: PbExpandedRoom[];
+  reactivated: PbOpenedBed[];
+  refused: string[];
+}
+
+/**
+ * What the lift did, and — the part that matters — what it could not.
+ * A `held` bed is one with a patient in it: reported, never forced.
+ */
+export interface PbLiftReport {
+  activation_id: string;
+  removed: number;
+  retired: number;
+  restored: number;
+  left: number;
+  held: number;
+  held_detail: string[];
+  capacity_restored: number;
+  capacity_blocked: string[];
+}
+
+export interface PbUnitCapacity {
+  unit_id: string;
+  unit_name: string;
+  target_free: number;
+  target_take: number;
+  surge_total: number;
+  surge_free: number;
+  surge_occupied: number;
+  surge_unavailable: number;
+  /** Opened by this activation, no longer a live bed. */
+  surge_gone: number;
+  unit_beds: number;
+  unit_free: number;
+}
+
+export interface PbExpansion {
+  room_id: string;
+  room_label: string;
+  previous_capacity: number;
+  raised_to: number;
+  current_capacity: number;
+  restored: boolean;
+}
+
+export interface PbCapacity {
+  activation_id: string;
+  at: string;
+  units: PbUnitCapacity[];
+  total_surge: number;
+  total_surge_free: number;
+  total_unit_beds: number;
+  total_unit_free: number;
+  expansions: PbExpansion[];
+}
+
+/**
+ * A surge bed as recorded. `bed_id` goes null once the bed is removed at
+ * lift; `bed_label` stays, because the record has to outlive the bed.
+ */
+export interface PbOpenedBedRow {
+  id: string;
+  bed_id: string | null;
+  bed_label: string;
+  source: 'headroom' | 'open_space' | 'reactivated' | 'moved' | 'delestage';
+  opened_at: string;
+  closed_at: string | null;
+  closed_as: 'removed' | 'retired' | 'restored' | 'left' | 'held' | null;
+  unit_id: string | null;
+  unit_name: string | null;
+  room_label: string | null;
+  is_active: boolean | null;
+  state: string | null;
+}
+
+/**
+ * A délestage undertaking. A promise, not a state: never reconciled
+ * against actual discharges.
+ */
+export interface PbTarget {
+  id: string;
+  unit_id: string;
+  unit_name: string;
+  free_beds: number;
+  take_beds: number;
+  declared_by_name: string | null;
+  declared_at: string;
+  note: string | null;
+}
+
+export type PbRecallStatus = 'to_call' | 'called' | 'acknowledged' | 'unreachable' | 'declined';
+
+/**
+ * Nominative recall. A name, a free-text role, and when they say they can be
+ * here. No contract, hours, rate, astreinte or replacement planning.
+ */
+export interface PbRecall {
+  id: string;
+  full_name: string;
+  role_label: string;
+  contact: string | null;
+  status: PbRecallStatus;
+  expected_at: string | null;
+  acknowledged_at: string | null;
+  note: string | null;
+  called_by_name: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface PbDelegation {
+  id: string;
+  from_name: string | null;
+  to_name: string;
+  scope: string;
+  since: string;
+  until_at: string | null;
+  note: string | null;
+}
+
+export interface PbJournalEntry {
+  id: string;
+  entry_at: string;
+  written_by_name: string | null;
+  text: string;
+}

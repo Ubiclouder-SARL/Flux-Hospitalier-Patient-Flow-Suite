@@ -1928,7 +1928,11 @@ struct BedView {
 /// Past Z the letters run out and numbers take over. A twenty-seven-bed room
 /// is not a thing that happens; a function that panics on one is a thing
 /// somebody could write.
-fn bed_label(room_label: &str, capacity: i16, index: i64) -> String {
+///
+/// Shared with the plan blanc module, which lays surge beds into rooms that
+/// already have beds in them. Two rules for what a bed is called means two
+/// chances for a surge bed to arrive with a label the ward cannot place.
+pub(crate) fn bed_label(room_label: &str, capacity: i16, index: i64) -> String {
     if capacity <= 1 && index == 0 {
         return room_label.to_string();
     }

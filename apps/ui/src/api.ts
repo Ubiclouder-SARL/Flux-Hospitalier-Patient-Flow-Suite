@@ -33,6 +33,16 @@ import type {
   ProviderView,
   Policy,
   PolicyView,
+  PbActivation,
+  PbCapacity,
+  PbDelegation,
+  PbJournalEntry,
+  PbLiftReport,
+  PbOpenReport,
+  PbOpenedBedRow,
+  PbRecall,
+  PbSupply,
+  PbTarget,
   PoolLine,
   PoolUnit,
   RoomType,
@@ -416,6 +426,134 @@ export const api = {
 
     kitchen: (params: { date?: string; meal?: string; unit?: string } = {}) =>
       request<KitchenUnit[]>(`/api/repas/kitchen${qs(params)}`),
+  },
+
+  /**
+   * Plan Blanc — the surge plan.
+   *
+   * Every route below the activation carries its id, so nothing here can act
+   * on "the current surge" by accident: you have to say which one. Reads are
+   * open to anyone the module is granted to; the writes that change capacity
+   * need the `crisis_manager` role and come back 403 with the caller's own
+   * role named if they do not have it.
+   */
+  planblanc: {
+    /** The running activation, or null when there is none. */
+    current: () => request<PbActivation | null>('/api/plan-blanc/current'),
+
+    /**
+     * Recent activations, newest first. Without this the capacity, recall
+     * and journal screens go blank the moment the crisis is lifted, which
+     * is exactly when somebody wants to read them.
+     */
+    activations: (limit?: number) =>
+      request<PbActivation[]>(`/api/plan-blanc/activations${qs({ limit })}`),
+
+    /** Where surge beds could come from, before deciding to open any. */
+    supply: (params: { unit?: string } = {}) =>
+      request<PbSupply>(`/api/plan-blanc/supply${qs(params)}`),
+
+    /** Trigger the plan, optionally standing beds up in the same breath. */
+    activate: (body: {
+      reason: string;
+      open?: {
+        rooms?: { room_id: string; beds: number; convert?: boolean }[];
+        reactivate?: string[];
+      };
+    }) =>
+      request<{ activation: PbActivation; report: PbOpenReport }>('/api/plan-blanc/activate', {
+        method: 'POST',
+        body: JSON.stringify(body),
+      }),
+
+    /** End it, undoing exactly what this activation did. */
+    lift: (id: string, reason: string) =>
+      request<PbLiftReport>(`/api/plan-blanc/${id}/lift`, {
+        method: 'POST',
+        body: JSON.stringify({ reason }),
+      }),
+
+    capacity: (id: string) => request<PbCapacity>(`/api/plan-blanc/${id}/capacity`),
+    beds: (id: string) => request<PbOpenedBedRow[]>(`/api/plan-blanc/${id}/beds`),
+    openBeds: (
+      id: string,
+      body: {
+        rooms?: { room_id: string; beds: number; convert?: boolean }[];
+        reactivate?: string[];
+      },
+    ) =>
+      request<PbOpenReport>(`/api/plan-blanc/${id}/beds`, {
+        method: 'POST',
+        body: JSON.stringify(body),
+      }),
+    closeBed: (id: string, bedId: string) =>
+      request<{ ok: boolean; closed_as: string }>(`/api/plan-blanc/${id}/beds/${bedId}/close`, {
+        method: 'POST',
+      }),
+
+    targets: (id: string) => request<PbTarget[]>(`/api/plan-blanc/${id}/targets`),
+    setTarget: (
+      id: string,
+      body: { unit_id: string; free_beds: number; take_beds: number; note?: string | null },
+    ) => request<PbTarget>(`/api/plan-blanc/${id}/targets`, {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+
+    recalls: (id: string) => request<PbRecall[]>(`/api/plan-blanc/${id}/recalls`),
+    addRecall: (
+      id: string,
+      body: {
+        full_name: string;
+        role_label?: string;
+        contact?: string | null;
+        note?: string | null;
+      },
+    ) =>
+      request<PbRecall>(`/api/plan-blanc/${id}/recalls`, {
+        method: 'POST',
+        body: JSON.stringify(body),
+      }),
+    patchRecall: (
+      id: string,
+      recallId: string,
+      body: {
+        full_name?: string;
+        role_label?: string | null;
+        contact?: string | null;
+        status?: string;
+        expected_at?: string | null;
+        note?: string | null;
+      },
+    ) =>
+      request<PbRecall>(`/api/plan-blanc/${id}/recalls/${recallId}`, {
+        method: 'PATCH',
+        body: JSON.stringify(body),
+      }),
+
+    delegations: (id: string) => request<PbDelegation[]>(`/api/plan-blanc/${id}/delegations`),
+    addDelegation: (
+      id: string,
+      body: {
+        to_name: string;
+        scope: string;
+        until_at?: string | null;
+        to_user?: string | null;
+        note?: string | null;
+      },
+    ) =>
+      request<PbDelegation>(`/api/plan-blanc/${id}/delegations`, {
+        method: 'POST',
+        body: JSON.stringify(body),
+      }),
+
+    journal: (id: string, limit?: number) =>
+      request<PbJournalEntry[]>(`/api/plan-blanc/${id}/journal${qs({ limit })}`),
+    addJournal: (id: string, text: string) =>
+      request<PbJournalEntry>(`/api/plan-blanc/${id}/journal`, {
+        method: 'POST',
+        body: JSON.stringify({ text }),
+      }),
   },
 
   transports: {

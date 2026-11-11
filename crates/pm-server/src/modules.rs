@@ -28,9 +28,19 @@
 //!
 //! ## What is *not* a module
 //!
-//! Capacité / Prévision is a view over Lits and Planning, not a module: it owns
-//! no tables and no topics of its own. When it is built it arrives as a nav item
-//! inside the Lits module, which is exactly what the plan asks for.
+//! Capacité / Prévision is a view over Lits and Planning, not a module: it
+//! owns no tables and no topics of its own. When it is built it arrives as a
+//! nav item inside the Lits module, which is exactly what the plan asks for,
+//! and `/lits/forecast` is that item.
+//!
+//! Plan blanc is a different thing wearing a similar word. Prévision answers
+//! "what will occupancy look like on Thursday" — a projection over data that
+//! already exists, with nothing to own. A plan blanc is an *event*: someone
+//! decides, beds go out, people are called, and it ends. It has a start, an
+//! owner, an end, and seven tables of consequences, so it declares itself
+//! here. The two are neighbours in conversation and not the same kind of
+//! object; folding the event into the forecast view would leave the crisis
+//! with nowhere to record who triggered it.
 //!
 //! `require` and `home_for` are the gate every Phase-C handler will call. They
 //! have no caller yet — there is no Phase-C handler — so the dead-code lint is
@@ -62,6 +72,7 @@ pub mod topics {
     pub const HOUSEKEEPING: &str = "housekeeping.";
     pub const ASSET: &str = "asset.";
     pub const VISIT: &str = "visit.";
+    pub const PLANBLANC: &str = "planblanc.";
 
     /// Cross-cutting: published by the platform, read by every module.
     pub const CONFIG: &str = "config.";
@@ -282,8 +293,41 @@ static VISITES: ModuleDef = ModuleDef {
     ],
 };
 
+/// The surge plan. Declared like everything else; nothing in the core knows
+/// what a plan blanc is beyond this entry.
+///
+/// The nav is deliberately short. The surge beds themselves are ordinary
+/// `beds` rows, so they show up on the Lits cockpit without a screen of
+/// their own — this module owns the *event*, not the tiles.
+static PLAN_BLANC: ModuleDef = ModuleDef {
+    id: "plan-blanc",
+    label_key: "module.planBlanc",
+    icon: "shield",
+    default_path: "/plan-blanc/declenchement",
+    wall_path: Some("/wall/plan-blanc"),
+    event_topics: &[topics::PLANBLANC],
+    min_role: Role::Viewer,
+    grant_required: true,
+    available: true,
+    nav: &[
+        nav("/plan-blanc/declenchement", "nav.pbTrigger", "shield", Role::UnitCoordinator),
+        nav("/plan-blanc/capacite", "nav.pbCapacity", "bed", Role::Viewer),
+        nav("/plan-blanc/rappels", "nav.pbRecalls", "users", Role::Viewer),
+        nav("/plan-blanc/journal", "nav.pbJournal", "calendar-long", Role::Viewer),
+    ],
+};
+
 /// The suite, in the order it should be presented.
-static MODULES: &[&ModuleDef] = &[&LITS, &REPAS, &TRANSPORTS, &SERVICES, &HYGIENE, &MATERIEL, &VISITES];
+static MODULES: &[&ModuleDef] = &[
+    &LITS,
+    &REPAS,
+    &TRANSPORTS,
+    &SERVICES,
+    &HYGIENE,
+    &MATERIEL,
+    &VISITES,
+    &PLAN_BLANC,
+];
 
 pub fn modules() -> impl Iterator<Item = &'static ModuleDef> {
     MODULES.iter().copied()

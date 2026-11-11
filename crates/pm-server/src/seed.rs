@@ -540,7 +540,7 @@ fn pole_name(pole: &str) -> &'static str {
 /// The last four are the trades. They sit at the bottom of the base ladder on
 /// purpose: a cook should read the ward board to know where the beds are, and
 /// nothing more. What opens their own module is the grant below, not the ladder.
-const USERS: [(&str, &str, &str, &str, &[&str]); 12] = [
+const USERS: [(&str, &str, &str, &str, &[&str]); 14] = [
     ("admin", "Admin", "admin-libre-2026", "admin", &[]),
     ("lit-manager", "Lit Manager", "beds-libre-2026", "bed_manager", &[]),
     ("car-coord", "Carla (Cardio)", "coordinator-libre-2026", "unit_coordinator", &["CAR", "MED"]),
@@ -553,6 +553,16 @@ const USERS: [(&str, &str, &str, &str, &[&str]); 12] = [
     ("reception", "Accueil / Reception", "accueil-libre-2026", "viewer", &[]),
     ("tech", "Atelier Technique", "technique-libre-2026", "viewer", &[]),
     ("svc", "Services Hospitaliers", "services-libre-2026", "viewer", &[]),
+    // Hospital-wide on purpose. A crisis does not respect a ward boundary, and
+    // a coordinator scoped to one unit who needs to trigger the plan for the
+    // whole building would find the button and not be able to press it.
+    ("crisis", "Cellule de crise", "crise-libre-2026", "unit_coordinator", &[]),
+    // The other half of the split inside the module: granted the module, but
+    // not the `crisis_manager` role. This account can work the phone list and
+    // read the surge, and cannot stand up a single bed. Without it the
+    // read/write split is a claim in a comment rather than something a person
+    // can log in and see.
+    ("recall", "Standard de rappel", "rappel-libre-2026", "viewer", &[]),
 ];
 
 /// (username, module id, module role, unit scope codes)
@@ -561,13 +571,19 @@ const USERS: [(&str, &str, &str, &str, &[&str]); 12] = [
 /// Every module these point at is now built, so a grant is the difference
 /// between a cook seeing the kitchen and a cook seeing a locked door — the
 /// base ladder no longer decides it.
-const MODULE_GRANTS: [(&str, &str, &str, &[&str]); 6] = [
+const MODULE_GRANTS: [(&str, &str, &str, &[&str]); 8] = [
     ("catering", "repas", "catering", &[]),
     ("cleaning", "hygiene", "housekeeping", &["PED", "GER"]),
     ("driver", "transports", "crew", &[]),
     ("reception", "visites", "reception", &[]),
     ("tech", "materiel", "technician", &[]),
     ("svc", "services", "service_provider", &[]),
+    // The role string is load-bearing, not decorative: the write paths check
+    // it by name rather than checking that a grant exists, so that someone
+    // granted the module to work the recall list cannot stand up forty beds.
+    ("crisis", "plan-blanc", "crisis_manager", &[]),
+    // Same module, different role, and the difference is the whole point.
+    ("recall", "plan-blanc", "recall_worker", &[]),
 ];
 
 /// One line of the demo-account printout.
