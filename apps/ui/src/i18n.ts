@@ -622,6 +622,14 @@ const fr = {
         selectPatient: 'Sélectionner {{name}}',
         noMenu: 'Pas de menu',
         noMenuHint: 'Aucun menu défini pour cette unité et ce repas — le standard sera servi.',
+        bulkNoOption: '— aucun choix commun à tous les services sélectionnés —',
+        bulkApplyBlocked:
+          'Aucun régime n’est servi par tous les services sélectionnés. Appliquez le choix ligne par ligne, ou complétez les menus.',
+        bulkNoMenuUnits:
+          'Aucun menu pour {{meal}} dans : {{units}}. À créer dans l’onglet Menus pour que la liste des choix s’ouvre.',
+        bulkRegimeExcluded: '{{regime}} exclu : non servi dans {{units}}.',
+        bulkRejected:
+          '{{count}} ligne(s) refusée(s) — le menu du service ne propose pas ce régime : {{reasons}}',
         companionHint:
           'Un accompagnant dort dans la chambre : un plateau de plus est déduit du séjour.',
         companionMeal: 'Plateau accompagnant',
@@ -2161,6 +2169,13 @@ const en: typeof fr = {
         selectPatient: 'Select {{name}}',
         noMenu: 'No menu',
         noMenuHint: 'No menu set for this unit and meal — the standard will be served.',
+        bulkNoOption: '— no choice common to every selected ward —',
+        bulkApplyBlocked:
+          'No regime is served by every selected ward. Apply the choice row by row, or complete the menus.',
+        bulkNoMenuUnits:
+          'No menu for {{meal}} in: {{units}}. Create one in the Menus tab to open the choice list.',
+        bulkRegimeExcluded: '{{regime}} excluded: not served in {{units}}.',
+        bulkRejected: '{{count}} row(s) rejected — the ward’s menu does not offer this regime: {{reasons}}',
         companionHint: 'A companion sleeps in this room: one extra tray is derived from the stay.',
         companionMeal: 'Companion tray',
         notePlaceholder: 'Regime, allergies...',
@@ -3695,6 +3710,14 @@ const de: typeof fr = {
         selectPatient: '{{name}} auswählen',
         noMenu: 'Kein Menü',
         noMenuHint: 'Für diese Einheit und diese Mahlzeit ist kein Menü definiert — Standard wird serviert.',
+        bulkNoOption: '— keine Auswahl, die alle Stationen gemeinsam anbieten —',
+        bulkApplyBlocked:
+          'Keine Kostform wird von allen ausgewählten Stationen serviert. Wählen Sie zeilenweise, oder ergänzen Sie die Menüs.',
+        bulkNoMenuUnits:
+          'Kein Menü für {{meal}} in: {{units}}. Im Reiter Menüs anlegen, damit sich die Auswahl öffnet.',
+        bulkRegimeExcluded: '{{regime}} ausgeschlossen: wird in {{units}} nicht serviert.',
+        bulkRejected:
+          '{{count}} Zeile(n) abgelehnt — das Menü der Station bietet diese Kostform nicht: {{reasons}}',
         companionHint:
           'Ein Begleiter übernachtet im Zimmer: ein Tablett wird aus dem Aufenthalt abgeleitet.',
         companionMeal: 'Begleiter-Tablett',

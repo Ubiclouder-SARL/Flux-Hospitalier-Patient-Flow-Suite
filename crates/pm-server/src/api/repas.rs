@@ -335,6 +335,109 @@ pub struct CreateOrder {
     pub companion: Option<bool>,
 }
 
+// ---------------------------------------------------------------------------
+// Menu resolution — shared by both order paths
+// ---------------------------------------------------------------------------
+
+/// What one unit actually serves for one day and one meal.
+struct UnitMenu {
+    id: Uuid,
+    unit_name: String,
+    options: Vec<String>,
+}
+
+/// The active menu for a unit/day/meal, with the regime codes on it.
+///
+/// Retired menus are excluded, matching `list_menus`: the screen that shows a
+/// ward's menus and the check that guards its orders have to agree on what
+/// counts, or a menu goes invisible on one side while still binding on the other.
+async fn unit_menu(
+    pool: &sqlx::PgPool,
+    unit_id: Uuid,
+    day: NaiveDate,
+    meal: &str,
+) -> ApiResult<Option<UnitMenu>> {
+    let row: Option<(Uuid, String, serde_json::Value)> = sqlx::query_as(
+        "SELECT m.id, u.name, m.options
+           FROM meal_menus m
+           JOIN units u ON u.id = m.unit_id
+          WHERE m.unit_id = $1 AND m.menu_date = $2 AND m.meal = $3 AND m.is_active
+          LIMIT 1",
+    )
+    .bind(unit_id)
+    .bind(day)
+    .bind(meal)
+    .fetch_optional(pool)
+    .await?;
+
+    let Some((id, unit_name, options)) = row else {
+        return Ok(None);
+    };
+
+    let codes: Vec<String> = options
+        .as_array()
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|o| o.get("code").and_then(|c| c.as_str()).map(str::to_owned))
+                .collect()
+        })
+        .unwrap_or_default();
+
+    Ok(Some(UnitMenu {
+        id,
+        unit_name,
+        options: codes,
+    }))
+}
+
+/// Resolve which menu an order belongs to, and check the regime against it.
+///
+/// Both `create_order` and `create_orders_bulk` come through here. The client's
+/// choice list is a convenience, not a guarantee: a batch spanning wards shows
+/// the union of what each of them offers, and writing that union onto every row
+/// would put a regime on a ward that does not serve it. The server resolves
+/// against each row's own unit.
+///
+/// An absent or empty choice is not an error — it means "no explicit regime",
+/// and the kitchen serves the menu's standard. That is what the per-row
+/// "Pas de menu" chip already promises.
+///
+/// Returns the menu id to store. `None` means the ward has no menu for this
+/// meal, which is legal only when no regime was asked for.
+async fn resolve_order_menu(
+    pool: &sqlx::PgPool,
+    unit_id: Uuid,
+    day: NaiveDate,
+    meal: &str,
+    option_code: Option<&str>,
+) -> ApiResult<Option<Uuid>> {
+    let menu = unit_menu(pool, unit_id, day, meal).await?;
+
+    let Some(chosen) = option_code.filter(|c| !c.is_empty()) else {
+        return Ok(menu.map(|m| m.id));
+    };
+
+    let Some(menu) = menu else {
+        return Err(ApiError::Blocked(
+            "menu_unavailable",
+            format!("this unit has no menu for {meal} on {day}, so `{chosen}` cannot be ordered"),
+        ));
+    };
+
+    if !menu.options.iter().any(|c| c == chosen) {
+        let offered = menu.options.join(", ");
+        let unit = &menu.unit_name;
+        return Err(ApiError::Blocked(
+            "menu_option_unavailable",
+            format!(
+                "`{chosen}` is not on the {meal} menu for {unit}; it serves {offered}"
+            ),
+        ));
+    }
+
+    Ok(Some(menu.id))
+}
+
 async fn create_order(
     State(state): State<AppState>,
     user: AuthUser,
@@ -372,6 +475,20 @@ async fn create_order(
         Companion::normalise(companion_relation.as_deref(), None, companion_overnight).present()
     });
 
+    // The menu is resolved server-side, not taken from the request. The client
+    // used to send `menu_id` from its own lookup, which meant an order could be
+    // pinned to any menu in the hospital and carry a regime that menu never
+    // offered. `body.menu_id` is still accepted on the wire so existing callers
+    // keep working, but it no longer decides anything.
+    let menu_id = resolve_order_menu(
+        &state.pool,
+        unit_id,
+        day,
+        &body.meal,
+        body.option_code.as_deref(),
+    )
+    .await?;
+
     // Re-ordering the same patient/meal is an update, not an error: the ward
     // changes a regime, it does not delete and recreate. That makes the id a
     // moving target, because the conflict path keeps the row that was already
@@ -392,7 +509,7 @@ async fn create_order(
     .bind(unit_id)
     .bind(day)
     .bind(&body.meal)
-    .bind(body.menu_id)
+    .bind(menu_id)
     .bind(body.option_code.clone())
     .bind(body.note.clone())
     .bind(companion)
@@ -445,6 +562,11 @@ pub struct BulkOrder {
 /// batch: a coordinator who selected the visible roster should not lose the
 /// entire action because one row drifted out of scope. The count that comes
 /// back is honest about what landed.
+///
+/// A stay whose own ward does not offer the chosen regime is *rejected*, not
+/// skipped. Those are different failures, and folding one into the other would
+/// hide a missing menu behind an access rule. The reasons come back de-duplicated
+/// so the screen can name the ward and the regime rather than a bare count.
 async fn create_orders_bulk(
     State(state): State<AppState>,
     user: AuthUser,
@@ -468,6 +590,7 @@ async fn create_orders_bulk(
 
     let mut done = 0i64;
     let mut skipped = 0i64;
+    let mut rejected: Vec<String> = Vec::new();
     for stay_id in &body.stay_ids {
         let stay: Option<(Uuid, Uuid, Option<String>, bool)> = sqlx::query_as(
             "SELECT s.patient_id, s.unit_id, s.companion_relation, s.companion_overnight
@@ -502,19 +625,40 @@ async fn create_orders_bulk(
         }
 
         // Same derived-companion rule as the single order: the kitchen must
-        // not form its own opinion about who is sleeping in the room. The
-        // menu is resolved inline so a batch spanning units lands each order
-        // against its own ward's menu for the day.
+        // not form its own opinion about who is sleeping in the room.
         let companion =
             Companion::normalise(companion_relation.as_deref(), None, companion_overnight).present();
+
+        // The menu is resolved per stay, against that stay's own unit — not
+        // against the union of regimes the bulk box offered. A batch spanning
+        // wards shows what any of them can serve; only what this ward serves
+        // may be written here. A stay whose ward does not carry the regime is
+        // rejected and named, rather than written with something the kitchen
+        // will not recognise.
+        let menu_id = match resolve_order_menu(
+            &state.pool,
+            unit_id,
+            day,
+            &body.meal,
+            body.option_code.as_deref(),
+        )
+        .await
+        {
+            Ok(id) => id,
+            Err(ApiError::Blocked(_, reason)) => {
+                // One line per distinct reason: fifty stays in the same ward
+                // refusing the same regime is one fact, not fifty.
+                if !rejected.contains(&reason) {
+                    rejected.push(reason);
+                }
+                continue;
+            }
+            Err(other) => return Err(other),
+        };
         let id: Uuid = sqlx::query_scalar(
             "INSERT INTO meal_orders (id, stay_id, patient_id, unit_id, order_date, meal, menu_id,
                                     option_code, note, companion, status)
-             VALUES ($1,$2,$3,$4,$5,$6,
-                     (SELECT m.id FROM meal_menus m
-                       WHERE m.menu_date = $5 AND m.meal = $6 AND m.unit_id = $4
-                       LIMIT 1),
-                     $7,NULL,$8,'pending')
+             VALUES ($1,$2,$3,$4,$5,$6,$7,$8,NULL,$9,'pending')
              ON CONFLICT (stay_id, order_date, meal)
              DO UPDATE SET option_code = EXCLUDED.option_code,
                           companion = EXCLUDED.companion, menu_id = EXCLUDED.menu_id
@@ -526,6 +670,7 @@ async fn create_orders_bulk(
         .bind(unit_id)
         .bind(day)
         .bind(&body.meal)
+        .bind(menu_id)
         .bind(body.option_code.clone())
         .bind(companion)
         .fetch_one(&state.pool)
@@ -534,7 +679,12 @@ async fn create_orders_bulk(
         done += 1;
     }
 
-    Ok(Json(serde_json::json!({ "done": done, "skipped": skipped })))
+    Ok(Json(serde_json::json!({
+        "done": done,
+        "skipped": skipped,
+        "rejected": rejected.len() as i64,
+        "rejected_reasons": rejected,
+    })))
 }
 
 #[derive(Deserialize)]

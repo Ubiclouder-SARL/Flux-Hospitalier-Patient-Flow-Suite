@@ -697,6 +697,17 @@ const MENU_TEMPLATES: &[(&str, &[&str])] = &[
     ("Potage, pâtes sauce tomate", &["standard", "vegetarian", "pureed"]),
 ];
 
+/// Le souper : le plateau du soir, plus léger que le déjeuner.
+///
+/// Kept as its own set rather than folded into the rotation above, so a cook
+/// reading a supper line is not left deciding whether "Boeuf carottes" at 20h
+/// is a mistake. Same aggregation behaviour, plausible content.
+const SUPPER_TEMPLATES: &[(&str, &[&str])] = &[
+    ("Potage, jambon beurre, yaourt", &["standard", "vegetarian"]),
+    ("Omelette, purée, fromage blanc", &["standard", "vegetarian", "pureed"]),
+    ("Salade composée, pain, compote", &["standard", "low_salt"]),
+];
+
 /// (code, label) for the regime options above.
 const MEAL_OPTIONS: &[(&str, &str)] = &[
     ("standard", "Standard"),
@@ -706,7 +717,32 @@ const MEAL_OPTIONS: &[(&str, &str)] = &[
     ("pureed", "Mixé / Pureed"),
 ];
 
-const MEALS: [&str; 3] = ["breakfast", "lunch", "dinner"];
+/// The four meals the domain carries.
+///
+/// This list was three for a long time while `Meal`, the migration's CHECK and
+/// `valid_meal` all carried four. The gap was not cosmetic: `defaultMeal()`
+/// opens the orders screen on `supper` after 19:00, so every evening the ward
+/// found 23 rows reading "Pas de menu" and a bulk choice box that opened onto
+/// nothing. A missing row here is indistinguishable from a broken screen.
+const MEALS: [&str; 4] = ["breakfast", "lunch", "dinner", "supper"];
+
+/// Regimes certain wards always carry, on top of the day's template.
+///
+/// The rotation above deliberately gives every ward the same dish on a given
+/// day so the kitchen can pick up one line for several units. That also made
+/// every unit's *option* list identical, which quietly disabled the one place
+/// that has to reason about differing wards: the bulk order box, where the
+/// intersection of the selected units' regimes equals the union everywhere,
+/// so the exclusion logic never fired on real data.
+///
+/// These extras keep the shared dishes and vary the regimes, which is what a
+/// hospital actually looks like — a geriatric ward that always has mixé on
+/// hand, an oncology ward that carries both.
+const UNIT_EXTRA_OPTIONS: &[(&str, &[&str])] = &[
+    ("GER", &["pureed"]),
+    ("OBST", &["low_salt"]),
+    ("ONCO", &["pureed", "low_salt"]),
+];
 
 async fn seed_menus(pool: &PgPool, report: &mut SeedReport) -> Result<(), String> {
     let units: Vec<(Uuid, String)> = sqlx::query_as("SELECT id, code FROM units ORDER BY code")
@@ -720,13 +756,26 @@ async fn seed_menus(pool: &PgPool, report: &mut SeedReport) -> Result<(), String
         let Some(day) = today.checked_add_days(chrono::Days::new(day_offset as u64)) else {
             continue;
         };
-        for (unit_id, _code) in &units {
+        for (unit_id, code) in &units {
             for (meal_idx, meal) in MEALS.iter().enumerate() {
-                // Rotating on the day keeps a ward's three meals distinct while
+                // Rotating on the day keeps a ward's four meals distinct while
                 // still lining the same dish up across wards for aggregation.
-                let ti = (day_offset as usize + meal_idx) % MENU_TEMPLATES.len();
-                let (title, option_codes) = MENU_TEMPLATES[ti];
-                let options: Vec<serde_json::Value> = option_codes
+                let templates = if *meal == "supper" {
+                    SUPPER_TEMPLATES
+                } else {
+                    MENU_TEMPLATES
+                };
+                let ti = (day_offset as usize + meal_idx) % templates.len();
+                let (title, option_codes) = templates[ti];
+                let mut want: Vec<&str> = option_codes.to_vec();
+                if let Some((_, extras)) = UNIT_EXTRA_OPTIONS.iter().find(|(c, _)| *c == code.as_str()) {
+                    for extra in *extras {
+                        if !want.contains(extra) {
+                            want.push(extra);
+                        }
+                    }
+                }
+                let options: Vec<serde_json::Value> = want
                     .iter()
                     .filter_map(|code| {
                         MEAL_OPTIONS

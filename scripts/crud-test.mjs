@@ -1722,6 +1722,75 @@ async function main() {
     status(await call('catering', 'GET', `/api/repas/kitchen?date=${day(1)}`), 200);
   });
 
+  // The regime an order carries has to be on the menu of the unit that order
+  // belongs to. The bulk box used to offer the union of every selected ward's
+  // regimes, which let one batch write a regime onto a ward that does not
+  // serve it; and the single order bound `menu_id` straight from the request,
+  // so a client could pin an order to any menu in the hospital. Both paths now
+  // resolve against the unit's own menu, through one shared helper.
+  const tight = { date: day(2), meal: 'dinner', unit_id: ctx.unit.id };
+  await it('a menu carrying only standard is published for the guard tests', async () => {
+    const r = await call('catering', 'POST', '/api/repas/menus', {
+      ...tight,
+      title: `${Z} Standard only`,
+      options: [{ code: 'standard', label: 'Standard' }],
+    });
+    status(r, 200);
+  });
+  await it('the regime that IS on the menu is accepted', async () => {
+    const r = await call('catering', 'POST', '/api/repas/orders', {
+      stay_id: ctx.stay,
+      date: tight.date,
+      meal: tight.meal,
+      option_code: 'standard',
+    });
+    status(r, 200);
+  });
+  await it('a single order for a regime the unit does not serve is refused', async () => {
+    const r = await call('catering', 'POST', '/api/repas/orders', {
+      stay_id: ctx.stay,
+      date: tight.date,
+      meal: tight.meal,
+      option_code: 'diabetic',
+    });
+    status(r, 409);
+    assert(
+      r.json.code === 'menu_option_unavailable',
+      `expected a stable code, got ${JSON.stringify(r.json)}`,
+    );
+  });
+  await it('a client-supplied menu_id no longer decides anything', async () => {
+    // A uuid that is no menu at all. It used to go straight into the insert;
+    // the server resolves its own now, so the order simply lands.
+    const r = await call('catering', 'POST', '/api/repas/orders', {
+      stay_id: ctx.stay,
+      date: tight.date,
+      meal: tight.meal,
+      menu_id: '00000000-0000-4000-8000-000000000000',
+      option_code: 'standard',
+    });
+    status(r, 200);
+  });
+  await it('bulk rejects a stay whose ward does not serve the regime', async () => {
+    const r = await call('catering', 'POST', '/api/repas/orders/bulk', {
+      stay_ids: [ctx.stay],
+      date: tight.date,
+      meal: tight.meal,
+      action: 'set',
+      option_code: 'diabetic',
+    });
+    status(r, 200);
+    assert(r.json.rejected >= 1, `expected a rejection, got ${JSON.stringify(r.json)}`);
+    assert(r.json.done === 0, 'a rejected stay must not also count as done');
+    assert((r.json.rejected_reasons || []).length >= 1, 'the rejection must carry a reason');
+  });
+  await it('souper is seeded, so the 19:00 screen is not empty', async () => {
+    const r = await call('catering', 'GET', `/api/repas/menus?date=${day(1)}&meal=supper`);
+    status(r, 200);
+    const rows = Array.isArray(r.json) ? r.json : (r.json?.menus ?? []);
+    assert(rows.length > 0, 'no supper menus were seeded — the evening screen opens dead');
+  });
+
   // =====================================================================
   group('transports');
   await it('create a vehicle', async () => {

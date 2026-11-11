@@ -14,6 +14,11 @@ pub enum ApiError {
     Forbidden(String),
     NotFound(String),
     Conflict(String),
+    /// A well-formed request refused by a rule the caller can act on. Unlike the
+    /// variants above, the code is chosen by the call site rather than fixed per
+    /// variant, so the client can localise the reason and point at what would
+    /// unblock it instead of pattern-matching prose.
+    Blocked(&'static str, String),
     Internal(String),
 }
 
@@ -31,6 +36,7 @@ impl ApiError {
             ApiError::Forbidden(_) => "forbidden",
             ApiError::NotFound(_) => "not_found",
             ApiError::Conflict(_) => "conflict",
+            ApiError::Blocked(code, _) => *code,
             ApiError::Internal(_) => "internal",
         }
     }
@@ -42,6 +48,7 @@ impl ApiError {
             | ApiError::Forbidden(m)
             | ApiError::NotFound(m)
             | ApiError::Conflict(m)
+            | ApiError::Blocked(_, m)
             | ApiError::Internal(m) => m,
         }
     }
@@ -68,6 +75,7 @@ impl IntoResponse for ApiError {
             ApiError::Forbidden(_) => StatusCode::FORBIDDEN,
             ApiError::NotFound(_) => StatusCode::NOT_FOUND,
             ApiError::Conflict(_) => StatusCode::CONFLICT,
+            ApiError::Blocked(_, _) => StatusCode::CONFLICT,
             ApiError::Internal(_) => StatusCode::INTERNAL_SERVER_ERROR,
         };
 

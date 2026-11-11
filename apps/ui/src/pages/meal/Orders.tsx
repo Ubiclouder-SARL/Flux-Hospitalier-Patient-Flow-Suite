@@ -18,7 +18,7 @@ import { useLive } from '../../hooks/useLive';
 import { liveMatcher } from '../../modules';
 import { Icon } from '../../components/Icon';
 import { MEALS, defaultMeal, hospitalClock } from './shared';
-import type { Bootstrap, Cockpit, Meal, MealMenu, MealOrder, StayView } from '../../types';
+import type { Bootstrap, Cockpit, Meal, MealMenu, MealOrder, MenuOption, StayView } from '../../types';
 import { FilterBar } from '../../components/FilterBar';
 import { SummaryStrip } from '../../components/SummaryStrip';
 import { ScopePicker, unitInScope } from '../../components/ScopePicker';
@@ -217,19 +217,91 @@ export function MealOrdersPage({ boot }: Props) {
     });
   }
 
-  // The bulk choice list is the union of the options across the selected
-  // patients' menus, so a batch spanning units still offers every regime any
-  // of them can actually be served.
-  const bulkOptions = useMemo(() => {
-    const byCode = new Map<string, string>();
-    for (const s of visible) {
-      if (!selected.has(s.id)) continue;
-      for (const opt of menuFor(s.unit_id)?.options ?? []) {
-        if (!byCode.has(opt.code)) byCode.set(opt.code, opt.label);
-      }
+  /**
+   * The bulk choice box, as the intersection of what every selected unit
+   * actually serves — not the union.
+   *
+   * The union was the original behaviour, and it is what made the box unsafe:
+   * a batch spanning two wards offered a regime only one of them serves, and
+   * applying it wrote that regime onto both. Restricting the box to what is
+   * common means anything it shows can be applied to every selected row.
+   *
+   * What gets left out is named rather than silently dropped. "Végétarien is
+   * not served in USLD" and "the box is empty and I cannot tell why" are very
+   * different things to a coordinator at 19:00, and only the second one looks
+   * like a broken screen.
+   */
+  const bulkChoice = useMemo(() => {
+    const none = {
+      options: [] as MenuOption[],
+      unitsWithoutMenu: [] as string[],
+      excluded: [] as { code: string; label: string; missingIn: string[] }[],
+    };
+    const picked = visible.filter((s) => selected.has(s.id));
+    if (picked.length === 0) return none;
+
+    // The intersection is over units, not rows: twenty patients in one ward
+    // share one menu and must not weigh twenty times against it.
+    const byUnit = new Map<string, { name: string; menu?: MealMenu }>();
+    for (const s of picked) {
+      if (byUnit.has(s.unit_id)) continue;
+      const menu = menuFor(s.unit_id);
+      byUnit.set(s.unit_id, {
+        name: menu?.unit_name ?? beds.get(s.bed_id)?.unit ?? s.unit_id,
+        menu,
+      });
     }
-    return [...byCode.entries()].map(([code, label]) => ({ code, label }));
-  }, [visible, selected, menuFor]);
+
+    const unitsWithoutMenu = [...byUnit.values()]
+      .filter((u) => !u.menu || u.menu.options.length === 0)
+      .map((u) => u.name);
+    // A unit with no menu offers nothing, and it must not get to vote for a
+    // regime either: the server refuses any explicit regime on a ward that has
+    // no menu for the meal. Dropping those units before intersecting is what
+    // would let the box offer something the button then fails on, so they stay
+    // in the set and count as missing every code.
+    const entries = [...byUnit.values()];
+    const options: MenuOption[] = [];
+    const excluded: { code: string; label: string; missingIn: string[] }[] = [];
+    const codes = [
+      ...new Set(entries.flatMap((u) => (u.menu?.options ?? []).map((o) => o.code))),
+    ];
+
+    for (const code of codes) {
+      const carriers = entries.filter((u) =>
+        (u.menu?.options ?? []).some((o) => o.code === code),
+      );
+      const missingIn = entries.filter((u) => !carriers.includes(u)).map((u) => u.name);
+      // The same code can carry a slightly different label ward to ward. Take
+      // the most common one, alphabetically on a tie, so the box is stable
+      // rather than depending on which unit the loop happened to reach first.
+      const labels = carriers.flatMap((u) =>
+        (u.menu?.options ?? []).filter((o) => o.code === code).map((o) => o.label),
+      );
+      const label = [...new Set(labels)].sort((a, b) => {
+        const byCount = labels.filter((l) => l === b).length - labels.filter((l) => l === a).length;
+        return byCount !== 0 ? byCount : a.localeCompare(b);
+      })[0];
+      if (missingIn.length === 0) options.push({ code, label });
+      else excluded.push({ code, label, missingIn });
+    }
+
+    return { options, unitsWithoutMenu, excluded };
+  }, [visible, selected, menuFor, beds]);
+
+  // Keep the box's value inside what it actually offers. Without this, changing
+  // the selection can leave `bulkOption` pointing at a regime that just dropped
+  // out of the intersection: the box renders blank while still holding a value
+  // that would be sent.
+  useEffect(() => {
+    if (bulkChoice.options.length === 0) {
+      if (bulkOption !== '') setBulkOption('');
+      return;
+    }
+    if (!bulkChoice.options.some((o) => o.code === bulkOption)) {
+      setBulkOption(bulkChoice.options[0].code);
+    }
+  }, [bulkChoice, bulkOption]);
 
   async function bulkApply() {
     if (selected.size === 0) return;
@@ -242,9 +314,22 @@ export function MealOrdersPage({ boot }: Props) {
         action: 'set',
         option_code: bulkOption || null,
       });
-      setNote(t('meal.orders.bulkApplied', { count: res.done }));
+      // A rejection means the menus moved between loading this screen and
+      // pressing the button — the box only offers what every selected ward
+      // serves. Say so, and keep the reason visible rather than burying it
+      // under a success note.
+      if (res.rejected > 0) {
+        setError(
+          t('meal.orders.bulkRejected', {
+            count: res.rejected,
+            reasons: res.rejected_reasons.join(' '),
+          }),
+        );
+      } else {
+        setError(null);
+      }
+      if (res.done > 0) setNote(t('meal.orders.bulkApplied', { count: res.done }));
       setSelected(new Set());
-      setError(null);
       await load();
     } catch (e) {
       setError(String(e));
@@ -353,18 +438,28 @@ export function MealOrdersPage({ boot }: Props) {
             <select
               id="bulk-option"
               value={bulkOption}
+              disabled={bulkBusy || bulkChoice.options.length === 0}
               onChange={(e) => setBulkOption(e.target.value)}
             >
-              {bulkOptions.map((opt) => (
-                <option key={opt.code} value={opt.code}>
-                  {opt.label}
-                </option>
-              ))}
+              {bulkChoice.options.length === 0 ? (
+                <option value="">{t('meal.orders.bulkNoOption')}</option>
+              ) : (
+                bulkChoice.options.map((opt) => (
+                  <option key={opt.code} value={opt.code}>
+                    {opt.label}
+                  </option>
+                ))
+              )}
             </select>
           </div>
           <button
             className="primary"
-            disabled={bulkBusy || bulkOptions.length === 0}
+            disabled={bulkBusy || bulkChoice.options.length === 0}
+            title={
+              bulkChoice.options.length === 0
+                ? t('meal.orders.bulkApplyBlocked')
+                : undefined
+            }
             onClick={() => void bulkApply()}
           >
             {t('meal.orders.bulkApply', { count: selected.size })}
@@ -375,6 +470,29 @@ export function MealOrdersPage({ boot }: Props) {
           <button className="ghost" disabled={bulkBusy} onClick={() => setSelected(new Set())}>
             {t('meal.orders.clearSelection')}
           </button>
+          {/* A blank box reads as a broken control. These say what is missing and
+              where to fix it, so an empty choice list is a fact about the menus
+              rather than a fault in the screen. */}
+          {bulkChoice.unitsWithoutMenu.length > 0 && (
+            <p className="bulk-hint warn" role="status">
+              {t('meal.orders.bulkNoMenuUnits', {
+                units: bulkChoice.unitsWithoutMenu.join(', '),
+                meal: t(`meal.meal.${meal}`),
+              })}
+            </p>
+          )}
+          {bulkChoice.excluded.length > 0 && (
+            <p className="bulk-hint" role="status">
+              {bulkChoice.excluded
+                .map((x) =>
+                  t('meal.orders.bulkRegimeExcluded', {
+                    regime: x.label,
+                    units: x.missingIn.join(', '),
+                  }),
+                )
+                .join(' ')}
+            </p>
+          )}
         </div>
       )}
 

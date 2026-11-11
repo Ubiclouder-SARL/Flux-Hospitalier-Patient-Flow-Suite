@@ -388,7 +388,9 @@ export const api = {
     /**
      * Bulk place/update/cancel the same option for many patients at once.
      * `action` is "set" (default) or "cancel". Stays outside the caller's
-     * units are skipped; the response reports how many landed.
+     * units are skipped; stays whose own ward does not serve the chosen regime
+     * are *rejected* and the reasons come back de-duplicated. Both counts are
+     * reported so the screen can tell "not yours" apart from "not on the menu".
      */
     ordersBulk: (body: {
       stay_ids: string[];
@@ -397,7 +399,12 @@ export const api = {
       action?: 'set' | 'cancel';
       option_code?: string | null;
     }) =>
-      request<{ done: number; skipped: number }>('/api/repas/orders/bulk', {
+      request<{
+        done: number;
+        skipped: number;
+        rejected: number;
+        rejected_reasons: string[];
+      }>('/api/repas/orders/bulk', {
         method: 'POST',
         body: JSON.stringify(body),
       }),
