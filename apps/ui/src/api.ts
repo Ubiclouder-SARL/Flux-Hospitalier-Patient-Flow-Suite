@@ -51,6 +51,8 @@ import type {
   WorkOrder,
   WorkOrderPhoto,
   BedRequest,
+  ProposeResult,
+  RequestBreakdown,
   CatalogItem,
 } from './types';
 
@@ -198,7 +200,12 @@ export const api = {
   createRequest: (body: Record<string, unknown>) =>
     request<BedRequest>('/api/requests', { method: 'POST', body: JSON.stringify(body) }),
   proposeRequest: (id: string, body: Record<string, unknown>) =>
-    request<BedRequest>(`/api/requests/${id}/propose`, { method: 'POST', body: JSON.stringify(body) }),
+    request<ProposeResult>(`/api/requests/${id}/propose`, {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  requestBreakdown: (id: string) =>
+    request<RequestBreakdown>(`/api/requests/${id}/breakdown`),
   acceptRequest: (id: string, proposalId: string) =>
     request<BedRequest>(`/api/requests/${id}/accept`, {
       method: 'POST',

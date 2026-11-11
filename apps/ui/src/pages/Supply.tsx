@@ -100,6 +100,10 @@ export function SupplyPage({ boot }: Props) {
   const beds = data?.beds ?? [];
   const assignable = beds.filter((b) => b.assignable).length;
   const isWindow = !!data?.until;
+  // What the filter is hiding, biggest first. Reported even when the list is
+  // empty, because an empty list with no explanation is the screen's worst
+  // answer: it leaves the user guessing whether to wait or to relax a criterion.
+  const nearMiss = Object.entries(data?.near_miss ?? {}).sort((a, b) => b[1] - a[1]);
 
   return (
     <>
@@ -181,7 +185,26 @@ export function SupplyPage({ boot }: Props) {
 
       <div className="card">
         {beds.length === 0 ? (
-          <div className="empty">{t('supply.noBeds')}</div>
+          <div className="empty">
+            <p>{t('supply.noBeds')}</p>
+            {nearMiss.length > 0 && (
+              <>
+                <p>{t('supply.nearMissLead')}</p>
+                <ul style={{ listStyle: 'none', padding: 0 }}>
+                  {nearMiss.map(([attr, n]) => (
+                    <li key={attr} style={{ marginTop: '0.3rem' }}>
+                      <button onClick={() => toggleAttr(attr)}>
+                        {t('supply.nearMiss', { attr: t(`roomAttr.${attr}`), n })}
+                      </button>
+                    </li>
+                  ))}
+                </ul>
+              </>
+            )}
+            {required.size > 0 && nearMiss.length === 0 && (
+              <p className="muted">{t('supply.noNearMiss')}</p>
+            )}
+          </div>
         ) : (
           <table>
             <thead>

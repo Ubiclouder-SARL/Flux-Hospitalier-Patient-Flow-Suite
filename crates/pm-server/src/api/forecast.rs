@@ -25,6 +25,7 @@ use axum::{Json, Router};
 use chrono::{DateTime, Datelike, NaiveDate, TimeZone, Utc};
 use chrono_tz::Tz;
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 use uuid::Uuid;
 
 use pm_core::availability::{bed_state_at, BedState};
@@ -395,6 +396,12 @@ struct SupplyResponse {
     /// says which one was asked, so a caller cannot mistake one for the other.
     mode: &'static str,
     beds: Vec<SupplyBed>,
+    /// Feature -> how many *assignable* beds this filter alone is hiding.
+    ///
+    /// A room counts against one feature only when that is the single one it
+    /// lacks: dropping one of two missing features brings nothing back, and
+    /// reporting it would promise a bed the ward cannot produce.
+    near_miss: BTreeMap<String, i64>,
 }
 
 #[derive(Serialize)]
@@ -488,6 +495,7 @@ async fn supply(
     let visible = visible_units(&user);
     let window = TimeRange::new(from, until);
 
+    let mut near_miss: BTreeMap<String, i64> = BTreeMap::new();
     let mut beds = Vec::new();
     for bed in snap.beds.values().filter(|b| b.is_active) {
         let Some(room) = snap.rooms.get(&bed.room_id) else {
@@ -514,10 +522,6 @@ async fn supply(
                 continue;
             }
         }
-        if required.iter().any(|a| !a.get(&room.attributes)) {
-            continue;
-        }
-
         let stays = snap.stays_on_bed(bed.id);
         let blocks = snap.blocks_on_bed(bed.id);
         let st = bed_state_at(true, &stays, &blocks, from);
@@ -541,6 +545,22 @@ async fn supply(
                 None => (false, vec!["unknown"]),
             },
         };
+
+        // Which of the requested features this room lacks — counted before the
+        // room is dropped, because the number worth reporting is "dropping
+        // this one filter would bring N *assignable* beds back". A room that
+        // lacks the feature and is occupied anyway brings nothing back, so
+        // counting it would promise a bed the ward cannot produce.
+        let missing: Vec<&Attr> = required
+            .iter()
+            .filter(|a| !a.get(&room.attributes))
+            .collect();
+        if assignable && missing.len() == 1 {
+            *near_miss.entry(missing[0].as_str().to_owned()).or_insert(0) += 1;
+        }
+        if !missing.is_empty() {
+            continue;
+        }
 
         beds.push(SupplyBed {
             bed_id: bed.id,
@@ -574,5 +594,6 @@ async fn supply(
         until,
         mode: if until.is_some() { "window" } else { "instant" },
         beds,
+        near_miss,
     }))
 }

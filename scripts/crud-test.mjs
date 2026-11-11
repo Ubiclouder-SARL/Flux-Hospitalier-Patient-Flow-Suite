@@ -1187,6 +1187,7 @@ async function main() {
     });
     status(r, 200);
     ctx.bedRequest = r.json.id;
+    ctx.zzRequired = ['accessible', 'quiet'];
   });
   await it('an unknown room attribute is refused, not silently stored', async () => {
     const r = await call('coord', 'POST', '/api/requests', {
@@ -1270,6 +1271,103 @@ async function main() {
     const r = await call('viewer', 'GET', '/api/forecast/supply?attrs=teleportation');
     status(r, 400);
     msgHas(r, 'unknown room attribute');
+  });
+
+  await it('an empty supply list says which filter is hiding beds', async () => {
+    const r = await call('viewer', 'GET', '/api/forecast/supply?attrs=bariatric,quiet');
+    status(r, 200);
+    present(r.json.near_miss, 'supply should report what the filter hid');
+    for (const [attr, n] of Object.entries(r.json.near_miss)) {
+      assert(
+        ['bariatric', 'quiet'].includes(attr),
+        `near_miss names ${attr}, which was never asked for`,
+      );
+      assert(n > 0, `a zero near-miss should not be reported: ${attr}`);
+    }
+    // Beds hidden by dropping `bariatric` are beds that have `quiet` and are
+    // free. They cannot outnumber the beds a `quiet`-only filter finds free.
+    if (r.json.near_miss.bariatric) {
+      const one = await call('viewer', 'GET', '/api/forecast/supply?attrs=quiet');
+      const free = (one.json.beds ?? []).filter((b) => b.assignable).length;
+      assert(
+        r.json.near_miss.bariatric <= free,
+        `near_miss claims ${r.json.near_miss.bariatric} beds but a quiet-only filter finds ${free}`,
+      );
+    }
+  });
+
+  // The point of the breakdown is that the numbers close. A summary that says
+  // "3 pass" over 129 beds has to account for the other 126, or it is a
+  // number rather than an explanation.
+  await it('the breakdown accounts for every bed it looked at', async () => {
+    const r = await call('beds', 'GET', `/api/requests/${ctx.bedRequest}/breakdown`);
+    status(r, 200);
+    const b = r.json;
+    assert(typeof b.evaluated === 'number' && b.evaluated > 0, 'evaluated should be a positive count');
+    const excludedTotal = (b.excluded ?? []).reduce((n, g) => n + g.count, 0);
+    assert(
+      b.evaluated === b.passing + excludedTotal,
+      `beds unaccounted: ${b.evaluated} evaluated, ${b.passing} passing, ${excludedTotal} excluded`,
+    );
+    for (const g of b.excluded ?? []) {
+      assert(g.count > 0, `an empty group should not be reported: ${JSON.stringify(g)}`);
+      assert(typeof g.code === 'string' && g.code.length > 0, 'an exclusion needs a code');
+    }
+    ctx.zzBreakdown = b;
+  });
+
+  await it('an excluded feature is named, not filed under a category', async () => {
+    const b = ctx.zzBreakdown;
+    for (const g of (b.excluded ?? []).filter((x) => x.code === 'attribute_missing')) {
+      present(g.subject, 'attribute_missing must name the attribute');
+      assert(
+        g.subject.split(' + ').every((a) => ctx.zzRequired.includes(a)),
+        `excluded for ${g.subject}, which was never required: ${JSON.stringify(ctx.zzRequired)}`,
+      );
+    }
+  });
+
+  await it('an unblock entry only offers what was actually asked for', async () => {
+    const b = ctx.zzBreakdown;
+    for (const u of b.unblock ?? []) {
+      assert(u.count > 0, `an empty unblock entry should not be reported: ${JSON.stringify(u)}`);
+      assert(u.relax.length > 0, 'an unblock entry must name what to relax');
+      for (const item of u.relax) {
+        assert(
+          item.kind === 'attribute' || item.kind === 'check',
+          `unknown relax kind: ${JSON.stringify(item)}`,
+        );
+        if (item.kind === 'attribute') {
+          assert(
+            ctx.zzRequired.includes(item.name),
+            `offers to relax ${item.name}, which this request never demanded`,
+          );
+        }
+      }
+      assert(
+        u.is_attributes === u.relax.every((i) => i.kind === 'attribute'),
+        `is_attributes disagrees with the items: ${JSON.stringify(u)}`,
+      );
+    }
+  });
+
+  await it('a ranking run reports the same analysis it just computed', async () => {
+    const r = await call('beds', 'POST', `/api/requests/${ctx.bedRequest}/propose`, { limit: 5 });
+    status(r, 200);
+    present(r.json.breakdown, 'propose should report what it excluded');
+    assert(
+      r.json.breakdown.evaluated === ctx.zzBreakdown.evaluated,
+      `the two passes disagree about how many beds exist: ${r.json.breakdown.evaluated} vs ${ctx.zzBreakdown.evaluated}`,
+    );
+    assert(
+      r.json.proposals <= r.json.breakdown.passing,
+      `more proposals stored than beds pass: ${r.json.proposals} vs ${r.json.breakdown.passing}`,
+    );
+  });
+
+  await it("a breakdown of somebody else's request is refused", async () => {
+    const r = await call('viewer', 'GET', `/api/requests/${ctx.bedRequest}/breakdown`);
+    status(r, 403);
   });
 
   // =====================================================================

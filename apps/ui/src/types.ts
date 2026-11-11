@@ -639,6 +639,49 @@ export interface BedRequest {
   }[];
 }
 
+/** One thing that would have to give for a bed to become available. */
+export interface RelaxItem {
+  /** `attribute` = the request demanded it; `check` = a hospital rule. */
+  kind: 'attribute' | 'check';
+  name: string;
+  role: string;
+}
+
+/** Beds a named decision would admit. */
+export interface UnblockView {
+  /** Everything that must give at once. Relaxing one of two does not admit the bed. */
+  relax: RelaxItem[];
+  count: number;
+  /** True when the requester could do this themselves by editing the request. */
+  is_attributes: boolean;
+}
+
+/** One binding reason, counted across beds. */
+export interface ExclusionGroup {
+  code: string;
+  count: number;
+  severity: 'info' | 'warn' | 'approval' | 'block';
+  /** Who could wave it away. `null` is a physical wall. */
+  override_role: string | null;
+  /** The missing feature when the code is `attribute_missing`. */
+  subject: string | null;
+}
+
+/** Why the ranked list is the size it is. */
+export interface RequestBreakdown {
+  evaluated: number;
+  passing: number;
+  excluded: ExclusionGroup[];
+  unblock: UnblockView[];
+  earliest_release: string | null;
+}
+
+/** What a ranking run reports back. */
+export interface ProposeResult {
+  proposals: number;
+  breakdown: RequestBreakdown;
+}
+
 /** One bed in the offer list, with the characteristics a request is matched on. */
 export interface SupplyBed {
   bed_id: string;
@@ -661,6 +704,11 @@ export interface SupplyResponse {
   /** `instant` = free right now; `window` = free for the whole interval. */
   mode: 'instant' | 'window';
   beds: SupplyBed[];
+  /**
+   * Feature -> how many assignable beds this filter alone is hiding. A room
+   * counts against one feature only when that is the single one it lacks.
+   */
+  near_miss: Record<string, number>;
 }
 
 // ---------------------------------------------------------------------------

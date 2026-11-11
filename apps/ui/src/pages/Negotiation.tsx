@@ -15,7 +15,15 @@ import { liveMatcher } from '../modules';
 import { FilterBar } from '../components/FilterBar';
 import { ScopePicker, unitInScope } from '../components/ScopePicker';
 import { SummaryStrip } from '../components/SummaryStrip';
-import type { BedRequest, Bootstrap, PatientView } from '../types';
+import type {
+  BedRequest,
+  Bootstrap,
+  ExclusionGroup,
+  PatientView,
+  ProposeResult,
+  RelaxItem,
+  RequestBreakdown,
+} from '../types';
 import { inputToIso, zonedInputValue } from '../hospitalTime';
 
 interface Props {
@@ -36,6 +44,132 @@ const ATTRS = [
   'monitored',
 ] as const;
 
+/** Authority order, used to name the one person who can actually act. */
+const ROLE_ORDER = ['viewer', 'unit_coordinator', 'bed_manager', 'admin'];
+
+function topRole(items: RelaxItem[]): string {
+  return items.reduce(
+    (acc, r) => (ROLE_ORDER.indexOf(r.role) > ROLE_ORDER.indexOf(acc) ? r.role : acc),
+    items[0]?.role ?? 'admin',
+  );
+}
+
+/**
+ * What the exclusion analysis costs is one snapshot and one full ranking, so it
+ * is fetched when someone asks about one request rather than for every row of
+ * the list on every poll.
+ */
+function BreakdownPanel({ data, shown }: { data: RequestBreakdown; shown: number }) {
+  const { t } = useTranslation();
+  const excluded = data.evaluated - data.passing;
+
+  const groupLabel = (g: ExclusionGroup) => {
+    if (g.code === 'attribute_missing' && g.subject) {
+      const attrs = g.subject
+        .split(' + ')
+        .map((a) => t(`roomAttr.${a}`))
+        .join(' + ');
+      return t('negotiation.bdMissing', { attrs });
+    }
+    return t(`negotiation.bdReason.${g.code}`);
+  };
+
+  return (
+    <div
+      style={{
+        marginTop: '0.6rem',
+        padding: '0.6rem',
+        borderRadius: '6px',
+        background: 'rgba(127, 127, 127, 0.10)',
+      }}
+    >
+      <div className="row wrap">
+        <span className="chip">
+          {data.evaluated} {t('negotiation.bdEvaluated')}
+        </span>
+        <span className="badge info">
+          {data.passing} {t('negotiation.bdPassing')}
+        </span>
+        <span className={excluded > 0 ? 'badge block' : 'badge info'}>
+          {excluded} {t('negotiation.bdExcluded')}
+        </span>
+      </div>
+
+      {data.excluded.length > 0 && (
+        <table style={{ marginTop: '0.5rem' }}>
+          <tbody>
+            {data.excluded.map((g) => (
+              <tr key={`${g.code}:${g.subject ?? ''}`}>
+                <td style={{ width: '4rem' }}>
+                  <strong>{g.count}</strong>
+                </td>
+                <td>{groupLabel(g)}</td>
+                <td className="muted">
+                  {g.override_role ? t(`role.${g.override_role}`) : t('negotiation.bdNoOverride')}
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      )}
+
+      {data.unblock.length > 0 && (
+        <div style={{ marginTop: '0.6rem' }}>
+          <h4>{t('negotiation.bdWouldUnblock')}</h4>
+          <table>
+            <tbody>
+              {data.unblock.map((u) => {
+                const what = u.relax
+                  .map((r) =>
+                    r.kind === 'attribute'
+                      ? t(`roomAttr.${r.name}`)
+                      : t(`negotiation.bdReason.${r.name}`),
+                  )
+                  .join(' + ');
+                return (
+                  <tr key={u.relax.map((r) => `${r.kind}:${r.name}`).join('+')}>
+                    <td style={{ width: '4rem' }}>
+                      <strong>+{u.count}</strong>
+                    </td>
+                    <td>
+                      {t('negotiation.bdRelax')} {what}
+                    </td>
+                    <td className="muted">
+                      {u.is_attributes
+                        ? t('negotiation.bdByRequester')
+                        : t(`role.${topRole(u.relax)}`)}
+                    </td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
+      )}
+
+      {data.passing > shown && (
+        <p className="muted" style={{ marginTop: '0.5rem' }}>
+          {t('negotiation.bdCapped', { shown, n: data.passing })}
+        </p>
+      )}
+
+      {data.earliest_release && (
+        <p className="muted" style={{ marginTop: '0.5rem' }}>
+          {t('negotiation.bdFirstRelease', {
+            when: new Date(data.earliest_release).toLocaleString(),
+          })}
+        </p>
+      )}
+
+      {data.passing === 0 && data.unblock.length === 0 && (
+        <p className="error-text" style={{ marginTop: '0.5rem' }}>
+          {t('negotiation.bdNothingToRelax')}
+        </p>
+      )}
+    </div>
+  );
+}
+
 export function NegotiationPage({ boot, user }: Props) {
   const { t } = useTranslation();
   const [requests, setRequests] = useState<BedRequest[]>([]);
@@ -43,6 +177,8 @@ export function NegotiationPage({ boot, user }: Props) {
   const [showNew, setShowNew] = useState(false);
   const [busyId, setBusyId] = useState<string | null>(null);
   const [scope, setScope] = useState('');
+  /** requestId -> undefined (never asked) | null (loading) | the breakdown. */
+  const [breakdowns, setBreakdowns] = useState<Record<string, RequestBreakdown | null>>({});
 
   const load = useCallback(async () => {
     try {
@@ -96,6 +232,49 @@ export function NegotiationPage({ boot, user }: Props) {
       setError(e instanceof ApiError ? e.message : String(e));
     } finally {
       setBusyId(null);
+    }
+  }
+
+  // Only a bed manager can run the ranking; the analysis itself is read-only
+  // and useful to anyone who can see the request, including the coordinator
+  // who filed it and wants to know why nothing came back.
+  const canRank = user.role === 'admin' || user.role === 'bed_manager';
+
+  async function rank(id: string) {
+    setBusyId(`${id}:rank`);
+    try {
+      const res: ProposeResult = await api.proposeRequest(id, { limit: 5 });
+      // Show the analysis the ranking just produced rather than fetching it
+      // again: the two must describe the same pass or the counts drift apart.
+      setBreakdowns((prev) => ({ ...prev, [id]: res.breakdown }));
+      await load();
+    } catch (e) {
+      setError(e instanceof ApiError ? e.message : String(e));
+    } finally {
+      setBusyId(null);
+    }
+  }
+
+  async function toggleBreakdown(id: string) {
+    if (breakdowns[id] !== undefined) {
+      setBreakdowns((prev) => {
+        const next = { ...prev };
+        delete next[id];
+        return next;
+      });
+      return;
+    }
+    setBreakdowns((prev) => ({ ...prev, [id]: null }));
+    try {
+      const b = await api.requestBreakdown(id);
+      setBreakdowns((prev) => ({ ...prev, [id]: b }));
+    } catch (e) {
+      setError(e instanceof ApiError ? e.message : String(e));
+      setBreakdowns((prev) => {
+        const next = { ...prev };
+        delete next[id];
+        return next;
+      });
     }
   }
 
@@ -158,7 +337,9 @@ export function NegotiationPage({ boot, user }: Props) {
         {visible.length === 0 ? (
           <div className="empty">{t('negotiation.noRequests')}</div>
         ) : (
-          visible.map((r) => (
+          visible.map((r) => {
+            const bd = breakdowns[r.id];
+            return (
             <div className="card" key={r.id} style={{ borderLeft: '4px solid var(--accent)' }}>
               <div className="row wrap">
                 <strong>{r.patient_name}</strong>
@@ -183,6 +364,23 @@ export function NegotiationPage({ boot, user }: Props) {
                 </span>
               </div>
               {r.reason && <p className="muted">{r.reason}</p>}
+
+              <div className="row wrap" style={{ marginTop: '0.5rem' }}>
+                {canRank && (r.status === 'submitted' || r.status === 'proposed') && (
+                  <button disabled={busyId === `${r.id}:rank`} onClick={() => void rank(r.id)}>
+                    {t('negotiation.rank')}
+                  </button>
+                )}
+                <button onClick={() => void toggleBreakdown(r.id)}>
+                  {bd === undefined ? t('negotiation.analyze') : t('negotiation.analyzeHide')}
+                </button>
+              </div>
+              {bd === null && (
+                <p className="muted" style={{ marginTop: '0.4rem' }}>
+                  {t('negotiation.analyzing')}
+                </p>
+              )}
+              {bd && <BreakdownPanel data={bd} shown={r.proposals.length} />}
 
               {r.proposals.length > 0 && (
                 <>
@@ -251,7 +449,8 @@ export function NegotiationPage({ boot, user }: Props) {
                 </div>
               )}
             </div>
-          ))
+            );
+          })
         )}
       </div>
     </>
