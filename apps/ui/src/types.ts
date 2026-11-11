@@ -723,11 +723,18 @@ export interface HkChecklistItem {
   sort_order: number;
 }
 
+/**
+ * The states a turnover can be in.
+ *
+ * No `inspected`: the module's rule is that a bed becomes free *at*
+ * inspection, so a passing inspection lands on `released` in the same call
+ * and a job never sits in between. The `inspected_at` / `inspected_by`
+ * columns below are still real — they record who signed, not a state.
+ */
 export type HkTurnoverState =
   | 'dirty'
   | 'in_progress'
   | 'cleaned'
-  | 'inspected'
   | 'released'
   | 'aborted';
 
@@ -767,14 +774,23 @@ export interface HkTurnover {
   outstanding: number;
 }
 
-/** Per-unit counts by state — the whole payload of the housekeeping wall. */
+/**
+ * Per-unit counts by state — the whole payload of the housekeeping wall.
+ *
+ * The buckets are the pipeline a job walks, not the database's state column:
+ * `awaiting_inspection` is what the crew records as `cleaned`, because the
+ * crew finishing and the bed being free are two different moments and the
+ * supervisor owns the second one.
+ */
 export interface HkUnitBoard {
   unit_id: string;
   name: string;
   dirty: number;
   in_progress: number;
-  cleaned: number;
+  /** Cleaned by the crew, not signed off. The bed is still under lock. */
   awaiting_inspection: number;
+  /** Signed off and handed back, since the hospital's midnight. */
+  released: number;
 }
 
 // ---------------------------------------------------------------------------

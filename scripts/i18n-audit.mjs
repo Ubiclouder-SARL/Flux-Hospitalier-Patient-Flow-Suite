@@ -84,6 +84,118 @@ function isObject(tree, key) {
   return node !== null && typeof node === 'object';
 }
 
+/**
+ * Resolving a template key's interpolated value, where the source allows it.
+ *
+ * A template key used to be checked only as far as its static prefix, which
+ * means `t(`hk.state.${s}`)` passed on the strength of `hk.state` existing
+ * while the dropdown it fed offered `inspected` — a state that had been
+ * retired, and whose translation had been retired with it. The prefix was
+ * fine; the value was the whole problem, and it was sitting right there in
+ * the file as a literal array.
+ *
+ * So: read the file's literal string arrays, bind the params of
+ * `ARR.map((p) =>` to them, and check each member under the prefix.
+ *
+ * The binding is positional, not by name. Binding `k` to an array in a flat
+ * map looked fine until one file used `k` for the weights on one line and for
+ * the escalate codes on the next — the second overwrote the first and every
+ * weight got checked against the escalate names, inventing three missing keys
+ * that were never missing. So each binding carries the extent of the `map`
+ * call it came from, and a translation resolves through the innermost one
+ * that actually encloses it.
+ *
+ * Narrow on purpose: a computed or API-sourced value stays unchecked, because
+ * guessing at it would produce findings nobody can act on.
+ */
+function literalArrays(src) {
+  const arrays = new Map();
+  const DECL =
+    /(?:const|let)\s+([A-Za-z_$][\w$]*)\s*(?::[^=;]*)?=\s*\[([\s\S]*?)\]/g;
+  let m;
+  while ((m = DECL.exec(src)) !== null) {
+    const items = [...m[2].matchAll(/['"]([^'"]+)['"]/g)].map((x) => x[1]);
+    if (items.length) arrays.set(m[1], items);
+  }
+
+  // Each `.map((p) =>` and friends, with the span of the call it opens.
+  const bindings = [];
+  const BIND =
+    /([A-Za-z_$][\w$]*)\s*\.\s*(?:map|forEach|filter|find|some|every|flatMap)\s*\(/g;
+  while ((m = BIND.exec(src)) !== null) {
+    const items = arrays.get(m[1]);
+    if (!items) continue;
+    const open = m.index + m[0].length - 1;
+    const end = spanEnd(src, open);
+    const head = src.slice(open + 1, Math.min(end, src.length));
+    const param = head.match(/^\s*\(?\s*([A-Za-z_$][\w$]*)/);
+    if (param) bindings.push({ param: param[1], items, start: open, end });
+  }
+  return bindings;
+}
+
+/**
+ * Index just past the bracket that closes the one at `open`.
+ *
+ * Brackets are counted, strings and template literals are skipped, because a
+ * `{` inside a label would otherwise end the span early and drop a binding
+ * that was really there.
+ */
+function spanEnd(src, open) {
+  const pairs = { '(': ')', '[': ']', '{': '}' };
+  const close = pairs[src[open]];
+  if (!close) return src.length;
+  let depth = 0;
+  let i = open;
+  while (i < src.length) {
+    const ch = src[i];
+    if (ch === "'" || ch === '"' || ch === '`') {
+      i = skipString(src, i, ch);
+      continue;
+    }
+    if (ch === close) {
+      depth -= 1;
+      if (depth === 0) return i + 1;
+    } else if (pairs[ch]) {
+      depth += 1;
+    }
+    i += 1;
+  }
+  return src.length;
+}
+
+/** Index just past the string literal starting at `i` with quote `q`. */
+function skipString(src, i, q) {
+  let j = i + 1;
+  while (j < src.length) {
+    if (src[j] === '\\') {
+      j += 2;
+      continue;
+    }
+    if (src[j] === q) return j + 1;
+    j += 1;
+  }
+  return j;
+}
+
+/** The array a template's interpolated identifier draws from, at this spot. */
+function domainFor(bindings, ident, at) {
+  let best = null;
+  for (const b of bindings) {
+    if (b.param !== ident || b.start > at || b.end <= at) continue;
+    if (!best || b.start > best.start) best = b;
+  }
+  return best ? best.items : null;
+}
+
+/** The single `${ident}` in a template, if that is all it interpolates. */
+function soleInterpolation(raw) {
+  // `[^$]*` on the prefix keeps a nested interpolation from being mistaken
+  // for the sole one: `a${x}.${y}` must not resolve as `y`.
+  const one = raw.match(/^([^$]*)\$\{([A-Za-z_$][\w$]*)\}$/);
+  return one ? one[2] : null;
+}
+
 const locales = loadLocales();
 const files = walk(SRC);
 const missing = [];
@@ -93,6 +205,7 @@ let checked = 0;
 for (const file of files) {
   const src = fs.readFileSync(file, 'utf8');
   const lines = src.split('\n');
+  const bindings = literalArrays(src);
   let m;
   CALL.lastIndex = 0;
   while ((m = CALL.exec(src)) !== null) {
@@ -103,15 +216,36 @@ for (const file of files) {
     if (quote === '`' && raw.includes('${')) {
       // A template key can only be checked as far as its static prefix. The
       // prefix has to be a real branch; beyond that we cannot know the key
-      // without running the app, so it is listed rather than asserted.
+      // without running the app, so it is listed rather than asserted —
+      // unless the interpolated value is a literal array we can read.
       const prefix = raw.slice(0, raw.indexOf('${')).replace(/\.$/, '');
       if (!prefix) {
         unchecked.push({ where, key: raw, why: 'no static prefix at all' });
         continue;
       }
-      const bad = LOCALES.filter((l) => !isObject(locales[l], prefix));
-      if (bad.length) {
-        missing.push({ where, key: prefix + '.…', locales: bad, kind: 'dynamic prefix' });
+      const badPrefix = LOCALES.filter((l) => !isObject(locales[l], prefix));
+      if (badPrefix.length) {
+        missing.push({ where, key: prefix + '.…', locales: badPrefix, kind: 'dynamic prefix' });
+        continue;
+      }
+
+      const ident = soleInterpolation(raw);
+      const domain = ident ? domainFor(bindings, ident, m.index) : null;
+      if (!domain) {
+        unchecked.push({ where, key: raw, why: `value of \${${ident ?? '?'}} is not a literal array` });
+        continue;
+      }
+      for (const member of domain) {
+        checked += 1;
+        const bad = LOCALES.filter((l) => !resolveKey(locales[l], `${prefix}.${member}`));
+        if (bad.length) {
+          missing.push({
+            where,
+            key: `${prefix}.${member}`,
+            locales: bad,
+            kind: `resolved from ${ident}`,
+          });
+        }
       }
       continue;
     }

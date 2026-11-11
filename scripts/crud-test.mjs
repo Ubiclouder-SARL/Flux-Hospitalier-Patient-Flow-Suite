@@ -1426,6 +1426,26 @@ async function main() {
     status(r, 400);
     msgHas(r, 'unknown turnover kind');
   });
+  await it('inspecting a job nobody declared cleaned is refused', async () => {
+    // A ticked checklist is not the same thing as the crew signing off, and a
+    // release has to rest on the sign-off rather than on somebody deciding the
+    // room looks done. Without this guard a supervisor could hand back a room
+    // nobody ever declared finished.
+    const made = await call('admin', 'POST', '/api/hygiene/turnovers', {
+      room_id: ctx.occupiedBed.room_id,
+      bed_id: ctx.occupiedBed.bed_id,
+      kind: 'standard',
+      note: `${Z} never signed off`,
+    });
+    status(made, 200);
+    const r = await call('admin', 'POST', `/api/hygiene/turnovers/${made.json.id}/inspect`, {
+      passed: true,
+    });
+    status(r, 409);
+    msgHas(r, 'only a cleaned job');
+    // Give the bed back the way it was found.
+    status(await call('admin', 'POST', `/api/hygiene/turnovers/${made.json.id}/abort`), 200);
+  });
   await it('start the job', async () => {
     status(await call('admin', 'POST', `/api/hygiene/turnovers/${ctx.turnover}/start`), 200);
   });
@@ -1447,6 +1467,132 @@ async function main() {
       passed: true,
     });
     status(r, 200);
+    const freed = r.json?.released_beds ?? [];
+    assert(
+      freed.includes(ctx.occupiedBed.bed_id),
+      `the release did not report freeing the bed the lock was laid on: ${JSON.stringify(freed)}`,
+    );
+
+    const blocks = await call('admin', 'GET', '/api/blocks?state=all');
+    status(blocks, 200);
+    const rows = Array.isArray(blocks.json) ? blocks.json : (blocks.json?.blocks ?? []);
+    const left = rows.filter(
+      (b) => b.bed_id === ctx.occupiedBed.bed_id && b.kind === 'cleaning',
+    );
+    assert(left.length === 0, `a released job left ${left.length} cleaning lock(s) on the bed`);
+
+    // The released bucket is new. It is the throughput half of the board, and
+    // a job that released today has to be visible in it today.
+    const board = await call('admin', 'GET', '/api/hygiene/board');
+    status(board, 200);
+    const unit = (board.json ?? []).find((u) => u.unit_id === ctx.turnoverView.unit_id);
+    present(unit, 'the unit the job belongs to is missing from the board');
+    assert(unit.released > 0, `a job released today is not counted: ${JSON.stringify(unit)}`);
+  });
+
+  // The bug this repair exists for. `awaiting_inspection` was read off a state
+  // nothing ever wrote, so the one number a cleaning supervisor watches sat at
+  // zero forever, and a ward full of cleaned-but-unsigned rooms looked
+  // identical to an empty one. A job parked in `cleaned` still has its lock
+  // on and nobody has signed for it: that is precisely what awaiting
+  // inspection means, and it has to count.
+  await it('a cleaned job counts as awaiting inspection', async () => {
+    const made = await call('admin', 'POST', '/api/hygiene/turnovers', {
+      room_id: ctx.occupiedBed.room_id,
+      bed_id: ctx.occupiedBed.bed_id,
+      kind: 'standard',
+      note: `${Z} parked for inspection`,
+    });
+    status(made, 200);
+    const id = made.json.id;
+    for (const code of (made.json.checks ?? []).filter((c) => c.required).map((c) => c.code)) {
+      status(
+        await call('admin', 'POST', `/api/hygiene/turnovers/${id}/check`, {
+          item_code: code,
+          checked: true,
+        }),
+        200,
+      );
+    }
+    status(await call('admin', 'POST', `/api/hygiene/turnovers/${id}/cleaned`), 200);
+
+    const board = await call('admin', 'GET', '/api/hygiene/board');
+    status(board, 200);
+    const unit = (board.json ?? []).find((u) => u.unit_id === made.json.unit_id);
+    present(unit, 'the unit the parked job belongs to is missing from the board');
+    assert(
+      unit.awaiting_inspection > 0,
+      `a cleaned job is not counted as awaiting inspection: ${JSON.stringify(unit)}`,
+    );
+
+    // Clear it again so the overlap test below starts from a known zero.
+    status(await call('admin', 'POST', `/api/hygiene/turnovers/${id}/inspect`, { passed: true }), 200);
+  });
+
+  // Two jobs on one bed. Releasing one must not free the other's lock. The
+  // old code lifted by kind — every cleaning lock on the bed — so finishing
+  // one room's clean handed back a bed another job was still holding, and a
+  // bed that somebody believes is free is worse than a bed that is not.
+  await it('releasing one job leaves another sharing the bed locked', async () => {
+    const a = await call('admin', 'POST', '/api/hygiene/turnovers', {
+      room_id: ctx.occupiedBed.room_id,
+      bed_id: ctx.occupiedBed.bed_id,
+      kind: 'standard',
+      note: `${Z} overlap A`,
+    });
+    status(a, 200);
+    const b = await call('admin', 'POST', '/api/hygiene/turnovers', {
+      room_id: ctx.occupiedBed.room_id,
+      bed_id: ctx.occupiedBed.bed_id,
+      kind: 'terminal',
+      note: `${Z} overlap B`,
+    });
+    status(b, 200);
+
+    for (const view of [a.json, b.json]) {
+      for (const code of (view.checks ?? []).filter((c) => c.required).map((c) => c.code)) {
+        status(
+          await call('admin', 'POST', `/api/hygiene/turnovers/${view.id}/check`, {
+            item_code: code,
+            checked: true,
+          }),
+          200,
+        );
+      }
+      status(await call('admin', 'POST', `/api/hygiene/turnovers/${view.id}/cleaned`), 200);
+    }
+
+    const locks = async () => {
+      const r = await call('admin', 'GET', '/api/blocks?state=all');
+      status(r, 200);
+      const rows = Array.isArray(r.json) ? r.json : (r.json?.blocks ?? []);
+      return rows.filter((k) => k.bed_id === ctx.occupiedBed.bed_id && k.kind === 'cleaning');
+    };
+
+    assert((await locks()).length === 2, 'two jobs on one bed should hold two locks');
+
+    status(
+      await call('admin', 'POST', `/api/hygiene/turnovers/${a.json.id}/inspect`, { passed: true }),
+      200,
+    );
+    assert(
+      (await locks()).length === 1,
+      'releasing one of two jobs unlocked the other one too',
+    );
+
+    status(
+      await call('admin', 'POST', `/api/hygiene/turnovers/${b.json.id}/inspect`, { passed: true }),
+      200,
+    );
+    assert((await locks()).length === 0, 'releasing the last job should clear the bed');
+  });
+
+  await it('a released job cannot be aborted', async () => {
+    // A released job carries an inspector's signature. Relabelling it aborted
+    // would erase the record of a bed being cleared.
+    const r = await call('admin', 'POST', `/api/hygiene/turnovers/${ctx.turnover}/abort`);
+    status(r, 409);
+    msgHas(r, 'already finished');
   });
 
   // =====================================================================

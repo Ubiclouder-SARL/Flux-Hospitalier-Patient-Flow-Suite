@@ -20,8 +20,8 @@ import { SummaryStrip } from '../../components/SummaryStrip';
 const COLUMNS = [
   { key: 'dirty', tone: 'var(--bed-blocked)' },
   { key: 'in_progress', tone: 'var(--accent)' },
-  { key: 'cleaned', tone: 'var(--bed-cleaning)' },
   { key: 'awaiting_inspection', tone: 'var(--bed-reserved)' },
+  { key: 'released', tone: 'var(--bed-free)' },
 ] as const;
 
 interface Props {
@@ -72,8 +72,8 @@ export function HkStatusPage({ boot }: Props) {
     const acc: Record<string, number> = {
       dirty: 0,
       in_progress: 0,
-      cleaned: 0,
       awaiting_inspection: 0,
+      released: 0,
     };
     for (const r of visible) for (const c of COLUMNS) acc[c.key] += r[c.key];
     return acc;
@@ -98,12 +98,12 @@ export function HkStatusPage({ boot }: Props) {
         stats={[
           { value: totals.dirty, label: t('hk.board.dirty') },
           { value: totals.in_progress, label: t('hk.board.in_progress') },
-          { value: totals.cleaned, label: t('hk.board.cleaned') },
           {
             value: totals.awaiting_inspection,
             label: t('hk.board.awaiting_inspection'),
             tone: totals.awaiting_inspection > 0 ? 'warn' : 'default',
           },
+          { value: totals.released, label: t('hk.board.released') },
         ]}
       />
 

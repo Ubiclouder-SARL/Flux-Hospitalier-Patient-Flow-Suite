@@ -164,7 +164,11 @@ impl Tally {
 /// first valid reading beats failing the request or silently landing an hour
 /// off. A capacity board must not 500 because someone looked at a bed on the
 /// night the clocks moved.
-fn local_instant(tz: Tz, date: NaiveDate, hour: u32) -> Option<DateTime<Utc>> {
+///
+/// `pub(crate)` because the housekeeping board needs the same projection —
+/// "today" means the hospital's today there too, and a second definition of
+/// local midnight is a second chance to get DST wrong in a different screen.
+pub(crate) fn local_instant(tz: Tz, date: NaiveDate, hour: u32) -> Option<DateTime<Utc>> {
     let naive = date.and_hms_opt(hour, 0, 0)?;
     Some(tz.from_local_datetime(&naive).earliest()?.with_timezone(&Utc))
 }

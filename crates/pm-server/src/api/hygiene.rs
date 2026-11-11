@@ -113,11 +113,15 @@ async fn list(
     crate::modules::require(&user, MODULE)?;
     let scope = user.module_units(MODULE);
 
+    // The working queue: everything not yet signed off. `released` and
+    // `aborted` are history and reachable with an explicit `?state=`, the
+    // same way Rounds.tsx frames them. `inspected` used to be listed here and
+    // is not a state anything can reach.
     let statuses: Vec<&str> = q
         .state
         .as_deref()
         .map(|s| s.split(',').map(str::trim).filter(|s| !s.is_empty()).collect())
-        .unwrap_or_else(|| vec!["dirty", "in_progress", "cleaned", "inspected"]);
+        .unwrap_or_else(|| vec!["dirty", "in_progress", "cleaned"]);
 
     let rows = sqlx::query_as::<_, TurnoverRow>(
         "SELECT t.id, t.room_id, r.label AS room_label, r.unit_id, u.name AS unit_name,
@@ -227,8 +231,10 @@ async fn create(
     .execute(&mut *tx)
     .await?;
 
-    // The Verrou. Laid now, lifted only by a passing inspection.
-    let mut block_ids = Vec::new();
+    // The Verrou. Laid now, lifted only by a passing inspection — and lifted
+    // only the locks *this* turnover laid. Recording each one is the whole
+    // point: a three-bed room is three locks, and a release that cannot say
+    // which ones it owns will take a bed another job is still holding.
     for bed_id in &bed_ids {
         let bid = store::lay_verrou(
             &mut *tx,
@@ -240,7 +246,13 @@ async fn create(
             user.id,
         )
         .await?;
-        block_ids.push(bid);
+        sqlx::query(
+            "INSERT INTO hk_turnover_blocks (turnover_id, block_id) VALUES ($1, $2)",
+        )
+        .bind(id)
+        .bind(bid)
+        .execute(&mut *tx)
+        .await?;
     }
 
     // Seed the checklist so the crew sees what they owe before they start.
@@ -393,6 +405,36 @@ async fn cleaned(State(state): State<AppState>, user: AuthUser, Path(id): Path<U
     Ok(Json(serde_json::json!({ "ok": true })))
 }
 
+/// Lift exactly the locks this turnover laid, and return the beds they were on.
+///
+/// Deliberately not `store::lift_verrous_of_kind`. That function deletes every
+/// cleaning lock on a bed, which makes two turnovers sharing a bed unlock each
+/// other: finishing one room's clean frees a bed another room's terminal clean
+/// is still holding, and takes anything else that had one. Lifting by ownership
+/// is the difference between a bed that *is* free and a bed that somebody
+/// merely believes is free.
+///
+/// One statement, because the ownership trail has to go with the locks. The
+/// join rows are `ON DELETE CASCADE` off `bed_blocks`, so deleting the locks
+/// retires the record of them in the same breath and the table can never hold a
+/// pointer to a lock that no longer exists — which is what makes the reverse
+/// query ("who is holding this bed?") trustworthy.
+async fn lift_own_verrous<'e, E>(exec: E, turnover_id: Uuid) -> ApiResult<Vec<Uuid>>
+where
+    E: sqlx::Executor<'e, Database = sqlx::Postgres>,
+{
+    let beds: Vec<Uuid> = sqlx::query_scalar(
+        "DELETE FROM bed_blocks
+          WHERE id IN (SELECT block_id FROM hk_turnover_blocks WHERE turnover_id = $1)
+          RETURNING bed_id",
+    )
+    .bind(turnover_id)
+    .fetch_all(exec)
+    .await?;
+
+    Ok(beds)
+}
+
 #[derive(Deserialize)]
 pub struct InspectBody {
     pub passed: bool,
@@ -401,10 +443,16 @@ pub struct InspectBody {
 
 /// The moment a bed comes back.
 ///
-/// A pass releases the bed and lifts every cleaning Verrou it carries. A fail
-/// sends the job back to `in_progress` rather than to `dirty`, because the crew
-/// is still standing in the room and the honest state is "not finished", not
-/// "not started".
+/// A pass releases the bed and lifts the locks this turnover laid — only those.
+/// A fail sends the job back to `in_progress` rather than to `dirty`, because
+/// the crew is still standing in the room and the honest state is "not
+/// finished", not "not started".
+///
+/// There is no `inspected` state between the two. The module's rule is that a
+/// bed becomes free *at* inspection, so a passing inspection lands on
+/// `released` in the same breath. A separate inspected-but-not-released state
+/// would be a queue of clean beds waiting for a second signature that adds no
+/// decision to the first one.
 async fn inspect(
     State(state): State<AppState>,
     user: AuthUser,
@@ -413,6 +461,19 @@ async fn inspect(
 ) -> ApiResult<Json<serde_json::Value>> {
     let t = load_turnover(&state.pool, id).await?;
     guard(&user, &state.pool, t.room_id).await?;
+
+    // Only a job the crew has signed off can be inspected.
+    //
+    // The checklist is the evidence a release rests on, and `cleaned` is the
+    // moment the crew says that evidence is complete. Accepting an inspection
+    // from any earlier state would let a supervisor sign a room back over that
+    // nobody ever declared finished — which is precisely the "it probably got
+    // cleaned" bed this whole module exists to prevent.
+    ApiError::ensure(
+        t.state == "cleaned",
+        ApiError::Conflict,
+        format!("only a cleaned job can be inspected; this one is {}", t.state),
+    )?;
 
     if body.passed {
         let checks = load_checks(&state.pool, id).await?;
@@ -445,19 +506,7 @@ async fn inspect(
 
     let mut freed: Vec<Uuid> = Vec::new();
     if body.passed {
-        let beds: Vec<Uuid> = match t.bed_id {
-            Some(b) => vec![b],
-            None => sqlx::query_scalar(
-                "SELECT id FROM beds WHERE room_id = $1 AND is_active",
-            )
-            .bind(t.room_id)
-            .fetch_all(&mut *tx)
-            .await?,
-        };
-        for bed_id in beds {
-            store::lift_verrous_of_kind(&mut *tx, bed_id, VERROU_KIND).await?;
-            freed.push(bed_id);
-        }
+        freed = lift_own_verrous(&mut *tx, id).await?;
     }
     tx.commit().await?;
 
@@ -477,30 +526,44 @@ async fn inspect(
     Ok(Json(serde_json::json!({ "ok": true, "released_beds": freed })))
 }
 
+/// Cancel a job and give the beds back.
+///
+/// Only a live job can be cancelled. A released one already did its work and
+/// carries the inspector's signature, so relabelling it `aborted` would erase
+/// the record of a bed being cleared — the audit trail would say the job was
+/// dropped when in fact the bed was signed off and handed back.
 async fn abort(State(state): State<AppState>, user: AuthUser, Path(id): Path<Uuid>) -> ApiResult<Json<serde_json::Value>> {
     let t = load_turnover(&state.pool, id).await?;
     guard(&user, &state.pool, t.room_id).await?;
 
     let mut tx = state.pool.begin().await?;
-    sqlx::query("UPDATE hk_turnovers SET state = 'aborted' WHERE id = $1")
-        .bind(id)
-        .execute(&mut *tx)
-        .await?;
+    let res = sqlx::query(
+        "UPDATE hk_turnovers SET state = 'aborted'
+          WHERE id = $1 AND state IN ('dirty','in_progress','cleaned')",
+    )
+    .bind(id)
+    .execute(&mut *tx)
+    .await?;
+    ApiError::ensure(
+        res.rows_affected() > 0,
+        ApiError::Conflict,
+        "this job is already finished and cannot be aborted",
+    )?;
 
-    let beds: Vec<Uuid> = match t.bed_id {
-        Some(b) => vec![b],
-        None => sqlx::query_scalar("SELECT id FROM beds WHERE room_id = $1 AND is_active")
-            .bind(t.room_id)
-            .fetch_all(&mut *tx)
-            .await?,
-    };
-    for bed_id in beds {
-        store::lift_verrous_of_kind(&mut *tx, bed_id, VERROU_KIND).await?;
-    }
+    // The locks go with the job: a cancelled turnover must not leave a bed
+    // blocked by work nobody is doing. Only this job's own locks, though —
+    // the same reason release cannot use the sweep-by-kind.
+    let freed = lift_own_verrous(&mut *tx, id).await?;
     tx.commit().await?;
 
+    for bed_id in &freed {
+        state.hub.publish(crate::ws::WsEvent::new(
+            crate::modules::topics::BED_CHANGED,
+            serde_json::json!({ "bed_id": bed_id }),
+        ));
+    }
     publish(&state, MODULE, "turnover.aborted", id);
-    Ok(Json(serde_json::json!({ "ok": true })))
+    Ok(Json(serde_json::json!({ "ok": true, "released_beds": freed })))
 }
 
 #[derive(Deserialize)]
@@ -550,21 +613,47 @@ async fn checklist(
 }
 
 /// Per-unit counts by state — the wall board's whole payload.
+///
+/// The buckets follow the pipeline a job actually walks, which is three states
+/// of outstanding work and one of throughput:
+///
+/// ```text
+/// dirty                nobody has started
+/// in_progress          the crew is in the room
+/// awaiting_inspection  the crew signed off; the bed is still under lock
+/// released             cleared today; the bed is back in the pool
+/// ```
+///
+/// `awaiting_inspection` is the number a supervisor acts on: work that looks
+/// finished to everyone except the person who has to sign for it. It used to
+/// be read off a state nothing ever wrote, so it sat at zero and a ward full
+/// of cleaned-but-unsigned rooms looked identical to an empty one.
+///
+/// `released` is bounded to the hospital's current day. An unbounded count
+/// grows for as long as the server runs, which turns a throughput figure into
+/// an odometer reading nobody can act on at 06:00.
 async fn board(State(state): State<AppState>, user: AuthUser) -> ApiResult<Json<Vec<UnitBoard>>> {
     crate::modules::require(&user, MODULE)?;
     let scope = user.module_units(MODULE);
+
+    let tz = crate::api::hospital_tz(&state.pool).await;
+    let today = Utc::now().with_timezone(&tz).date_naive();
+    let day_start = crate::api::forecast::local_instant(tz, today, 0)
+        .unwrap_or_else(|| Utc::now() - chrono::Duration::hours(24));
 
     let rows: Vec<(Uuid, String, String, i64)> = sqlx::query_as(
         "SELECT r.unit_id, u.name, t.state, count(*)
            FROM hk_turnovers t
            JOIN rooms r ON r.id = t.room_id
            JOIN units u ON u.id = r.unit_id
-          WHERE t.state IN ('dirty','in_progress','cleaned','inspected')
+          WHERE t.state IN ('dirty','in_progress','cleaned','released')
+            AND (t.state <> 'released' OR t.released_at >= $2)
             AND ($1::uuid[] IS NULL OR r.unit_id = ANY($1))
           GROUP BY r.unit_id, u.name, t.state
           ORDER BY u.name",
     )
     .bind(scope)
+    .bind(day_start)
     .fetch_all(&state.pool)
     .await?;
 
@@ -578,8 +667,8 @@ async fn board(State(state): State<AppState>, user: AuthUser) -> ApiResult<Json<
                     name: name.clone(),
                     dirty: 0,
                     in_progress: 0,
-                    cleaned: 0,
                     awaiting_inspection: 0,
+                    released: 0,
                 });
                 units.last_mut().unwrap()
             }
@@ -587,10 +676,12 @@ async fn board(State(state): State<AppState>, user: AuthUser) -> ApiResult<Json<
         match state.as_str() {
             "dirty" => entry.dirty = n,
             "in_progress" => entry.in_progress = n,
-            // `cleaned` is done work; `inspected` is work waiting on a sign-off,
-            // and that is the gap a supervisor needs to see separately.
-            "cleaned" => entry.cleaned = n,
-            "inspected" => entry.awaiting_inspection = n,
+            // The crew's `cleaned` is the supervisor's `awaiting inspection`:
+            // the room is done and the bed is not. Those are the same rows,
+            // and showing them twice under two labels is how a board teaches
+            // people to stop trusting it.
+            "cleaned" => entry.awaiting_inspection = n,
+            "released" => entry.released = n,
             _ => {}
         }
     }
@@ -604,8 +695,10 @@ pub struct UnitBoard {
     pub name: String,
     pub dirty: i64,
     pub in_progress: i64,
-    pub cleaned: i64,
+    /// Cleaned by the crew, not yet signed off. The bed is still locked.
     pub awaiting_inspection: i64,
+    /// Signed off and handed back, since the hospital's midnight.
+    pub released: i64,
 }
 
 #[derive(sqlx::FromRow)]

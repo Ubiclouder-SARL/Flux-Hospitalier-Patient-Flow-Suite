@@ -31,8 +31,34 @@ interface Props {
   user: { role: string };
 }
 
-/** States worth working from. `released` and `aborted` are history. */
-const WORK_STATES = 'dirty,in_progress,cleaned,inspected';
+/**
+ * States worth working from. `released` and `aborted` are history.
+ *
+ * `inspected` used to be listed here and is not a state a job can be in: a
+ * passing inspection releases in the same call, so nothing ever lands there.
+ * Asking the API for it just asked for a row that cannot exist.
+ */
+const WORK_STATES = 'dirty,in_progress,cleaned';
+
+/**
+ * What the state filter offers, in pipeline order.
+ *
+ * Typed as `HkTurnoverState[]` on purpose. The filter used to be a bare array
+ * of string literals, so when `inspected` stopped existing the compiler had
+ * nothing to say about it and the dropdown went on offering it — labelled with
+ * the raw `hk.state.inspected` key, because the translation had been retired
+ * along with the state. A retired state should break a build, not a screen.
+ *
+ * History is offered alongside the working states: a supervisor checking what
+ * was signed off today needs the list, not just the count the board gives.
+ */
+const FILTER_STATES: HkTurnoverState[] = [
+  'dirty',
+  'in_progress',
+  'cleaned',
+  'released',
+  'aborted',
+];
 
 /** The kinds the backend accepts on a manual create. */
 const TURNOVER_KINDS = ['standard', 'terminal', 'discharge', 'scheduled'];
@@ -52,6 +78,17 @@ function actionFor(state: HkTurnoverState): 'start' | 'signoff' | 'inspect' | nu
   if (state === 'in_progress') return 'signoff';
   if (state === 'cleaned') return 'inspect';
   return null;
+}
+
+/**
+ * A job that can still be worked on.
+ *
+ * A released or aborted job is a record, not a task: its checklist is what
+ * somebody signed against, and ticking a box afterwards would rewrite the
+ * evidence an inspection rests on.
+ */
+function isLive(state: HkTurnoverState): boolean {
+  return state === 'dirty' || state === 'in_progress' || state === 'cleaned';
 }
 
 export function HkRoundsPage({ boot }: Props) {
@@ -99,12 +136,11 @@ export function HkRoundsPage({ boot }: Props) {
    * non-zero has a job it cannot close.
    */
   const counts = useMemo(() => {
-    const c = { dirty: 0, in_progress: 0, cleaned: 0, inspected: 0, outstanding: 0 };
+    const c = { dirty: 0, in_progress: 0, cleaned: 0, outstanding: 0 };
     for (const j of jobs) {
       if (j.state === 'dirty') c.dirty += 1;
       else if (j.state === 'in_progress') c.in_progress += 1;
       else if (j.state === 'cleaned') c.cleaned += 1;
-      else if (j.state === 'inspected') c.inspected += 1;
       c.outstanding += j.outstanding;
     }
     return c;
@@ -214,7 +250,7 @@ export function HkRoundsPage({ boot }: Props) {
           <label htmlFor="rnd-state">{t('common.state')}</label>
           <select id="rnd-state" value={stateFilter} onChange={(e) => setStateFilter(e.target.value)}>
             <option value="">{t('hk.rounds.allStates')}</option>
-            {['dirty', 'in_progress', 'cleaned', 'inspected'].map((s) => (
+            {FILTER_STATES.map((s) => (
               <option key={s} value={s}>
                 {t(`hk.state.${s}`)}
               </option>
@@ -316,7 +352,6 @@ export function HkRoundsPage({ boot }: Props) {
           { value: counts.dirty, label: t('hk.state.dirty') },
           { value: counts.in_progress, label: t('hk.state.in_progress') },
           { value: counts.cleaned, label: t('hk.state.cleaned') },
-          { value: counts.inspected, label: t('hk.state.inspected') },
           {
             value: counts.outstanding,
             label: t('hk.rounds.outstandingShort'),
@@ -372,7 +407,7 @@ export function HkRoundsPage({ boot }: Props) {
                         <input
                           type="checkbox"
                           checked={c.checked}
-                          disabled={busy === j.id || j.state === 'inspected'}
+                          disabled={busy === j.id || !isLive(j.state)}
                           onChange={(e) => void toggle(j, c.code, e.target.checked)}
                         />
                         <span className="hk-item-label">{c.label}</span>
@@ -426,7 +461,7 @@ export function HkRoundsPage({ boot }: Props) {
                   </>
                 )}
 
-                {j.state !== 'inspected' && (
+                {isLive(j.state) && (
                   <button
                     className="ghost"
                     disabled={busy === j.id}

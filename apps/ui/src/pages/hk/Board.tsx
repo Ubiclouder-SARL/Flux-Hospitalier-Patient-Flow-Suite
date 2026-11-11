@@ -24,8 +24,8 @@ const INTERVALS = [10, 15, 20, 30];
 const COLUMNS = [
   { key: 'dirty', color: 'var(--bed-blocked)' },
   { key: 'in_progress', color: 'var(--accent)' },
-  { key: 'cleaned', color: 'var(--bed-cleaning)' },
   { key: 'awaiting_inspection', color: 'var(--bed-reserved)' },
+  { key: 'released', color: 'var(--bed-free)' },
 ] as const;
 
 interface Props {
@@ -87,7 +87,12 @@ export function HkBoardPage({ boot }: Props) {
   }, []);
 
   const totals = useMemo(() => {
-    const acc: Record<string, number> = { dirty: 0, in_progress: 0, cleaned: 0, awaiting_inspection: 0 };
+    const acc: Record<string, number> = {
+      dirty: 0,
+      in_progress: 0,
+      awaiting_inspection: 0,
+      released: 0,
+    };
     for (const r of rows) for (const c of COLUMNS) acc[c.key] += r[c.key];
     return acc;
   }, [rows]);
@@ -205,7 +210,14 @@ export function HkBoardPage({ boot }: Props) {
   );
 }
 
-/** What a unit still owes: everything except a signed-off, inspected job. */
+/**
+ * What a unit still owes.
+ *
+ * `released` is excluded because that work is signed for and the bed is back
+ * in the pool. The other three are all unfinished: a cleaned room still has
+ * its lock on and nobody has signed for it, which is the exact moment a
+ * supervisor can act on.
+ */
 function backlog(u: HkUnitBoard): number {
   return u.dirty + u.in_progress + u.awaiting_inspection;
 }

@@ -79,6 +79,7 @@ async fn wipe(pool: &PgPool) -> Result<(), sqlx::Error> {
                 poles, buildings, hospitals, users, sessions, audit_log,
                 user_module_access, rounds, round_stops,
                 hk_turnovers, hk_checklist_items, hk_turnover_checks,
+                hk_turnover_blocks,
                 assets, work_orders, maintenance_plans, inspections,
                 meal_menus, meal_orders,
                 vehicles, transport_requests,
