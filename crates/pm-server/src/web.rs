@@ -39,7 +39,10 @@ pub async fn serve_frontend(uri: Uri) -> Response {
             StatusCode::OK,
             [
                 (header::CONTENT_TYPE, HeaderValue::from_static(mime)),
-                (header::CACHE_CONTROL, HeaderValue::from_static(cache_for(path))),
+                (
+                    header::CACHE_CONTROL,
+                    HeaderValue::from_static(cache_for(path)),
+                ),
             ],
             file.data,
         )

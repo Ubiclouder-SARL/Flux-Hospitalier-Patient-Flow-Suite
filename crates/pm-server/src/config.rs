@@ -102,7 +102,10 @@ impl Config {
             cfg.data_dir = PathBuf::from(v);
         }
         if let Ok(v) = std::env::var("PM_TLS") {
-            cfg.tls = matches!(v.trim().to_lowercase().as_str(), "1" | "true" | "yes" | "on");
+            cfg.tls = matches!(
+                v.trim().to_lowercase().as_str(),
+                "1" | "true" | "yes" | "on"
+            );
         }
 
         cfg

@@ -94,7 +94,12 @@ impl CompatibilityMatrix {
     }
 
     /// Record one directed verdict.
-    pub fn set(&mut self, existing: impl Into<String>, incoming: impl Into<String>, verdict: Verdict) {
+    pub fn set(
+        &mut self,
+        existing: impl Into<String>,
+        incoming: impl Into<String>,
+        verdict: Verdict,
+    ) {
         let key = (existing.into(), incoming.into());
         if verdict == Verdict::Ok {
             self.pairs.remove(&key);
@@ -104,7 +109,12 @@ impl CompatibilityMatrix {
     }
 
     /// Record the same verdict for both directions.
-    pub fn set_symmetric(&mut self, a: impl Into<String> + Clone, b: impl Into<String> + Clone, verdict: Verdict) {
+    pub fn set_symmetric(
+        &mut self,
+        a: impl Into<String> + Clone,
+        b: impl Into<String> + Clone,
+        verdict: Verdict,
+    ) {
         self.set(a.clone(), b.clone(), verdict);
         self.set(b, a, verdict);
     }
@@ -117,7 +127,8 @@ impl CompatibilityMatrix {
     }
 
     pub fn clear_hard(&mut self, existing: &str, incoming: &str) {
-        self.floors.remove(&(existing.to_owned(), incoming.to_owned()));
+        self.floors
+            .remove(&(existing.to_owned(), incoming.to_owned()));
     }
 
     pub fn is_hard(&self, existing: &str, incoming: &str) -> bool {
@@ -197,10 +208,7 @@ impl CompatibilityMatrix {
         // Floors travel with the resolved matrix so the placement screen can
         // still tell the operator that a rule here is not negotiable.
         m.floors = global.floors.clone();
-        ResolvedMatrix {
-            matrix: m,
-            clamped,
-        }
+        ResolvedMatrix { matrix: m, clamped }
     }
 
     /// Directed verdict for `incoming` joining a room already holding `existing`.
@@ -226,7 +234,11 @@ impl CompatibilityMatrix {
     }
 
     /// The pair that produced the strictest verdict, for the message payload.
-    pub fn worst_pair(&self, existing: &[String], incoming: &[String]) -> Option<(String, String, Verdict)> {
+    pub fn worst_pair(
+        &self,
+        existing: &[String],
+        incoming: &[String],
+    ) -> Option<(String, String, Verdict)> {
         let mut best: Option<(String, String, Verdict)> = None;
         for a in existing {
             for b in incoming {
@@ -342,7 +354,10 @@ mod tests {
     #[test]
     fn a_floor_sits_at_the_current_verdict() {
         let m = floored();
-        assert_eq!(m.floor_for("fin_de_vie", "enfant_accompagne"), Verdict::Block);
+        assert_eq!(
+            m.floor_for("fin_de_vie", "enfant_accompagne"),
+            Verdict::Block
+        );
         // Not floored: no floor at all, so anything goes.
         assert_eq!(m.floor_for("long_sejour", "court_sejour"), Verdict::Ok);
     }
@@ -380,7 +395,10 @@ mod tests {
             Verdict::Warn,
         )];
         let r = CompatibilityMatrix::resolved_from(&global, &overrides);
-        assert_eq!(r.matrix.verdict("fin_de_vie", "enfant_accompagne"), Verdict::Block);
+        assert_eq!(
+            r.matrix.verdict("fin_de_vie", "enfant_accompagne"),
+            Verdict::Block
+        );
         assert_eq!(r.clamped.len(), 1);
         assert_eq!(r.clamped[0].asked, Verdict::Warn);
         assert_eq!(r.clamped[0].floor, Verdict::Block);
@@ -391,7 +409,11 @@ mod tests {
         let global = floored();
         let overrides = vec![
             // Tightening an unfloored pair: honoured.
-            ("long_sejour".to_string(), "court_sejour".to_string(), Verdict::Block),
+            (
+                "long_sejour".to_string(),
+                "court_sejour".to_string(),
+                Verdict::Block,
+            ),
             // Tightening a floored pair: honoured.
             (
                 "comportement_sensitive".to_string(),
@@ -401,7 +423,10 @@ mod tests {
         ];
         let r = CompatibilityMatrix::resolved_from(&global, &overrides);
         assert!(r.clamped.is_empty(), "nothing here breaks a floor");
-        assert_eq!(r.matrix.verdict("long_sejour", "court_sejour"), Verdict::Block);
+        assert_eq!(
+            r.matrix.verdict("long_sejour", "court_sejour"),
+            Verdict::Block
+        );
     }
 
     #[test]
@@ -416,7 +441,9 @@ mod tests {
             Verdict::Block,
         )];
         let r = CompatibilityMatrix::resolved_from(&global, &overrides);
-        assert!(r.matrix.is_hard("comportement_sensitive", "enfant_accompagne"));
+        assert!(r
+            .matrix
+            .is_hard("comportement_sensitive", "enfant_accompagne"));
     }
 
     #[test]
@@ -426,7 +453,10 @@ mod tests {
         let mut m = matrix();
         m.set("comportement_sensitive", "jeune", Verdict::Warn);
         m.mark_hard("comportement_sensitive", "jeune");
-        assert_eq!(m.floor_for("comportement_sensitive", "jeune"), Verdict::Warn);
+        assert_eq!(
+            m.floor_for("comportement_sensitive", "jeune"),
+            Verdict::Warn
+        );
         assert_eq!(m.floor_for("jeune", "comportement_sensitive"), Verdict::Ok);
         let r = m.apply_override("jeune", "comportement_sensitive", Verdict::Ok);
         assert_eq!(r, Ok(Verdict::Ok));

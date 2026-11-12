@@ -307,7 +307,10 @@ mod tests {
         let a = attrs(true, true, true, true);
         assert_eq!(effective_grade(&a, &w, 0, Some(2)), 2);
         // Out-of-range overrides are clamped, never trusted.
-        assert_eq!(effective_grade(&RoomAttributes::default(), &w, 0, Some(99)), MAX_GRADE);
+        assert_eq!(
+            effective_grade(&RoomAttributes::default(), &w, 0, Some(99)),
+            MAX_GRADE
+        );
     }
 
     #[test]
@@ -316,13 +319,19 @@ mod tests {
             base: -50,
             ..Default::default()
         };
-        assert_eq!(effective_grade(&RoomAttributes::default(), &w, 0, None), MIN_GRADE);
+        assert_eq!(
+            effective_grade(&RoomAttributes::default(), &w, 0, None),
+            MIN_GRADE
+        );
 
         let w = GradeWeights {
             base: 500,
             ..Default::default()
         };
-        assert_eq!(effective_grade(&RoomAttributes::default(), &w, 0, None), MAX_GRADE);
+        assert_eq!(
+            effective_grade(&RoomAttributes::default(), &w, 0, None),
+            MAX_GRADE
+        );
     }
 
     #[test]

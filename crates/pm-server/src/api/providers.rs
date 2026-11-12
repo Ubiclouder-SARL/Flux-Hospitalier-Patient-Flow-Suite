@@ -214,7 +214,11 @@ async fn upsert_provider(
 ) -> ApiResult<Json<ProviderView>> {
     crate::modules::require(&user, MODULE)?;
     let name = body.name.trim();
-    ApiError::ensure(!name.is_empty(), ApiError::BadRequest, "a provider needs a name")?;
+    ApiError::ensure(
+        !name.is_empty(),
+        ApiError::BadRequest,
+        "a provider needs a name",
+    )?;
     let kind = body.kind.as_deref().unwrap_or("external");
     ApiError::ensure(
         matches!(kind, "internal" | "external"),
@@ -460,16 +464,17 @@ async fn planning(
                 let date = from + chrono::Duration::days(i);
                 let weekday = date.weekday().num_days_from_monday();
                 let window = hours.get(&(weekday as i16));
-                let in_day = buckets
-                    .get(&(pid, date))
-                    .cloned()
-                    .unwrap_or_default();
+                let in_day = buckets.get(&(pid, date)).cloned().unwrap_or_default();
                 let listed: Vec<PlanningAppt> = in_day
                     .iter()
                     .filter(|r| in_view(r.unit_id, q.unit, &user))
                     .map(|r| PlanningAppt {
                         id: r.id,
-                        time: r.scheduled_at.with_timezone(&tz).format("%H:%M").to_string(),
+                        time: r
+                            .scheduled_at
+                            .with_timezone(&tz)
+                            .format("%H:%M")
+                            .to_string(),
                         patient_name: r.patient_name.clone(),
                         unit_id: r.unit_id,
                         unit_name: r.unit_name.clone(),
@@ -540,7 +545,11 @@ fn in_view(unit_id: Option<Uuid>, picked: Option<Uuid>, user: &AuthUser) -> bool
 
 /// A `from` that may be a bare hospital date (`2026-11-13`) or any ISO
 /// instant, read as a hospital calendar day either way.
-fn resolve_date(raw: &Option<String>, today: NaiveDate, tz: &chrono_tz::Tz) -> Result<NaiveDate, ApiError> {
+fn resolve_date(
+    raw: &Option<String>,
+    today: NaiveDate,
+    tz: &chrono_tz::Tz,
+) -> Result<NaiveDate, ApiError> {
     let Some(s) = raw.as_deref().map(str::trim).filter(|s| !s.is_empty()) else {
         return Ok(today);
     };
@@ -560,15 +569,24 @@ fn day_bounds(
     let start = tz
         .from_local_datetime(&NaiveDateTime::new(first, NaiveTime::MIN))
         .single()
-        .or_else(|| tz.from_local_datetime(&NaiveDateTime::new(first, NaiveTime::MIN)).earliest())
+        .or_else(|| {
+            tz.from_local_datetime(&NaiveDateTime::new(first, NaiveTime::MIN))
+                .earliest()
+        })
         .ok_or_else(|| ApiError::Internal("that week does not exist in this timezone".into()))?
         .with_timezone(&Utc);
     let end = tz
-        .from_local_datetime(&NaiveDateTime::new(last, NaiveTime::from_hms_nano_opt(23, 59, 59, 999_999_999).unwrap()))
+        .from_local_datetime(&NaiveDateTime::new(
+            last,
+            NaiveTime::from_hms_nano_opt(23, 59, 59, 999_999_999).unwrap(),
+        ))
         .single()
         .or_else(|| {
-            tz.from_local_datetime(&NaiveDateTime::new(last, NaiveTime::from_hms_nano_opt(23, 59, 59, 999_999_999).unwrap()))
-                .earliest()
+            tz.from_local_datetime(&NaiveDateTime::new(
+                last,
+                NaiveTime::from_hms_nano_opt(23, 59, 59, 999_999_999).unwrap(),
+            ))
+            .earliest()
         })
         .ok_or_else(|| ApiError::Internal("that week does not exist in this timezone".into()))?
         .with_timezone(&Utc);
@@ -624,7 +642,8 @@ async fn create_bulk(
     .bind(body.item_id)
     .fetch_optional(&state.pool)
     .await?;
-    let (code, category, active, provider_id, _duration) = ApiError::required(item, "service item")?;
+    let (code, category, active, provider_id, _duration) =
+        ApiError::required(item, "service item")?;
     ApiError::ensure(active, ApiError::Conflict, "that service is not active")?;
     ApiError::ensure(
         category != "rental",
@@ -647,7 +666,10 @@ async fn create_bulk(
         None => None,
     };
 
-    let patient_id = stay.as_ref().map(|s| s.patient_id).unwrap_or(body.patient_id);
+    let patient_id = stay
+        .as_ref()
+        .map(|s| s.patient_id)
+        .unwrap_or(body.patient_id);
     let unit_id = body
         .unit_id
         .or_else(|| stay.as_ref().and_then(|s| s.unit_id));
@@ -763,37 +785,60 @@ async fn create_bulk(
 
         let window = hours.get(&(weekday as i16));
         if gated && window.is_none() {
-            skipped.push(SkippedDay { date: label, weekday, reason: "closed".into() });
+            skipped.push(SkippedDay {
+                date: label,
+                weekday,
+                reason: "closed".into(),
+            });
             continue;
         }
         if let Some((st, en, max)) = window {
             if at < *st || at >= *en {
-                skipped.push(SkippedDay { date: label, weekday, reason: "outside_hours".into() });
+                skipped.push(SkippedDay {
+                    date: label,
+                    weekday,
+                    reason: "outside_hours".into(),
+                });
                 continue;
             }
             if load.get(&date).copied().unwrap_or(0) >= *max as i64 {
-                skipped.push(SkippedDay { date: label, weekday, reason: "full".into() });
+                skipped.push(SkippedDay {
+                    date: label,
+                    weekday,
+                    reason: "full".into(),
+                });
                 continue;
             }
         }
         if taken.contains(&date) {
-            skipped.push(SkippedDay { date: label, weekday, reason: "duplicate".into() });
+            skipped.push(SkippedDay {
+                date: label,
+                weekday,
+                reason: "duplicate".into(),
+            });
             continue;
         }
 
         let when = tz
             .from_local_datetime(&NaiveDateTime::new(date, at))
             .single()
-            .or_else(|| tz.from_local_datetime(&NaiveDateTime::new(date, at)).earliest())
+            .or_else(|| {
+                tz.from_local_datetime(&NaiveDateTime::new(date, at))
+                    .earliest()
+            })
             .ok_or_else(|| ApiError::Internal("that day does not exist in this timezone".into()))?
             .with_timezone(&Utc);
 
         if let Some(s) = &stay {
-            let present = when >= s.occupancy_start
-                && s.occupancy_end.map(|e| when <= e).unwrap_or(true);
+            let present =
+                when >= s.occupancy_start && s.occupancy_end.map(|e| when <= e).unwrap_or(true);
             let live = matches!(s.status.as_str(), "planned" | "active");
             if !live || !present {
-                skipped.push(SkippedDay { date: label, weekday, reason: "not_present".into() });
+                skipped.push(SkippedDay {
+                    date: label,
+                    weekday,
+                    reason: "not_present".into(),
+                });
                 continue;
             }
         }
@@ -870,5 +915,7 @@ async fn cancel_series(
         publish(&state, MODULE, "booking.updated", bid);
     }
 
-    Ok(Json(serde_json::json!({ "ok": true, "cancelled": cancelled })))
+    Ok(Json(
+        serde_json::json!({ "ok": true, "cancelled": cancelled }),
+    ))
 }

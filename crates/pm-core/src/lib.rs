@@ -34,15 +34,17 @@ pub mod profiles;
 pub mod rules;
 pub mod types;
 
-pub use availability::{bed_state_at, conflicts_for, earliest_free, is_available, BedState, Conflict};
+pub use availability::{
+    bed_state_at, conflicts_for, earliest_free, is_available, BedState, Conflict,
+};
 pub use bands::{age_at, is_minor, AgeBand, BandSet, RebandImpact, MAX_BANDS, MIN_BANDS};
 pub use error::CoreError;
 pub use grade::{effective_grade, GradeWeights, RoomAttributes, MAX_GRADE, MIN_GRADE};
+pub use mobility::{vehicle_can_carry, Mobility, VehicleCapability};
 pub use model::{
     Bed, BedBlock, BlockKind, Building, Hospital, Movement, MovementStatus, MovementType, Patient,
     Pole, Room, RoomGenderPolicy, Sex, Specialty, Stay, StayStatus, TimeRange, Unit,
 };
-pub use mobility::{vehicle_can_carry, Mobility, VehicleCapability};
 pub use placement::{rank_candidates, Candidate, Origin, Reason, ScoreWeights};
 pub use profiles::{CompatibilityMatrix, Verdict};
 pub use rules::{

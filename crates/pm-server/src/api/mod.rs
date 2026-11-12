@@ -20,8 +20,8 @@ pub mod settings;
 pub mod stays;
 pub mod structure;
 pub mod transports;
-pub mod vocab;
 pub mod visites;
+pub mod vocab;
 
 use axum::routing::get;
 use axum::Router;
@@ -38,7 +38,9 @@ pub fn parse_time(raw: &str) -> Result<chrono::DateTime<chrono::Utc>, crate::err
             chrono::NaiveDate::parse_from_str(raw, "%Y-%m-%d")
                 .map(|d| d.and_hms_opt(0, 0, 0).unwrap().and_utc())
         })
-        .map_err(|_| crate::error::ApiError::BadRequest(format!("`{raw}` is not a valid timestamp")))
+        .map_err(|_| {
+            crate::error::ApiError::BadRequest(format!("`{raw}` is not a valid timestamp"))
+        })
 }
 
 /// Deserialize an optional comma-separated list of UUIDs.
@@ -90,10 +92,7 @@ where
         T: serde::Deserialize<'de>,
     {
         type Value = Option<Option<T>>;
-        fn expecting(
-            &self,
-            f: &mut std::fmt::Formatter<'_>,
-        ) -> std::fmt::Result {
+        fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
             f.write_str("a value, or null to clear the field")
         }
         fn visit_none<E>(self) -> Result<Self::Value, E>
@@ -159,11 +158,12 @@ impl AtParam {
 /// and UTC is at least a consistent answer — but it is a wrong one, so the
 /// value is echoed back in every response that uses it and the UI can show it.
 pub async fn hospital_tz(pool: &sqlx::PgPool) -> chrono_tz::Tz {
-    let name: Option<String> = sqlx::query_scalar("SELECT timezone FROM hospitals ORDER BY id LIMIT 1")
-        .fetch_optional(pool)
-        .await
-        .ok()
-        .flatten();
+    let name: Option<String> =
+        sqlx::query_scalar("SELECT timezone FROM hospitals ORDER BY id LIMIT 1")
+            .fetch_optional(pool)
+            .await
+            .ok()
+            .flatten();
     name.and_then(|n| n.parse::<chrono_tz::Tz>().ok())
         .unwrap_or(chrono_tz::UTC)
 }
@@ -192,10 +192,7 @@ async fn health(axum::extract::State(state): axum::extract::State<AppState>) -> 
 async fn api_not_found(
     axum::extract::Path(rest): axum::extract::Path<String>,
     method: axum::http::Method,
-) -> (
-    axum::http::StatusCode,
-    axum::Json<serde_json::Value>,
-) {
+) -> (axum::http::StatusCode, axum::Json<serde_json::Value>) {
     (
         axum::http::StatusCode::NOT_FOUND,
         axum::Json(serde_json::json!({

@@ -53,8 +53,14 @@ impl BedState {
 #[serde(rename_all = "snake_case")]
 pub enum Conflict {
     BedOutOfService,
-    Occupied { stay_id: Uuid, until: Option<DateTime<Utc>> },
-    Blocked { block_id: Uuid, kind: &'static str },
+    Occupied {
+        stay_id: Uuid,
+        until: Option<DateTime<Utc>>,
+    },
+    Blocked {
+        block_id: Uuid,
+        kind: &'static str,
+    },
 }
 
 /// State of a bed at an instant.
@@ -303,13 +309,19 @@ mod tests {
 
     #[test]
     fn inactive_bed_is_out_of_service() {
-        assert_eq!(bed_state_at(false, &[], &[], dt(10, 9)), BedState::OutOfService);
+        assert_eq!(
+            bed_state_at(false, &[], &[], dt(10, 9)),
+            BedState::OutOfService
+        );
     }
 
     #[test]
     fn active_stay_occupies() {
         let s = stay(StayStatus::Active, dt(9, 8), Some(dt(12, 10)));
-        assert_eq!(bed_state_at(true, &[&s], &[], dt(10, 9)), BedState::Occupied);
+        assert_eq!(
+            bed_state_at(true, &[&s], &[], dt(10, 9)),
+            BedState::Occupied
+        );
         assert_eq!(bed_state_at(true, &[&s], &[], dt(12, 10)), BedState::Free);
     }
 
@@ -317,7 +329,10 @@ mod tests {
     fn planned_stay_reserves() {
         let s = stay(StayStatus::Planned, dt(11, 14), None);
         assert_eq!(bed_state_at(true, &[&s], &[], dt(10, 9)), BedState::Free);
-        assert_eq!(bed_state_at(true, &[&s], &[], dt(11, 15)), BedState::Reserved);
+        assert_eq!(
+            bed_state_at(true, &[&s], &[], dt(11, 15)),
+            BedState::Reserved
+        );
     }
 
     #[test]
@@ -328,7 +343,10 @@ mod tests {
             bed_state_at(true, &[&s], &[&b], dt(10, 9)),
             BedState::Cleaning
         );
-        assert_eq!(bed_state_at(true, &[&s], &[&b], dt(10, 12)), BedState::Reserved);
+        assert_eq!(
+            bed_state_at(true, &[&s], &[&b], dt(10, 12)),
+            BedState::Reserved
+        );
     }
 
     #[test]
@@ -394,10 +412,7 @@ mod tests {
     fn release_at_chains_known_ends_like_earliest_free() {
         let s = stay(StayStatus::Active, dt(9, 8), Some(dt(11, 11)));
         let b = block(BlockKind::Cleaning, dt(11, 11), Some(dt(11, 14)));
-        assert_eq!(
-            release_at(true, &[&s], &[&b], dt(10, 9)),
-            Some(dt(11, 14))
-        );
+        assert_eq!(release_at(true, &[&s], &[&b], dt(10, 9)), Some(dt(11, 14)));
     }
 
     #[test]
@@ -453,6 +468,9 @@ mod tests {
     #[test]
     fn release_at_waits_out_a_future_reservation() {
         let planned = stay(StayStatus::Planned, dt(12, 8), Some(dt(13, 8)));
-        assert_eq!(release_at(true, &[&planned], &[], dt(10, 9)), Some(dt(13, 8)));
+        assert_eq!(
+            release_at(true, &[&planned], &[], dt(10, 9)),
+            Some(dt(13, 8))
+        );
     }
 }

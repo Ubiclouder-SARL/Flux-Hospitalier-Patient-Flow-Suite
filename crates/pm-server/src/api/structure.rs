@@ -45,19 +45,22 @@ pub fn routes() -> Router<AppState> {
             put(update_building).delete(delete_building),
         )
         .route("/structure/poles", post(create_pole))
-        .route("/structure/poles/{id}", put(update_pole).delete(delete_pole))
+        .route(
+            "/structure/poles/{id}",
+            put(update_pole).delete(delete_pole),
+        )
         .route("/structure/units", post(create_unit))
-        .route("/structure/units/{id}", put(update_unit).delete(delete_unit))
+        .route(
+            "/structure/units/{id}",
+            put(update_unit).delete(delete_unit),
+        )
         .route("/structure/rooms", post(create_room))
         .route(
             "/structure/rooms/{id}",
             put(update_room).delete(delete_room),
         )
         .route("/structure/beds", get(list_beds).post(create_bed))
-        .route(
-            "/structure/beds/{id}",
-            put(update_bed).delete(delete_bed),
-        )
+        .route("/structure/beds/{id}", put(update_bed).delete(delete_bed))
         .route("/structure/specialties", post(create_specialty))
         .route(
             "/structure/specialties/{id}",
@@ -206,11 +209,10 @@ async fn get_tree(State(state): State<AppState>, user: AuthUser) -> ApiResult<Js
     .fetch_all(&state.pool)
     .await?;
 
-    let translations: Vec<(Uuid, String, String)> = sqlx::query_as(
-        "SELECT specialty_id, locale, name FROM specialty_translations",
-    )
-    .fetch_all(&state.pool)
-    .await?;
+    let translations: Vec<(Uuid, String, String)> =
+        sqlx::query_as("SELECT specialty_id, locale, name FROM specialty_translations")
+            .fetch_all(&state.pool)
+            .await?;
 
     // Rooms and beds, so the admin can edit the whole way down instead of
     // stopping at the unit and being sent to look for a screen that does not
@@ -295,44 +297,46 @@ async fn get_tree(State(state): State<AppState>, user: AuthUser) -> ApiResult<Js
 
     let units_by_pole = group(units.iter().map(|u| (u.pole_id, u)));
 
-    let pole_nodes = poles.iter().map(|(id, building_id, code, name, color, sort)| {
-        let mine = units_by_pole.get(id).cloned().unwrap_or_default();
-        let mut counts = NodeCounts {
-            children: mine.len() as i64,
-            ..Default::default()
-        };
-        for u in &mine {
-            counts.beds += u.beds;
-            counts.stays += u.stays;
-        }
-        let deletable = !counts.blocking();
-        StructureNode {
-            id: *id,
-            code: code.clone(),
-            name: name.clone(),
-            sort_order: *sort,
-            is_active: true,
-            counts,
-            deletable,
-            color: color.clone(),
-            parent_id: Some(*building_id),
-            primary_specialty_id: None,
-            allowed_overflow_specialty_ids: None,
-            allowed_band_codes: None,
-            capacity: None,
-            type_code: None,
-            labels: None,
-            profile_code: None,
-            attributes: None,
-            children_nodes: mine
-                .into_iter()
-                .map(|u| {
-                    let rooms = rooms_by_unit.remove(&u.id).unwrap_or_default();
-                    unit_node(u, rooms)
-                })
-                .collect(),
-        }
-    });
+    let pole_nodes = poles
+        .iter()
+        .map(|(id, building_id, code, name, color, sort)| {
+            let mine = units_by_pole.get(id).cloned().unwrap_or_default();
+            let mut counts = NodeCounts {
+                children: mine.len() as i64,
+                ..Default::default()
+            };
+            for u in &mine {
+                counts.beds += u.beds;
+                counts.stays += u.stays;
+            }
+            let deletable = !counts.blocking();
+            StructureNode {
+                id: *id,
+                code: code.clone(),
+                name: name.clone(),
+                sort_order: *sort,
+                is_active: true,
+                counts,
+                deletable,
+                color: color.clone(),
+                parent_id: Some(*building_id),
+                primary_specialty_id: None,
+                allowed_overflow_specialty_ids: None,
+                allowed_band_codes: None,
+                capacity: None,
+                type_code: None,
+                labels: None,
+                profile_code: None,
+                attributes: None,
+                children_nodes: mine
+                    .into_iter()
+                    .map(|u| {
+                        let rooms = rooms_by_unit.remove(&u.id).unwrap_or_default();
+                        unit_node(u, rooms)
+                    })
+                    .collect(),
+            }
+        });
 
     let mut poles_by_building: HashMap<Uuid, Vec<StructureNode>> = HashMap::new();
     for (node, pole) in pole_nodes.zip(poles.iter()) {
@@ -674,11 +678,9 @@ async fn update_hospital(
     // visiting window, every booking and every discharge hour by whatever
     // offset the wrong zone carries, and the operator would have no way to
     // see it. So it is parsed, not pattern-matched.
-    let tz: chrono_tz::Tz = body
-        .timezone
-        .trim()
-        .parse()
-        .map_err(|_| ApiError::BadRequest(format!("`{}` is not a timezone I know", body.timezone)))?;
+    let tz: chrono_tz::Tz = body.timezone.trim().parse().map_err(|_| {
+        ApiError::BadRequest(format!("`{}` is not a timezone I know", body.timezone))
+    })?;
 
     sqlx::query("UPDATE hospitals SET name = $2, timezone = $3 WHERE id = $1")
         .bind(id)
@@ -796,21 +798,23 @@ async fn list_unit_profiles(
 
     Ok(Json(
         rows.into_iter()
-            .map(|(code, attrs, policy, is_active, sort_order, units_using)| {
-                // The default is never removable: new units land on it, so
-                // deleting it would leave the column's default dangling.
-                let deletable = units_using == 0 && code != "general";
-                UnitProfileView {
-                    labels: labels.remove(&code).unwrap_or_default(),
-                    code,
-                    attrs,
-                    policy,
-                    is_active,
-                    sort_order,
-                    units_using,
-                    deletable,
-                }
-            })
+            .map(
+                |(code, attrs, policy, is_active, sort_order, units_using)| {
+                    // The default is never removable: new units land on it, so
+                    // deleting it would leave the column's default dangling.
+                    let deletable = units_using == 0 && code != "general";
+                    UnitProfileView {
+                        labels: labels.remove(&code).unwrap_or_default(),
+                        code,
+                        attrs,
+                        policy,
+                        is_active,
+                        sort_order,
+                        units_using,
+                        deletable,
+                    }
+                },
+            )
             .collect(),
     ))
 }
@@ -862,14 +866,11 @@ fn validate_profile_attrs(raw: &serde_json::Value) -> ApiResult<serde_json::Valu
                 "unknown room attribute `{name}`"
             )));
         };
-        let on = value.as_bool().ok_or_else(|| {
-            ApiError::BadRequest(format!("`{name}` must be true or false"))
-        })?;
+        let on = value
+            .as_bool()
+            .ok_or_else(|| ApiError::BadRequest(format!("`{name}` must be true or false")))?;
         if on {
-            out.insert(
-                attr.as_str().to_owned(),
-                serde_json::Value::Bool(true),
-            );
+            out.insert(attr.as_str().to_owned(), serde_json::Value::Bool(true));
         }
     }
     Ok(serde_json::Value::Object(out))
@@ -967,7 +968,9 @@ async fn create_unit_profile(
     )
     .await;
 
-    Ok(Json(serde_json::json!({ "ok": true, "id": id, "code": code })))
+    Ok(Json(
+        serde_json::json!({ "ok": true, "id": id, "code": code }),
+    ))
 }
 
 async fn update_unit_profile(
@@ -978,11 +981,10 @@ async fn update_unit_profile(
 ) -> ApiResult<Json<serde_json::Value>> {
     user.require(Role::Admin)?;
 
-    let existing: Option<(Uuid,)> =
-        sqlx::query_as("SELECT id FROM unit_profiles WHERE code = $1")
-            .bind(&code)
-            .fetch_optional(&state.pool)
-            .await?;
+    let existing: Option<(Uuid,)> = sqlx::query_as("SELECT id FROM unit_profiles WHERE code = $1")
+        .bind(&code)
+        .fetch_optional(&state.pool)
+        .await?;
     let (id,) = ApiError::required(existing, "unit profile")?;
 
     if let Some(raw) = &body.attrs {
@@ -1131,7 +1133,9 @@ async fn create_building(
     .bind(body.sort_order.unwrap_or(0))
     .execute(&state.pool)
     .await
-    .map_err(unique_as_conflict("a building with that code already exists"))?;
+    .map_err(unique_as_conflict(
+        "a building with that code already exists",
+    ))?;
 
     audit(&state, &user, "building.created", "building", id, &body).await;
     Ok(Json(serde_json::json!({ "ok": true, "id": id })))
@@ -1219,7 +1223,9 @@ async fn create_pole(
     .bind(body.sort_order.unwrap_or(0))
     .execute(&state.pool)
     .await
-    .map_err(unique_as_conflict("a pôle with that code already exists in that building"))?;
+    .map_err(unique_as_conflict(
+        "a pôle with that code already exists in that building",
+    ))?;
 
     audit(&state, &user, "pole.created", "pole", id, &body).await;
     Ok(Json(serde_json::json!({ "ok": true, "id": id })))
@@ -1334,7 +1340,11 @@ async fn create_unit(
     .bind(&code)
     .bind(&name)
     .bind(body.primary_specialty_id)
-    .bind(body.allowed_overflow_specialty_ids.clone().unwrap_or_default())
+    .bind(
+        body.allowed_overflow_specialty_ids
+            .clone()
+            .unwrap_or_default(),
+    )
     .bind(body.allowed_band_codes.clone())
     .bind(&profile)
     .bind(body.is_active.unwrap_or(true))
@@ -1373,7 +1383,11 @@ async fn update_unit(
     .bind(id)
     .bind(&name)
     .bind(body.primary_specialty_id)
-    .bind(body.allowed_overflow_specialty_ids.clone().unwrap_or_default())
+    .bind(
+        body.allowed_overflow_specialty_ids
+            .clone()
+            .unwrap_or_default(),
+    )
     .bind(body.allowed_band_codes.clone())
     .bind(body.is_active.unwrap_or(true))
     .bind(body.sort_order.unwrap_or(0))
@@ -1564,7 +1578,11 @@ fn check_capacity(t: &RoomTypeDef, capacity: i16) -> Result<(), ApiError> {
         .unwrap_or_else(|| t.code.clone())
         .to_lowercase();
     let holds = if t.min_beds == t.max_beds {
-        format!("{} bed{}", t.min_beds, if t.min_beds == 1 { "" } else { "s" })
+        format!(
+            "{} bed{}",
+            t.min_beds,
+            if t.min_beds == 1 { "" } else { "s" }
+        )
     } else {
         format!("{} to {} beds", t.min_beds, t.max_beds)
     };
@@ -1614,10 +1632,7 @@ fn check_capacity_against_beds(beds: i64, capacity: i16) -> Result<(), ApiError>
 
 fn clean_gender_policy(raw: &str) -> Result<String, ApiError> {
     ApiError::ensure(
-        matches!(
-            raw,
-            "same_sex" | "any" | "female_only" | "male_only"
-        ),
+        matches!(raw, "same_sex" | "any" | "female_only" | "male_only"),
         ApiError::BadRequest,
         "gender_policy is same_sex, any, female_only or male_only",
     )?;
@@ -1655,9 +1670,7 @@ async fn create_room(
         check_capacity(t, capacity)?;
     }
 
-    let gender = clean_gender_policy(
-        body.gender_policy.as_deref().unwrap_or("same_sex"),
-    )?;
+    let gender = clean_gender_policy(body.gender_policy.as_deref().unwrap_or("same_sex"))?;
 
     let id = Uuid::now_v7();
     let [single, private_bath, window, quiet, near_nurses_base, accessible, bariatric, isolation, monitored] =
@@ -1704,12 +1717,11 @@ async fn update_room(
     user.require(Role::Admin)?;
     let label = clean(&body.name, "a room needs a label")?;
 
-    let existing: Option<(i16, Option<String>, String)> = sqlx::query_as(
-        "SELECT capacity, type_code, gender_policy FROM rooms WHERE id = $1",
-    )
-    .bind(id)
-    .fetch_optional(&state.pool)
-    .await?;
+    let existing: Option<(i16, Option<String>, String)> =
+        sqlx::query_as("SELECT capacity, type_code, gender_policy FROM rooms WHERE id = $1")
+            .bind(id)
+            .fetch_optional(&state.pool)
+            .await?;
     let (cur_capacity, cur_type, cur_gender) = ApiError::required(existing, "room")?;
 
     // Absent means *unchanged*, not *defaulted*. A form that posts only the
@@ -1955,7 +1967,8 @@ fn check_grade(g: Option<i16>) -> Result<Option<i16>, ApiError> {
             ApiError::BadRequest,
             format!(
                 "grade_override must be between {} and {}",
-                pm_core::MIN_GRADE, pm_core::MAX_GRADE
+                pm_core::MIN_GRADE,
+                pm_core::MAX_GRADE
             ),
         )?;
     }
@@ -2136,7 +2149,9 @@ async fn update_bed(
     .bind(active)
     .execute(&state.pool)
     .await
-    .map_err(unique_as_conflict("a bed with that label already exists in that room"))?;
+    .map_err(unique_as_conflict(
+        "a bed with that label already exists in that room",
+    ))?;
     ApiError::ensure(
         res.rows_affected() > 0,
         ApiError::NotFound,
@@ -2207,16 +2222,12 @@ async fn delete_bed(
         crate::modules::topics::BED_CHANGED,
         serde_json::json!({}),
     ));
-    Ok(Json(serde_json::json!({ "ok": true, "blocks_removed": blocks })))
+    Ok(Json(
+        serde_json::json!({ "ok": true, "blocks_removed": blocks }),
+    ))
 }
 
-async fn audit_bed(
-    state: &AppState,
-    user: &AuthUser,
-    action: &str,
-    ids: &[Uuid],
-    body: &BedInput,
-) {
+async fn audit_bed(state: &AppState, user: &AuthUser, action: &str, ids: &[Uuid], body: &BedInput) {
     // The audit is a record of what was *touched*, not a snapshot of the
     // request shape. `grade_override` has three states and flattening them
     // makes a plain rename read as though someone removed a manual grade.
@@ -2229,7 +2240,10 @@ async fn audit_bed(
         payload.insert("grade_adjust".into(), serde_json::json!(adjust));
     }
     if let Some(override_) = &body.grade_override {
-        payload.insert("grade_override".into(), serde_json::json!(override_.clone()));
+        payload.insert(
+            "grade_override".into(),
+            serde_json::json!(override_.clone()),
+        );
     }
     if let Some(active) = body.is_active {
         payload.insert("is_active".into(), serde_json::json!(active));
@@ -2266,7 +2280,9 @@ async fn create_specialty(
     .bind(body.is_active.unwrap_or(true))
     .execute(&state.pool)
     .await
-    .map_err(unique_as_conflict("a specialty with that code already exists"))?;
+    .map_err(unique_as_conflict(
+        "a specialty with that code already exists",
+    ))?;
 
     write_labels(&state, id, &body.labels).await?;
     audit(&state, &user, "specialty.created", "specialty", id, &body).await;
@@ -2375,7 +2391,9 @@ async fn write_labels(
 
 fn unique_as_conflict(msg: &'static str) -> impl Fn(sqlx::Error) -> ApiError {
     move |e| match &e {
-        sqlx::Error::Database(db) if db.message().contains("unique") => ApiError::Conflict(msg.into()),
+        sqlx::Error::Database(db) if db.message().contains("unique") => {
+            ApiError::Conflict(msg.into())
+        }
         other => ApiError::Internal(other.to_string()),
     }
 }
@@ -2406,13 +2424,7 @@ async fn audit(
 
 /// The room audit names the number and the type, because those are the two
 /// fields whose disagreement is the thing worth finding in the log later.
-async fn audit_room(
-    state: &AppState,
-    user: &AuthUser,
-    action: &str,
-    id: Uuid,
-    body: &RoomInput,
-) {
+async fn audit_room(state: &AppState, user: &AuthUser, action: &str, id: Uuid, body: &RoomInput) {
     crate::audit::record(
         &state.pool,
         Some(user),

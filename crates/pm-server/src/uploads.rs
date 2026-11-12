@@ -88,9 +88,9 @@ pub fn store(config: &Config, bytes: &[u8]) -> Result<Stored, ApiError> {
     limits.max_alloc = Some(256 * 1024 * 1024);
     reader.limits(limits);
 
-    let decoded = reader.decode().map_err(|_| {
-        ApiError::BadRequest("that file is not a JPEG or PNG image".into())
-    })?;
+    let decoded = reader
+        .decode()
+        .map_err(|_| ApiError::BadRequest("that file is not a JPEG or PNG image".into()))?;
 
     // `thumbnail` fits the image *into* the box, which means it also upscales
     // a small one — a 400x300 photo would come back as 1600x1200, blurrier
@@ -241,10 +241,7 @@ mod tests {
             "DEADBEEFDEADBEEFDEADBEEFDEADBEEF1234.jpg",
             "a]b]c]d]e]f]g]h]i]j]k]l]m]n]o].jpg",
         ] {
-            assert!(
-                read(&cfg, bad).is_err(),
-                "{bad} must not be readable"
-            );
+            assert!(read(&cfg, bad).is_err(), "{bad} must not be readable");
         }
         let _ = std::fs::remove_dir_all(&cfg.data_dir);
     }

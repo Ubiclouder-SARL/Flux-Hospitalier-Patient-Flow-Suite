@@ -112,10 +112,16 @@ async fn list(
     let statuses: Vec<&str> = q
         .status
         .as_deref()
-        .map(|s| s.split(',').map(str::trim).filter(|s| !s.is_empty()).collect())
+        .map(|s| {
+            s.split(',')
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .collect()
+        })
         .unwrap_or_else(|| vec!["planned", "in_progress"]);
 
-    let rounds = store::list_rounds(&state.pool, &q.module, &statuses, q.limit.unwrap_or(50)).await?;
+    let rounds =
+        store::list_rounds(&state.pool, &q.module, &statuses, q.limit.unwrap_or(50)).await?;
 
     let out: Vec<RoundView> = rounds
         .into_iter()
@@ -202,7 +208,11 @@ async fn create(
     Ok(Json(round.into()))
 }
 
-async fn one(State(state): State<AppState>, user: AuthUser, Path(id): Path<Uuid>) -> ApiResult<Json<RoundView>> {
+async fn one(
+    State(state): State<AppState>,
+    user: AuthUser,
+    Path(id): Path<Uuid>,
+) -> ApiResult<Json<RoundView>> {
     let round = store::load_round(&state.pool, id).await?;
     crate::modules::require(&user, &round.module_id)?;
     ApiError::ensure(
@@ -264,7 +274,9 @@ async fn stop_status(
         "done" => StopStatus::Done,
         "skipped" => StopStatus::Skipped,
         other => {
-            return Err(ApiError::BadRequest(format!("unknown stop status `{other}`")));
+            return Err(ApiError::BadRequest(format!(
+                "unknown stop status `{other}`"
+            )));
         }
     };
 
@@ -278,8 +290,7 @@ async fn stop_status(
     .fetch_optional(&state.pool)
     .await?;
 
-    let (round_id, unit_id, module_id) =
-        ApiError::required(row, "round stop")?;
+    let (round_id, unit_id, module_id) = ApiError::required(row, "round stop")?;
     crate::modules::require(&user, &module_id)?;
     ApiError::ensure(
         closable(&user, &module_id, unit_id),
@@ -302,7 +313,11 @@ async fn stop_status(
     })))
 }
 
-async fn cancel(State(state): State<AppState>, user: AuthUser, Path(id): Path<Uuid>) -> ApiResult<Json<serde_json::Value>> {
+async fn cancel(
+    State(state): State<AppState>,
+    user: AuthUser,
+    Path(id): Path<Uuid>,
+) -> ApiResult<Json<serde_json::Value>> {
     let round = store::load_round(&state.pool, id).await?;
     crate::modules::require(&user, &round.module_id)?;
     ApiError::ensure(

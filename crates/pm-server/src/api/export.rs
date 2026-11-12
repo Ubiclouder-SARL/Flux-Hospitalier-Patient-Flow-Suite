@@ -28,14 +28,14 @@ use axum::{
     Router,
 };
 use chrono::{Datelike, Timelike, Utc};
-use sqlx::{Row as _, PgPool};
+use sqlx::{PgPool, Row as _};
 use uuid::Uuid;
 
 use crate::api::board::visible_units;
 use crate::auth::AuthUser;
 use crate::error::{ApiError, ApiResult};
-use pm_core::rules::Role;
 use crate::AppState;
+use pm_core::rules::Role;
 
 pub fn routes() -> Router<AppState> {
     Router::new().route("/export/{dataset}", get(export))
@@ -406,7 +406,11 @@ async fn export(
 }
 
 /// Runs a scoped query and returns every cell as text.
-async fn collect(pool: &PgPool, sql: &'static str, scope: Option<&[Uuid]>) -> ApiResult<Vec<Vec<String>>> {
+async fn collect(
+    pool: &PgPool,
+    sql: &'static str,
+    scope: Option<&[Uuid]>,
+) -> ApiResult<Vec<Vec<String>>> {
     let rows = sqlx::query(sql)
         .bind(scope.map(|v| v.to_vec()))
         .fetch_all(pool)
@@ -456,7 +460,13 @@ fn cell(v: &str) -> String {
 /// double-clicked by someone who is not thinking about encodings.
 fn render(headers: &[&str], rows: &[Vec<String>]) -> Vec<u8> {
     let mut out = String::from("\u{feff}");
-    out.push_str(&headers.iter().map(|h| cell(h)).collect::<Vec<_>>().join(","));
+    out.push_str(
+        &headers
+            .iter()
+            .map(|h| cell(h))
+            .collect::<Vec<_>>()
+            .join(","),
+    );
     out.push_str("\r\n");
     for r in rows {
         out.push_str(&r.iter().map(|c| cell(c)).collect::<Vec<_>>().join(","));
@@ -583,7 +593,10 @@ pub(crate) fn records(rows: Vec<Vec<String>>) -> ApiResult<Vec<Record>> {
             "the file has a header but no rows".into(),
         ));
     }
-    let headers = rows[0].iter().map(|h| h.trim().to_string()).collect::<Vec<_>>();
+    let headers = rows[0]
+        .iter()
+        .map(|h| h.trim().to_string())
+        .collect::<Vec<_>>();
     Ok(rows[1..]
         .iter()
         .enumerate()

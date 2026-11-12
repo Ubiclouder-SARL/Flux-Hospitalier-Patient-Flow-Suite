@@ -19,8 +19,8 @@ use chrono::{DateTime, Datelike, Utc};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-use crate::api::{hospital_tz, parse_time, parse_time_end};
 use crate::api::rounds::publish;
+use crate::api::{hospital_tz, parse_time, parse_time_end};
 use crate::auth::AuthUser;
 use crate::error::{ApiError, ApiResult};
 use crate::state::AppState;
@@ -101,7 +101,12 @@ async fn list_visits(
     let statuses: Vec<&str> = q
         .status
         .as_deref()
-        .map(|s| s.split(',').map(str::trim).filter(|s| !s.is_empty()).collect())
+        .map(|s| {
+            s.split(',')
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .collect()
+        })
         .unwrap_or_else(|| vec!["expected", "present"]);
 
     let rows = sqlx::query_as::<_, VisitRow>(sqlx::AssertSqlSafe(format!(
@@ -183,9 +188,17 @@ async fn create_visit(
         "a visit needs a visitor name",
     )?;
     let party = body.party_size.unwrap_or(1);
-    ApiError::ensure(party > 0, ApiError::BadRequest, "party size must be at least one")?;
+    ApiError::ensure(
+        party > 0,
+        ApiError::BadRequest,
+        "party size must be at least one",
+    )?;
 
-    let scheduled = body.scheduled_at.as_ref().map(|s| parse_time(s)).transpose()?;
+    let scheduled = body
+        .scheduled_at
+        .as_ref()
+        .map(|s| parse_time(s))
+        .transpose()?;
 
     // The unit comes from the patient's live stay when we can get it, so the
     // lobby board can group by ward without reception typing it twice.
@@ -334,11 +347,10 @@ async fn depart(
     Path(id): Path<Uuid>,
 ) -> ApiResult<Json<serde_json::Value>> {
     crate::modules::require(&user, MODULE)?;
-    let current: Option<String> =
-        sqlx::query_scalar("SELECT status FROM visits WHERE id = $1")
-            .bind(id)
-            .fetch_optional(&state.pool)
-            .await?;
+    let current: Option<String> = sqlx::query_scalar("SELECT status FROM visits WHERE id = $1")
+        .bind(id)
+        .fetch_optional(&state.pool)
+        .await?;
     let current = ApiError::required(current, "visit")?;
     ApiError::ensure(
         current == "present",
@@ -403,15 +415,17 @@ async fn list_hours(
 
     Ok(Json(
         rows.into_iter()
-            .map(|(id, unit_id, unit_name, day_of_week, starts, ends, max_visitors)| HoursView {
-                id,
-                unit_id,
-                unit_name,
-                day_of_week,
-                starts,
-                ends,
-                max_visitors,
-            })
+            .map(
+                |(id, unit_id, unit_name, day_of_week, starts, ends, max_visitors)| HoursView {
+                    id,
+                    unit_id,
+                    unit_name,
+                    day_of_week,
+                    starts,
+                    ends,
+                    max_visitors,
+                },
+            )
             .collect(),
     ))
 }
@@ -500,10 +514,11 @@ async fn delete_hours(
 ) -> ApiResult<Json<serde_json::Value>> {
     crate::modules::require(&user, MODULE)?;
 
-    let unit_id: Option<Uuid> = sqlx::query_scalar("SELECT unit_id FROM visiting_hours WHERE id = $1")
-        .bind(id)
-        .fetch_optional(&state.pool)
-        .await?;
+    let unit_id: Option<Uuid> =
+        sqlx::query_scalar("SELECT unit_id FROM visiting_hours WHERE id = $1")
+            .bind(id)
+            .fetch_optional(&state.pool)
+            .await?;
     let unit_id = ApiError::required(unit_id, "visiting hours")?;
     ApiError::ensure(
         user.can_access_unit_in(MODULE, unit_id),
@@ -554,7 +569,8 @@ async fn is_open(
     .fetch_optional(pool)
     .await?;
 
-    Ok(row.map(|(s, e)| hhmm.as_str() >= s.as_str() && hhmm.as_str() <= e.as_str())
+    Ok(row
+        .map(|(s, e)| hhmm.as_str() >= s.as_str() && hhmm.as_str() <= e.as_str())
         .unwrap_or(false))
 }
 

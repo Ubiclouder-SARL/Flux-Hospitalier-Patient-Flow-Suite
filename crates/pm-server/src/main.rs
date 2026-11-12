@@ -236,10 +236,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                             "  {:<12} {:<22} {:<17} + {module} as {role}",
                             a.username, a.password, a.base_role
                         ),
-                        None => println!(
-                            "  {:<12} {:<22} {}",
-                            a.username, a.password, a.base_role
-                        ),
+                        None => println!("  {:<12} {:<22} {}", a.username, a.password, a.base_role),
                     }
                 }
             }
@@ -248,14 +245,21 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         Command::Backup { out } => {
             let dest = out.unwrap_or_else(|| {
                 let stamp = chrono::Utc::now().format("%Y%m%d-%H%M%S");
-                config.backups_dir().join(format!("patientmgmt-{stamp}.sql"))
+                config
+                    .backups_dir()
+                    .join(format!("patientmgmt-{stamp}.sql"))
             });
             backup(&config, &dest).await?;
             println!("backup written to {}", dest.display());
             Ok(())
         }
         Command::Restore { file, yes } => {
-            if !yes && !confirm(&format!("restore {} over the live database? [y/N] ", file.display())) {
+            if !yes
+                && !confirm(&format!(
+                    "restore {} over the live database? [y/N] ",
+                    file.display()
+                ))
+            {
                 println!("aborted");
                 return Ok(());
             }
@@ -270,7 +274,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                     db::init(&layout, force).await?;
                     println!("cluster initialized at {}", layout.data_dir.display());
                     println!("database: {}", layout.database);
-                    println!("password file: {}", config.data_dir.join("db_password").display());
+                    println!(
+                        "password file: {}",
+                        config.data_dir.join("db_password").display()
+                    );
                     Ok(())
                 }
                 DbAction::Start => {
@@ -314,7 +321,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
             UpdateAction::Apply => {
                 let backup = update::apply(&config.data_dir)?;
-                println!("update applied; previous binary kept at {}", backup.display());
+                println!(
+                    "update applied; previous binary kept at {}",
+                    backup.display()
+                );
                 println!("restart the service to run the new version");
                 Ok(())
             }
@@ -352,8 +362,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             let state = AppState::new(pool, Arc::new(config.clone()), Arc::new(ws::Hub::new()));
             let app = api::router(state.clone())
                 .layer(
-                    tower_http::trace::TraceLayer::new_for_http()
-                        .make_span_with(tower_http::trace::DefaultMakeSpan::new().level(tracing::Level::INFO)),
+                    tower_http::trace::TraceLayer::new_for_http().make_span_with(
+                        tower_http::trace::DefaultMakeSpan::new().level(tracing::Level::INFO),
+                    ),
                 )
                 .layer(
                     tower_http::cors::CorsLayer::new()
@@ -386,7 +397,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 eprintln!();
                 eprintln!("  Patient Management {version}", version = pm_core::VERSION);
                 eprintln!("  this machine : https://{local}");
-                eprintln!("  on the LAN   : https://<this host's address>:{}", addr.port());
+                eprintln!(
+                    "  on the LAN   : https://<this host's address>:{}",
+                    addr.port()
+                );
                 eprintln!("  certificate  : {}", subjects.join(", "));
                 eprintln!("  trust once   : {}", paths.ca_cert.display());
                 eprintln!();
@@ -408,7 +422,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 eprintln!();
                 eprintln!("  Patient Management {version}", version = pm_core::VERSION);
                 eprintln!("  this machine : http://{local}");
-                eprintln!("  on the LAN   : http://<this host's address>:{}", addr.port());
+                eprintln!(
+                    "  on the LAN   : http://<this host's address>:{}",
+                    addr.port()
+                );
                 eprintln!("  WARNING: TLS is disabled for this run.");
                 eprintln!();
                 axum::serve(listener, app)
@@ -442,7 +459,11 @@ async fn connect(config: &Config) -> Result<sqlx::PgPool, Box<dyn std::error::Er
     let url = if config.database_url.contains("sslmode=") {
         config.database_url.clone()
     } else {
-        let sep = if config.database_url.contains('?') { '&' } else { '?' };
+        let sep = if config.database_url.contains('?') {
+            '&'
+        } else {
+            '?'
+        };
         format!("{}{}sslmode=disable", config.database_url, sep)
     };
 
@@ -491,7 +512,10 @@ async fn backup(config: &Config, dest: &std::path::Path) -> Result<(), Box<dyn s
     Err("pg_dump was not found (checked the bundled runtime and PATH); install the PostgreSQL client tools or set PM_PG_BIN".into())
 }
 
-async fn restore(config: &Config, file: &std::path::Path) -> Result<(), Box<dyn std::error::Error>> {
+async fn restore(
+    config: &Config,
+    file: &std::path::Path,
+) -> Result<(), Box<dyn std::error::Error>> {
     let psql = resolve_tool(config, "psql")
         .ok_or("psql was not found (checked the bundled runtime and PATH); set PM_PG_BIN")?;
     let status = tokio::process::Command::new(psql)
@@ -603,7 +627,9 @@ async fn shutdown_signal() {
     };
     #[cfg(not(windows))]
     let terminate = async {
-        if let Ok(mut sig) = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()) {
+        if let Ok(mut sig) =
+            tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
+        {
             sig.recv().await;
         }
     };

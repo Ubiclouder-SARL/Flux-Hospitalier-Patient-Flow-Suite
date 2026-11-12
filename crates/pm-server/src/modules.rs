@@ -172,21 +172,51 @@ static LITS: ModuleDef = ModuleDef {
     icon: "bed",
     default_path: "/lits/cockpit",
     wall_path: Some("/wall/lits"),
-    event_topics: &[topics::BED, topics::PATIENT, topics::REQUEST, topics::CONFIG],
+    event_topics: &[
+        topics::BED,
+        topics::PATIENT,
+        topics::REQUEST,
+        topics::CONFIG,
+    ],
     min_role: Role::Viewer,
     // Reading the board is the shared floor: every authenticated role gets it.
     grant_required: false,
     available: true,
     nav: &[
         nav("/lits/cockpit", "nav.cockpit", "bed", Role::Viewer),
-        nav("/lits/entries", "nav.entries", "door-open", Role::UnitCoordinator),
+        nav(
+            "/lits/entries",
+            "nav.entries",
+            "door-open",
+            Role::UnitCoordinator,
+        ),
         nav("/lits/exits", "nav.exits", "door", Role::UnitCoordinator),
         nav("/lits/blocks", "nav.blocks", "lock", Role::UnitCoordinator),
-        nav("/lits/planning", "nav.planning", "calendar-long", Role::Viewer),
-        nav("/lits/availability", "nav.availability", "search", Role::Viewer),
-        nav("/lits/forecast", "nav.forecast", "calendar-long", Role::Viewer),
+        nav(
+            "/lits/planning",
+            "nav.planning",
+            "calendar-long",
+            Role::Viewer,
+        ),
+        nav(
+            "/lits/availability",
+            "nav.availability",
+            "search",
+            Role::Viewer,
+        ),
+        nav(
+            "/lits/forecast",
+            "nav.forecast",
+            "calendar-long",
+            Role::Viewer,
+        ),
         nav("/lits/supply", "nav.supply", "bed", Role::Viewer),
-        nav("/lits/negotiation", "nav.negotiation", "shield", Role::UnitCoordinator),
+        nav(
+            "/lits/negotiation",
+            "nav.negotiation",
+            "shield",
+            Role::UnitCoordinator,
+        ),
         nav("/lits/admin", "nav.admin", "cog", Role::Admin),
     ],
 };
@@ -204,7 +234,12 @@ static REPAS: ModuleDef = ModuleDef {
     nav: &[
         nav("/repas/orders", "nav.mealOrders", "meal", Role::Viewer),
         nav("/repas/kitchen", "nav.mealKitchen", "service", Role::Viewer),
-        nav("/repas/menus", "nav.mealMenus", "calendar-long", Role::Viewer),
+        nav(
+            "/repas/menus",
+            "nav.mealMenus",
+            "calendar-long",
+            Role::Viewer,
+        ),
     ],
 };
 
@@ -219,9 +254,24 @@ static TRANSPORTS: ModuleDef = ModuleDef {
     grant_required: true,
     available: true,
     nav: &[
-        nav("/transports/queue", "nav.transportQueue", "transport", Role::Viewer),
-        nav("/transports/schedule", "nav.transportSchedule", "calendar-long", Role::Viewer),
-        nav("/transports/fleet", "nav.transportFleet", "asset", Role::Viewer),
+        nav(
+            "/transports/queue",
+            "nav.transportQueue",
+            "transport",
+            Role::Viewer,
+        ),
+        nav(
+            "/transports/schedule",
+            "nav.transportSchedule",
+            "calendar-long",
+            Role::Viewer,
+        ),
+        nav(
+            "/transports/fleet",
+            "nav.transportFleet",
+            "asset",
+            Role::Viewer,
+        ),
     ],
 };
 
@@ -236,11 +286,36 @@ static SERVICES: ModuleDef = ModuleDef {
     grant_required: true,
     available: true,
     nav: &[
-        nav("/services/bookings", "nav.serviceBookings", "service", Role::Viewer),
-        nav("/services/planning", "nav.servicePlanning", "calendar-long", Role::Viewer),
-        nav("/services/providers", "nav.serviceProviders", "users", Role::Viewer),
-        nav("/services/rentals", "nav.serviceRentals", "asset", Role::Viewer),
-        nav("/services/catalog", "nav.serviceCatalog", "search", Role::Viewer),
+        nav(
+            "/services/bookings",
+            "nav.serviceBookings",
+            "service",
+            Role::Viewer,
+        ),
+        nav(
+            "/services/planning",
+            "nav.servicePlanning",
+            "calendar-long",
+            Role::Viewer,
+        ),
+        nav(
+            "/services/providers",
+            "nav.serviceProviders",
+            "users",
+            Role::Viewer,
+        ),
+        nav(
+            "/services/rentals",
+            "nav.serviceRentals",
+            "asset",
+            Role::Viewer,
+        ),
+        nav(
+            "/services/catalog",
+            "nav.serviceCatalog",
+            "search",
+            Role::Viewer,
+        ),
     ],
 };
 
@@ -271,9 +346,24 @@ static MATERIEL: ModuleDef = ModuleDef {
     grant_required: true,
     available: true,
     nav: &[
-        nav("/materiel/workorders", "nav.assetWorkorders", "cog", Role::Viewer),
-        nav("/materiel/assets", "nav.assetRegister", "asset", Role::Viewer),
-        nav("/materiel/plans", "nav.assetPlans", "calendar-long", Role::Viewer),
+        nav(
+            "/materiel/workorders",
+            "nav.assetWorkorders",
+            "cog",
+            Role::Viewer,
+        ),
+        nav(
+            "/materiel/assets",
+            "nav.assetRegister",
+            "asset",
+            Role::Viewer,
+        ),
+        nav(
+            "/materiel/plans",
+            "nav.assetPlans",
+            "calendar-long",
+            Role::Viewer,
+        ),
     ],
 };
 
@@ -289,7 +379,12 @@ static VISITES: ModuleDef = ModuleDef {
     available: true,
     nav: &[
         nav("/visites/lobby", "nav.visitLobby", "visit", Role::Viewer),
-        nav("/visites/hours", "nav.visitHours", "calendar-long", Role::Viewer),
+        nav(
+            "/visites/hours",
+            "nav.visitHours",
+            "calendar-long",
+            Role::Viewer,
+        ),
     ],
 };
 
@@ -310,10 +405,30 @@ static PLAN_BLANC: ModuleDef = ModuleDef {
     grant_required: true,
     available: true,
     nav: &[
-        nav("/plan-blanc/declenchement", "nav.pbTrigger", "shield", Role::UnitCoordinator),
-        nav("/plan-blanc/capacite", "nav.pbCapacity", "bed", Role::Viewer),
-        nav("/plan-blanc/rappels", "nav.pbRecalls", "users", Role::Viewer),
-        nav("/plan-blanc/journal", "nav.pbJournal", "calendar-long", Role::Viewer),
+        nav(
+            "/plan-blanc/declenchement",
+            "nav.pbTrigger",
+            "shield",
+            Role::UnitCoordinator,
+        ),
+        nav(
+            "/plan-blanc/capacite",
+            "nav.pbCapacity",
+            "bed",
+            Role::Viewer,
+        ),
+        nav(
+            "/plan-blanc/rappels",
+            "nav.pbRecalls",
+            "users",
+            Role::Viewer,
+        ),
+        nav(
+            "/plan-blanc/journal",
+            "nav.pbJournal",
+            "calendar-long",
+            Role::Viewer,
+        ),
     ],
 };
 
@@ -366,7 +481,8 @@ pub fn view_for(user: &AuthUser) -> Vec<ModuleView> {
 /// Returns `NotFound` rather than `Forbidden` for an unbuilt module: there is
 /// nothing there, and saying so is not a secret worth keeping.
 pub fn require(user: &AuthUser, module_id: &str) -> ApiResult<&'static ModuleDef> {
-    let def = find(module_id).ok_or_else(|| ApiError::NotFound(format!("unknown module `{module_id}`")))?;
+    let def = find(module_id)
+        .ok_or_else(|| ApiError::NotFound(format!("unknown module `{module_id}`")))?;
     if !def.available {
         return Err(ApiError::NotFound(format!(
             "the {} module is declared but not installed",
@@ -461,7 +577,9 @@ mod tests {
     fn every_module_owns_its_own_event_namespace() {
         // Two modules must not share a prefix, or one's churn invalidates the
         // other's screens and the wall starts flickering for the wrong reason.
-        let all: Vec<&str> = modules().flat_map(|m| m.event_topics.iter().copied()).collect();
+        let all: Vec<&str> = modules()
+            .flat_map(|m| m.event_topics.iter().copied())
+            .collect();
         for (i, a) in all.iter().enumerate() {
             for b in all.iter().skip(i + 1) {
                 assert!(

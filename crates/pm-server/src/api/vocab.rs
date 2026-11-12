@@ -140,10 +140,20 @@ async fn create_reason(
     .bind(body.is_active.unwrap_or(true))
     .execute(&state.pool)
     .await
-    .map_err(unique_as_conflict("a block reason with that code already exists"))?;
+    .map_err(unique_as_conflict(
+        "a block reason with that code already exists",
+    ))?;
 
     write_reason_labels(&state, id, &body.labels).await?;
-    audit(&state, &user, "block_reason.created", "block_reason", id, &body).await;
+    audit(
+        &state,
+        &user,
+        "block_reason.created",
+        "block_reason",
+        id,
+        &body,
+    )
+    .await;
     Ok(Json(serde_json::json!({ "ok": true, "id": id })))
 }
 
@@ -170,7 +180,15 @@ async fn update_reason(
     )?;
 
     write_reason_labels(&state, id, &body.labels).await?;
-    audit(&state, &user, "block_reason.updated", "block_reason", id, &body).await;
+    audit(
+        &state,
+        &user,
+        "block_reason.updated",
+        "block_reason",
+        id,
+        &body,
+    )
+    .await;
     Ok(Json(serde_json::json!({ "ok": true, "id": id })))
 }
 
@@ -575,7 +593,9 @@ fn require_code_lower(raw: &Option<String>) -> Result<String, ApiError> {
 
 fn unique_as_conflict(msg: &'static str) -> impl Fn(sqlx::Error) -> ApiError {
     move |e| match &e {
-        sqlx::Error::Database(db) if db.message().contains("unique") => ApiError::Conflict(msg.into()),
+        sqlx::Error::Database(db) if db.message().contains("unique") => {
+            ApiError::Conflict(msg.into())
+        }
         other => ApiError::Internal(other.to_string()),
     }
 }

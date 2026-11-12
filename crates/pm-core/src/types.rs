@@ -49,7 +49,8 @@ impl Serialize for CalDate {
 impl<'de> Deserialize<'de> for CalDate {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         let raw = <&str as Deserialize>::deserialize(deserializer)?;
-        CalDate::from_str(raw).map_err(|_| de::Error::invalid_value(de::Unexpected::Str(raw), &"YYYY-MM-DD"))
+        CalDate::from_str(raw)
+            .map_err(|_| de::Error::invalid_value(de::Unexpected::Str(raw), &"YYYY-MM-DD"))
     }
 }
 

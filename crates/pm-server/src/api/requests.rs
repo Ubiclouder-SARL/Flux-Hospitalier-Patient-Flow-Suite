@@ -15,7 +15,7 @@ use pm_core::grade::{parse_attrs, Attr};
 use pm_core::model::TimeRange;
 use pm_core::placement::{rank_candidates, Candidate, Origin};
 use pm_core::rules::{
-    evaluate_placement, forbidden_checks, Check, PlacementRequest, RoomCandidate, Role, Severity,
+    evaluate_placement, forbidden_checks, Check, PlacementRequest, Role, RoomCandidate, Severity,
 };
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -198,7 +198,9 @@ async fn list(State(state): State<AppState>, user: AuthUser) -> ApiResult<Json<V
 
             let checks = match (&placement, unit) {
                 (Some(pl), Some(unit)) => match candidate_for(&snap, p.bed_id, window) {
-                    Some(candidate) => evaluate_placement(pl, &candidate, &snap.matrix_for(unit.id)),
+                    Some(candidate) => {
+                        evaluate_placement(pl, &candidate, &snap.matrix_for(unit.id))
+                    }
                     None => Vec::new(),
                 },
                 _ => Vec::new(),
@@ -236,7 +238,10 @@ async fn list(State(state): State<AppState>, user: AuthUser) -> ApiResult<Json<V
             reason: row.reason,
             status: row.status.clone(),
             due_at: row.due_at,
-            overdue: row.due_at.map(|d| d < now && row.status == "submitted").unwrap_or(false),
+            overdue: row
+                .due_at
+                .map(|d| d < now && row.status == "submitted")
+                .unwrap_or(false),
             required_attrs: json_strings(&row.required_attrs),
             preferred_attrs: json_preferred(&row.preferred_attrs),
             preset_code: row.preset_code.clone(),
@@ -286,7 +291,9 @@ async fn create(
         .collect::<ApiResult<_>>()?;
     for name in body.preferred_attrs.keys() {
         if Attr::parse(name).is_none() {
-            return Err(ApiError::BadRequest(format!("unknown room attribute `{name}`")));
+            return Err(ApiError::BadRequest(format!(
+                "unknown room attribute `{name}`"
+            )));
         }
     }
 
@@ -301,18 +308,24 @@ async fn create(
 
     let origin_unit = patient
         .specialty_id
-        .and_then(|sid| snap.units.values().find(|u| u.primary_specialty_id == Some(sid)))
+        .and_then(|sid| {
+            snap.units
+                .values()
+                .find(|u| u.primary_specialty_id == Some(sid))
+        })
         .map(|u| u.id)
         .or_else(|| user.unit_scope.first().copied())
         .ok_or_else(|| {
-            ApiError::BadRequest("cannot tell which unit is asking; set the patient specialty".into())
+            ApiError::BadRequest(
+                "cannot tell which unit is asking; set the patient specialty".into(),
+            )
         })?;
 
     let id = Uuid::now_v7();
     let due = Utc::now() + chrono::Duration::minutes(state.config.request_sla_minutes);
     let required_json = serde_json::json!(required_names);
-    let preferred_json = serde_json::to_value(&body.preferred_attrs)
-        .unwrap_or_else(|_| serde_json::json!({}));
+    let preferred_json =
+        serde_json::to_value(&body.preferred_attrs).unwrap_or_else(|_| serde_json::json!({}));
 
     let mut tx = state.pool.begin().await?;
     sqlx::query(
@@ -358,9 +371,10 @@ async fn create(
         serde_json::json!({ "patient": patient.id, "grade": body.required_grade }),
     )
     .await;
-    state
-        .hub
-        .publish(crate::ws::WsEvent::new("request.created", serde_json::json!({ "id": id })));
+    state.hub.publish(crate::ws::WsEvent::new(
+        "request.created",
+        serde_json::json!({ "id": id }),
+    ));
 
     Ok(Json(serde_json::json!({ "id": id, "due_at": due })))
 }
@@ -447,9 +461,10 @@ async fn propose(
         serde_json::json!({ "proposals": created }),
     )
     .await;
-    state
-        .hub
-        .publish(crate::ws::WsEvent::new("request.updated", serde_json::json!({ "id": id })));
+    state.hub.publish(crate::ws::WsEvent::new(
+        "request.updated",
+        serde_json::json!({ "id": id }),
+    ));
 
     // The bed manager who just ran this deserves to know why the list is short.
     // Returning only a count would make them re-derive the answer by hand.
@@ -532,9 +547,10 @@ async fn accept(
         serde_json::json!({ "bed_id": proposal.bed_id, "origin_unit": req.origin_unit_id }),
     )
     .await;
-    state
-        .hub
-        .publish(crate::ws::WsEvent::new("request.updated", serde_json::json!({ "id": id })));
+    state.hub.publish(crate::ws::WsEvent::new(
+        "request.updated",
+        serde_json::json!({ "id": id }),
+    ));
 
     Ok(Json(serde_json::json!({
         "ok": true,
@@ -585,14 +601,19 @@ async fn decline(
         serde_json::json!({ "reason": body.reason }),
     )
     .await;
-    state
-        .hub
-        .publish(crate::ws::WsEvent::new("request.updated", serde_json::json!({ "id": id })));
+    state.hub.publish(crate::ws::WsEvent::new(
+        "request.updated",
+        serde_json::json!({ "id": id }),
+    ));
 
     Ok(Json(serde_json::json!({ "ok": true })))
 }
 
-async fn escalate(State(state): State<AppState>, user: AuthUser, Path(id): Path<Uuid>) -> ApiResult<Json<serde_json::Value>> {
+async fn escalate(
+    State(state): State<AppState>,
+    user: AuthUser,
+    Path(id): Path<Uuid>,
+) -> ApiResult<Json<serde_json::Value>> {
     user.require(Role::UnitCoordinator)?;
 
     sqlx::query("UPDATE bed_requests SET status = 'escalated', updated_at = now() WHERE id = $1")
@@ -609,10 +630,19 @@ async fn escalate(State(state): State<AppState>, user: AuthUser, Path(id): Path<
     .execute(&state.pool)
     .await?;
 
-    crate::audit::record(&state.pool, Some(&user), "request.escalated", "bed_request", Some(id), serde_json::json!({})).await;
-    state
-        .hub
-        .publish(crate::ws::WsEvent::new("request.escalated", serde_json::json!({ "id": id })));
+    crate::audit::record(
+        &state.pool,
+        Some(&user),
+        "request.escalated",
+        "bed_request",
+        Some(id),
+        serde_json::json!({}),
+    )
+    .await;
+    state.hub.publish(crate::ws::WsEvent::new(
+        "request.escalated",
+        serde_json::json!({ "id": id }),
+    ));
 
     Ok(Json(serde_json::json!({ "ok": true })))
 }
@@ -769,9 +799,11 @@ fn breakdown_for(ranked: &[Candidate], actor: Role) -> BreakdownView {
             None
         };
 
-        let entry = groups
-            .entry((binding.code.clone(), subject))
-            .or_insert((0, binding.severity, binding.override_role));
+        let entry = groups.entry((binding.code.clone(), subject)).or_insert((
+            0,
+            binding.severity,
+            binding.override_role,
+        ));
         entry.0 += 1;
 
         if let Some(raw) = forbidden
@@ -843,7 +875,11 @@ fn breakdown_for(ranked: &[Candidate], actor: Role) -> BreakdownView {
             }
         })
         .collect();
-    unblock.sort_by(|a, b| b.count.cmp(&a.count).then_with(|| a.relax.len().cmp(&b.relax.len())));
+    unblock.sort_by(|a, b| {
+        b.count
+            .cmp(&a.count)
+            .then_with(|| a.relax.len().cmp(&b.relax.len()))
+    });
 
     BreakdownView {
         evaluated: ranked.len(),

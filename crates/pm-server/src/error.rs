@@ -58,7 +58,11 @@ impl ApiError {
     }
 
     /// Reject a request when a condition is not met.
-    pub fn ensure(condition: bool, kind: impl FnOnce(String) -> Self, message: impl Into<String>) -> Result<(), Self> {
+    pub fn ensure(
+        condition: bool,
+        kind: impl FnOnce(String) -> Self,
+        message: impl Into<String>,
+    ) -> Result<(), Self> {
         if condition {
             Ok(())
         } else {

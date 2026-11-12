@@ -160,10 +160,16 @@ pub fn ensure_server_cert(paths: &TlsPaths, subjects: &[String]) -> Result<TlsMa
     let mut dn = DistinguishedName::new();
     dn.push(
         DnType::CommonName,
-        subjects.first().cloned().unwrap_or_else(|| "localhost".into()),
+        subjects
+            .first()
+            .cloned()
+            .unwrap_or_else(|| "localhost".into()),
     );
     params.distinguished_name = dn;
-    params.key_usages = vec![KeyUsagePurpose::DigitalSignature, KeyUsagePurpose::KeyEncipherment];
+    params.key_usages = vec![
+        KeyUsagePurpose::DigitalSignature,
+        KeyUsagePurpose::KeyEncipherment,
+    ];
     params.extended_key_usages = vec![rcgen::ExtendedKeyUsagePurpose::ServerAuth];
     params.not_before = OffsetDateTime::now_utc() - TimeDuration::days(1);
     params.not_after = OffsetDateTime::now_utc() + TimeDuration::days(LEAF_DAYS);
@@ -209,7 +215,11 @@ fn split_subjects(subjects: &[String]) -> Result<(Vec<String>, Vec<IpAddr>), Tls
 /// short sidecar just means "re-issue", which is safe.
 fn leaf_covers(subjects_file: &Path, subjects: &[String]) -> bool {
     let stored: Vec<String> = match std::fs::read_to_string(subjects_file) {
-        Ok(s) => s.lines().filter(|l| !l.is_empty()).map(|l| l.to_string()).collect(),
+        Ok(s) => s
+            .lines()
+            .filter(|l| !l.is_empty())
+            .map(|l| l.to_string())
+            .collect(),
         Err(_) => return false,
     };
     subjects.iter().all(|s| stored.iter().any(|x| x == s))
@@ -233,9 +243,9 @@ pub fn server_config(
 
     cfg.alpn_protocols = vec![b"h2".to_vec(), b"http/1.1".to_vec()];
 
-    Ok(axum_server::tls_rustls::RustlsConfig::from_config(Arc::new(
-        cfg,
-    )))
+    Ok(axum_server::tls_rustls::RustlsConfig::from_config(
+        Arc::new(cfg),
+    ))
 }
 
 #[cfg(test)]
@@ -266,7 +276,8 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         let paths = TlsPaths::new(&dir);
 
-        let material = ensure_server_cert(&paths, &["localhost".into(), "127.0.0.1".into()]).unwrap();
+        let material =
+            ensure_server_cert(&paths, &["localhost".into(), "127.0.0.1".into()]).unwrap();
 
         // Both files exist and are PEM.
         assert!(material.ca_cert_pem.contains("BEGIN CERTIFICATE"));

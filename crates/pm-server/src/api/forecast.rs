@@ -170,7 +170,11 @@ impl Tally {
 /// local midnight is a second chance to get DST wrong in a different screen.
 pub(crate) fn local_instant(tz: Tz, date: NaiveDate, hour: u32) -> Option<DateTime<Utc>> {
     let naive = date.and_hms_opt(hour, 0, 0)?;
-    Some(tz.from_local_datetime(&naive).earliest()?.with_timezone(&Utc))
+    Some(
+        tz.from_local_datetime(&naive)
+            .earliest()?
+            .with_timezone(&Utc),
+    )
 }
 
 /// Which kind of hold keeps this bed from ever freeing after `from`.
@@ -178,7 +182,11 @@ pub(crate) fn local_instant(tz: Tz, date: NaiveDate, hour: u32) -> Option<DateTi
 /// Only holds with *no* end count. A hold that ends on a known date is not
 /// stuck — it is merely outside the window, and reporting it here would bury
 /// the one case a coordinator can actually act on.
-fn open_hold_cause(stays: &[&pm_core::model::Stay], blocks: &[&pm_core::model::BedBlock], from: DateTime<Utc>) -> Option<&'static str> {
+fn open_hold_cause(
+    stays: &[&pm_core::model::Stay],
+    blocks: &[&pm_core::model::BedBlock],
+    from: DateTime<Utc>,
+) -> Option<&'static str> {
     let window = TimeRange::new(from, None);
     if stays
         .iter()
@@ -301,21 +309,19 @@ async fn forecast(
 
         let mut units: Vec<ForecastUnit> = per_unit
             .into_iter()
-            .map(
-                |(unit_id, (unit_name, t))| ForecastUnit {
-                    unit_id,
-                    unit_name,
-                    total: t.total,
-                    free: t.free,
-                    occupied: t.occupied,
-                    reserved: t.reserved,
-                    cleaning: t.cleaning,
-                    blocked: t.blocked,
-                    buffered: t.buffered,
-                    out_of_service: t.out_of_service,
-                    never_frees: t.never_frees,
-                },
-            )
+            .map(|(unit_id, (unit_name, t))| ForecastUnit {
+                unit_id,
+                unit_name,
+                total: t.total,
+                free: t.free,
+                occupied: t.occupied,
+                reserved: t.reserved,
+                cleaning: t.cleaning,
+                blocked: t.blocked,
+                buffered: t.buffered,
+                out_of_service: t.out_of_service,
+                never_frees: t.never_frees,
+            })
             .collect();
         units.sort_by(|a, b| a.unit_name.cmp(&b.unit_name));
 
@@ -353,7 +359,11 @@ async fn forecast(
             });
         }
     }
-    stuck.sort_by(|a, b| a.unit_name.cmp(&b.unit_name).then(a.bed_label.cmp(&b.bed_label)));
+    stuck.sort_by(|a, b| {
+        a.unit_name
+            .cmp(&b.unit_name)
+            .then(a.bed_label.cmp(&b.bed_label))
+    });
 
     Ok(Json(ForecastResponse {
         timezone: tz.name().to_string(),
@@ -463,10 +473,7 @@ async fn supply(
         Some(s) => {
             let d = parse_local_date(s)?;
             Some(local_instant(tz, d, hour).ok_or_else(|| {
-                ApiError::BadRequest(format!(
-                    "{hour}:00 does not exist on {d} in {}",
-                    tz.name()
-                ))
+                ApiError::BadRequest(format!("{hour}:00 does not exist on {d} in {}", tz.name()))
             })?)
         }
         None => None,

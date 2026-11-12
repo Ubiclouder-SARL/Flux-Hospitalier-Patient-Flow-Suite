@@ -15,7 +15,10 @@ use uuid::Uuid;
 use pm_core::availability::bed_state_at;
 use pm_core::bands::{age_at, AgeBand, BandSet};
 use pm_core::grade::{effective_grade, GradeWeights, RoomAttrOverrides, RoomAttributes};
-use pm_core::model::{Bed, BedBlock, BlockKind, Movement, MovementStatus, Patient, Room, RoomGenderPolicy, Sex, Specialty, Stay, StayStatus, TimeRange};
+use pm_core::model::{
+    Bed, BedBlock, BlockKind, Movement, MovementStatus, Patient, Room, RoomGenderPolicy, Sex,
+    Specialty, Stay, StayStatus, TimeRange,
+};
 use pm_core::placement::PlacementPolicy;
 use pm_core::profiles::{CompatibilityMatrix, Verdict};
 use pm_core::rules::Occupant;
@@ -108,10 +111,11 @@ impl Snapshot {
                 "warn" => Verdict::Warn,
                 _ => Verdict::Ok,
             };
-            unit_compat
-                .entry(r.unit_id)
-                .or_default()
-                .push((r.existing_tag, r.incoming_tag, verdict));
+            unit_compat.entry(r.unit_id).or_default().push((
+                r.existing_tag,
+                r.incoming_tag,
+                verdict,
+            ));
         }
 
         let weights = load_grade_weights(pool).await?;
@@ -119,11 +123,10 @@ impl Snapshot {
         // Every profile, active or not. A retired profile still has to resolve
         // for the units already pointing at it — retirement stops it being
         // *applied* to a new unit, it does not rewrite the wards using it.
-        let profile_rows: Vec<(String, serde_json::Value, serde_json::Value)> = sqlx::query_as(
-            "SELECT code, attrs, policy FROM unit_profiles",
-        )
-        .fetch_all(pool)
-        .await?;
+        let profile_rows: Vec<(String, serde_json::Value, serde_json::Value)> =
+            sqlx::query_as("SELECT code, attrs, policy FROM unit_profiles")
+                .fetch_all(pool)
+                .await?;
         let mut profile_defaults_by_code: HashMap<String, RoomAttributes> = HashMap::new();
         let mut profile_policy_json: HashMap<String, serde_json::Value> = HashMap::new();
         for (code, attrs, policy) in profile_rows {
@@ -141,8 +144,9 @@ impl Snapshot {
         .fetch_all(pool)
         .await?;
 
-        let unit_rows: Vec<UnitRow> =
-            sqlx::query_as("SELECT * FROM units ORDER BY sort_order").fetch_all(pool).await?;
+        let unit_rows: Vec<UnitRow> = sqlx::query_as("SELECT * FROM units ORDER BY sort_order")
+            .fetch_all(pool)
+            .await?;
 
         // The unit's profile defaults, resolved once, so each room can be
         // resolved against its own ward without a lookup per row.
@@ -172,8 +176,9 @@ impl Snapshot {
             })
             .collect();
 
-        let room_rows: Vec<RoomRow> =
-            sqlx::query_as("SELECT * FROM rooms ORDER BY label").fetch_all(pool).await?;
+        let room_rows: Vec<RoomRow> = sqlx::query_as("SELECT * FROM rooms ORDER BY label")
+            .fetch_all(pool)
+            .await?;
 
         let room_type_delta: Vec<(Uuid, i16)> = sqlx::query_as(
             // The literal is cast to smallint, not left bare. Postgres resolves
@@ -186,11 +191,14 @@ impl Snapshot {
         .fetch_all(pool)
         .await?;
 
-        let bed_rows: Vec<BedRow> =
-            sqlx::query_as("SELECT * FROM beds ORDER BY label").fetch_all(pool).await?;
+        let bed_rows: Vec<BedRow> = sqlx::query_as("SELECT * FROM beds ORDER BY label")
+            .fetch_all(pool)
+            .await?;
 
         let patient_rows: Vec<PatientRow> =
-            sqlx::query_as("SELECT * FROM patients WHERE is_active = true").fetch_all(pool).await?;
+            sqlx::query_as("SELECT * FROM patients WHERE is_active = true")
+                .fetch_all(pool)
+                .await?;
 
         let stay_rows: Vec<StayRow> = sqlx::query_as(
             "SELECT * FROM stays WHERE status IN ('planned', 'active') ORDER BY occupancy_start",
@@ -217,7 +225,8 @@ impl Snapshot {
         .fetch_all(pool)
         .await?;
 
-        let mut patients: HashMap<Uuid, Patient> = patient_rows.into_iter().map(|r| (r.id, r.into())).collect();
+        let mut patients: HashMap<Uuid, Patient> =
+            patient_rows.into_iter().map(|r| (r.id, r.into())).collect();
         for (patient_id, tag) in tag_rows {
             if let Some(p) = patients.get_mut(&patient_id) {
                 p.profile_tags.push(tag);
@@ -229,7 +238,10 @@ impl Snapshot {
             matrix,
             unit_compat,
             weights,
-            specialties: specialty_rows.into_iter().map(|r| (r.id, r.into())).collect(),
+            specialties: specialty_rows
+                .into_iter()
+                .map(|r| (r.id, r.into()))
+                .collect(),
             units: unit_rows.into_iter().map(|r| (r.id, r.into())).collect(),
             rooms: room_rows
                 .into_iter()
@@ -281,10 +293,11 @@ impl Snapshot {
         Ok(m)
     }
 
-/// Calendar day containing an instant, used for age lookups.
+    /// Calendar day containing an instant, used for age lookups.
     pub fn caldate_of(at: DateTime<Utc>) -> CalDate {
         let d = at.date_naive();
-        CalDate::from_ymd(d.year(), d.month(), d.day()).unwrap_or(CalDate::from_ymd(1970, 1, 1).unwrap())
+        CalDate::from_ymd(d.year(), d.month(), d.day())
+            .unwrap_or(CalDate::from_ymd(1970, 1, 1).unwrap())
     }
 
     /// The compatibility matrix a given unit actually runs on.
@@ -295,9 +308,7 @@ impl Snapshot {
     pub fn matrix_for(&self, unit_id: Uuid) -> CompatibilityMatrix {
         match self.unit_compat.get(&unit_id) {
             None => self.matrix.clone(),
-            Some(overrides) => {
-                CompatibilityMatrix::resolved_from(&self.matrix, overrides).matrix
-            }
+            Some(overrides) => CompatibilityMatrix::resolved_from(&self.matrix, overrides).matrix,
         }
     }
 
@@ -308,7 +319,8 @@ impl Snapshot {
     }
 
     pub fn band_of_patient(&self, patient: &Patient, at: DateTime<Utc>) -> Option<&AgeBand> {
-        self.bands.band_for_birthdate(patient.birth_date, Self::caldate_of(at))
+        self.bands
+            .band_for_birthdate(patient.birth_date, Self::caldate_of(at))
     }
 
     /// Effective grade of a bed: room attributes, the room type's comfort
@@ -346,7 +358,12 @@ impl Snapshot {
     }
 
     /// Patients holding a bed in the room during `window`, excluding one stay.
-    pub fn room_occupants(&self, room_id: Uuid, window: &TimeRange, exclude_stay: Option<Uuid>) -> Vec<Occupant<'_>> {
+    pub fn room_occupants(
+        &self,
+        room_id: Uuid,
+        window: &TimeRange,
+        exclude_stay: Option<Uuid>,
+    ) -> Vec<Occupant<'_>> {
         let mut out = Vec::new();
         let at = window.start;
         for stay in &self.stays {
@@ -371,14 +388,19 @@ impl Snapshot {
 
     pub fn bed_state(&self, bed_id: Uuid, at: DateTime<Utc>) -> pm_core::BedState {
         let active = self.beds.get(&bed_id).map(|b| b.is_active).unwrap_or(false);
-        bed_state_at(active, &self.stays_on_bed(bed_id), &self.blocks_on_bed(bed_id), at)
+        bed_state_at(
+            active,
+            &self.stays_on_bed(bed_id),
+            &self.blocks_on_bed(bed_id),
+            at,
+        )
     }
 
     /// The stay that holds this bed at `at`, if any.
     pub fn stay_at(&self, bed_id: Uuid, at: DateTime<Utc>) -> Option<&Stay> {
-        self.stays.iter().find(|s| {
-            s.bed_id == bed_id && s.occupies_bed() && s.occupancy().contains(at)
-        })
+        self.stays
+            .iter()
+            .find(|s| s.bed_id == bed_id && s.occupies_bed() && s.occupancy().contains(at))
     }
 
     /// Build the cockpit board as seen at instant `at`.
@@ -496,7 +518,10 @@ impl Snapshot {
                 .iter()
                 .flat_map(|o| o.patient.profile_tags.clone())
                 .collect();
-            match self.matrix.worst_between(&others_tags, &patient.profile_tags) {
+            match self
+                .matrix
+                .worst_between(&others_tags, &patient.profile_tags)
+            {
                 Verdict::Block => flags.push("profile_block".into()),
                 Verdict::Warn => flags.push("profile_warn".into()),
                 Verdict::Ok => {}
@@ -543,7 +568,12 @@ impl Snapshot {
         flags
     }
 
-    fn bed_movement_badges(&self, bed_id: Uuid, from: DateTime<Utc>, to: DateTime<Utc>) -> Vec<MovementBadge> {
+    fn bed_movement_badges(
+        &self,
+        bed_id: Uuid,
+        from: DateTime<Utc>,
+        to: DateTime<Utc>,
+    ) -> Vec<MovementBadge> {
         self.movements
             .iter()
             .filter(|m| m.is_pending())
@@ -588,8 +618,18 @@ impl Snapshot {
 }
 
 fn initials(first: &str, last: &str) -> String {
-    let f = first.chars().next().unwrap_or('?').to_uppercase().to_string();
-    let l = last.chars().next().unwrap_or(' ').to_uppercase().to_string();
+    let f = first
+        .chars()
+        .next()
+        .unwrap_or('?')
+        .to_uppercase()
+        .to_string();
+    let l = last
+        .chars()
+        .next()
+        .unwrap_or(' ')
+        .to_uppercase()
+        .to_string();
     format!("{f}{l}")
 }
 
@@ -852,8 +892,12 @@ impl From<PatientRow> for Patient {
                 "other" => Sex::Other,
                 _ => Sex::Female,
             },
-            birth_date: CalDate::from_ymd(r.birth_date.year(), r.birth_date.month(), r.birth_date.day())
-                .unwrap_or(CalDate::from_ymd(1970, 1, 1).unwrap()),
+            birth_date: CalDate::from_ymd(
+                r.birth_date.year(),
+                r.birth_date.month(),
+                r.birth_date.day(),
+            )
+            .unwrap_or(CalDate::from_ymd(1970, 1, 1).unwrap()),
             specialty_id: r.specialty_id,
             // A value the CHECK constraint allows is always parseable; falling
             // back rather than panicking keeps one bad row from taking the whole

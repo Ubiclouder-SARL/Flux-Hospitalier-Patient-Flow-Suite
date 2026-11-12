@@ -84,7 +84,9 @@ async fn list(
             let needle = needle.to_lowercase();
             let hay = format!(
                 "{} {} {} {}",
-                patient.first_name, patient.last_name, patient.external_ref,
+                patient.first_name,
+                patient.last_name,
+                patient.external_ref,
                 band.map(|b| b.code.clone()).unwrap_or_default()
             )
             .to_lowercase();
@@ -106,7 +108,10 @@ async fn list(
             last_name: patient.last_name.clone(),
             sex: sex_str(patient.sex).to_owned(),
             birth_date: patient.birth_date.to_string(),
-            age: pm_core::bands::age_at(patient.birth_date, crate::loader::Snapshot::caldate_of(now)),
+            age: pm_core::bands::age_at(
+                patient.birth_date,
+                crate::loader::Snapshot::caldate_of(now),
+            ),
             band_code: band.map(|b| b.code.clone()),
             band_label: band.map(|b| b.range_label()),
             specialty_id: patient.specialty_id,
@@ -122,11 +127,19 @@ async fn list(
         }
     }
 
-    out.sort_by(|a, b| a.last_name.cmp(&b.last_name).then(a.first_name.cmp(&b.first_name)));
+    out.sort_by(|a, b| {
+        a.last_name
+            .cmp(&b.last_name)
+            .then(a.first_name.cmp(&b.first_name))
+    });
     Ok(Json(out))
 }
 
-async fn one(State(state): State<AppState>, _user: AuthUser, Path(id): Path<Uuid>) -> ApiResult<Json<PatientView>> {
+async fn one(
+    State(state): State<AppState>,
+    _user: AuthUser,
+    Path(id): Path<Uuid>,
+) -> ApiResult<Json<PatientView>> {
     let snap = crate::loader::Snapshot::load(&state.pool).await?;
     let now = chrono::Utc::now();
     let patient = ApiError::required(snap.patients.get(&id), "patient")?;
@@ -325,9 +338,10 @@ async fn set_tags(
     )
     .await;
 
-    state
-        .hub
-        .publish(crate::ws::WsEvent::new(crate::modules::topics::PATIENT_CHANGED, serde_json::json!({})));
+    state.hub.publish(crate::ws::WsEvent::new(
+        crate::modules::topics::PATIENT_CHANGED,
+        serde_json::json!({}),
+    ));
 
     Ok(Json(serde_json::json!({ "ok": true })))
 }
@@ -398,7 +412,11 @@ fn parse_sex(raw: &str) -> Result<Sex, ApiError> {
 
 fn non_blank(raw: &str, what: &str) -> Result<String, ApiError> {
     let t = raw.trim();
-    ApiError::ensure(!t.is_empty(), ApiError::BadRequest, format!("{what} cannot be blank"))?;
+    ApiError::ensure(
+        !t.is_empty(),
+        ApiError::BadRequest,
+        format!("{what} cannot be blank"),
+    )?;
     Ok(t.to_string())
 }
 
@@ -411,8 +429,7 @@ async fn update(
     user.require(pm_core::rules::Role::UnitCoordinator)?;
 
     let snap = crate::loader::Snapshot::load(&state.pool).await?;
-    let cur = ApiError::required(snap.patients.get(&id), "patient")?
-        .clone();
+    let cur = ApiError::required(snap.patients.get(&id), "patient")?.clone();
 
     let booked: i64 = sqlx::query_scalar(
         "SELECT count(*) FROM stays WHERE patient_id = $1 AND status IN ('planned','active')",
@@ -570,9 +587,10 @@ async fn update(
     )
     .await;
 
-    state
-        .hub
-        .publish(crate::ws::WsEvent::new(crate::modules::topics::PATIENT_CHANGED, serde_json::json!({})));
+    state.hub.publish(crate::ws::WsEvent::new(
+        crate::modules::topics::PATIENT_CHANGED,
+        serde_json::json!({}),
+    ));
 
     let snap = crate::loader::Snapshot::load(&state.pool).await?;
     let now = chrono::Utc::now();
@@ -665,10 +683,11 @@ async fn remove(
 
     // Read the reference before the row goes: an audit line that says a
     // patient was deleted without saying which one is not much of a record.
-    let ident: Option<(String,)> = sqlx::query_as("SELECT external_ref FROM patients WHERE id = $1")
-        .bind(id)
-        .fetch_optional(&state.pool)
-        .await?;
+    let ident: Option<(String,)> =
+        sqlx::query_as("SELECT external_ref FROM patients WHERE id = $1")
+            .bind(id)
+            .fetch_optional(&state.pool)
+            .await?;
     let external_ref = ApiError::required(ident, "patient")?.0;
 
     let res = sqlx::query("DELETE FROM patients WHERE id = $1")
@@ -691,9 +710,10 @@ async fn remove(
     )
     .await;
 
-    state
-        .hub
-        .publish(crate::ws::WsEvent::new(crate::modules::topics::PATIENT_CHANGED, serde_json::json!({})));
+    state.hub.publish(crate::ws::WsEvent::new(
+        crate::modules::topics::PATIENT_CHANGED,
+        serde_json::json!({}),
+    ));
 
     Ok(Json(serde_json::json!({ "ok": true })))
 }

@@ -193,30 +193,47 @@ async fn load_existing(pool: &PgPool) -> ApiResult<Existing> {
         occupied: HashMap::new(),
     };
 
-    for r in sqlx::query("SELECT code, id FROM block_reasons").fetch_all(pool).await? {
+    for r in sqlx::query("SELECT code, id FROM block_reasons")
+        .fetch_all(pool)
+        .await?
+    {
         e.reasons.insert(r.get::<String, _>(0), r.get::<Uuid, _>(1));
     }
-    for r in sqlx::query("SELECT code, id FROM room_types").fetch_all(pool).await? {
-        e.room_types.insert(r.get::<String, _>(0), r.get::<Uuid, _>(1));
+    for r in sqlx::query("SELECT code, id FROM room_types")
+        .fetch_all(pool)
+        .await?
+    {
+        e.room_types
+            .insert(r.get::<String, _>(0), r.get::<Uuid, _>(1));
     }
-    for r in sqlx::query("SELECT code, id FROM specialties").fetch_all(pool).await? {
-        e.specialties.insert(r.get::<String, _>(0), r.get::<Uuid, _>(1));
+    for r in sqlx::query("SELECT code, id FROM specialties")
+        .fetch_all(pool)
+        .await?
+    {
+        e.specialties
+            .insert(r.get::<String, _>(0), r.get::<Uuid, _>(1));
     }
     for r in sqlx::query("SELECT lower(name), id, kind FROM service_providers")
         .fetch_all(pool)
         .await?
     {
-        e.providers
-            .insert(r.get::<String, _>(0), (r.get::<Uuid, _>(1), r.get::<String, _>(2)));
+        e.providers.insert(
+            r.get::<String, _>(0),
+            (r.get::<Uuid, _>(1), r.get::<String, _>(2)),
+        );
     }
-    for r in sqlx::query("SELECT code, id FROM service_items").fetch_all(pool).await? {
+    for r in sqlx::query("SELECT code, id FROM service_items")
+        .fetch_all(pool)
+        .await?
+    {
         e.items.insert(r.get::<String, _>(0), r.get::<Uuid, _>(1));
     }
     for r in sqlx::query("SELECT external_ref, id FROM patients")
         .fetch_all(pool)
         .await?
     {
-        e.patients.insert(r.get::<String, _>(0), r.get::<Uuid, _>(1));
+        e.patients
+            .insert(r.get::<String, _>(0), r.get::<Uuid, _>(1));
     }
     for r in sqlx::query(
         "SELECT DISTINCT ON (p.external_ref) p.external_ref, p.sex, p.birth_date \
@@ -409,7 +426,11 @@ fn plan_reason(rec: &Record, known: &Existing) -> Result<Planned, Vec<String>> {
         return Err(errors);
     }
     let code = code.unwrap();
-    let action = if known.reasons.contains_key(&code) { "updated" } else { "created" };
+    let action = if known.reasons.contains_key(&code) {
+        "updated"
+    } else {
+        "created"
+    };
     Ok(Planned {
         action,
         change: Change::BlockReason {
@@ -452,7 +473,11 @@ fn plan_room_type(rec: &Record, known: &Existing) -> Result<Planned, Vec<String>
         return Err(errors);
     }
     let code = code.unwrap();
-    let action = if known.room_types.contains_key(&code) { "updated" } else { "created" };
+    let action = if known.room_types.contains_key(&code) {
+        "updated"
+    } else {
+        "created"
+    };
     Ok(Planned {
         action,
         change: Change::RoomType {
@@ -481,7 +506,11 @@ fn plan_specialty(rec: &Record, known: &Existing) -> Result<Planned, Vec<String>
         return Err(errors);
     }
     let code = code.unwrap();
-    let action = if known.specialties.contains_key(&code) { "updated" } else { "created" };
+    let action = if known.specialties.contains_key(&code) {
+        "updated"
+    } else {
+        "created"
+    };
     Ok(Planned {
         action,
         change: Change::Specialty {
@@ -498,7 +527,11 @@ fn plan_specialty(rec: &Record, known: &Existing) -> Result<Planned, Vec<String>
 fn plan_provider(rec: &Record, known: &Existing) -> Result<Planned, Vec<String>> {
     let mut errors = vec![];
     let name = rec.need("name", &mut errors);
-    let kind = match rec.opt("kind").unwrap_or_else(|| "external".into()).as_str() {
+    let kind = match rec
+        .opt("kind")
+        .unwrap_or_else(|| "external".into())
+        .as_str()
+    {
         "internal" | "interne" => "internal",
         "external" | "externe" => "external",
         other => {
@@ -511,7 +544,11 @@ fn plan_provider(rec: &Record, known: &Existing) -> Result<Planned, Vec<String>>
     if !errors.is_empty() {
         return Err(errors);
     }
-    let action = if known.providers.contains_key(&name.to_lowercase()) { "updated" } else { "created" };
+    let action = if known.providers.contains_key(&name.to_lowercase()) {
+        "updated"
+    } else {
+        "created"
+    };
     Ok(Planned {
         action,
         change: Change::Provider {
@@ -528,7 +565,11 @@ fn plan_item(rec: &Record, known: &Existing) -> Result<Planned, Vec<String>> {
     let mut errors = vec![];
     let code = require_code(rec, "code", &mut errors);
     let label = rec.need("label", &mut errors);
-    let category = match rec.opt("category").unwrap_or_else(|| "grooming".into()).as_str() {
+    let category = match rec
+        .opt("category")
+        .unwrap_or_else(|| "grooming".into())
+        .as_str()
+    {
         "grooming" => "grooming",
         "wellness" => "wellness",
         "rental" => "rental",
@@ -575,7 +616,11 @@ fn plan_item(rec: &Record, known: &Existing) -> Result<Planned, Vec<String>> {
         return Err(errors);
     }
     let code = code.unwrap();
-    let action = if known.items.contains_key(&code) { "updated" } else { "created" };
+    let action = if known.items.contains_key(&code) {
+        "updated"
+    } else {
+        "created"
+    };
     Ok(Planned {
         action,
         change: Change::ServiceItem {
@@ -747,7 +792,14 @@ fn plan_patient(rec: &Record, known: &Existing) -> Result<Planned, Vec<String>> 
 
 async fn apply(tx: &mut sqlx::Transaction<'_, sqlx::Postgres>, c: &Change) -> ApiResult<Uuid> {
     match c {
-        Change::BlockReason { id, code, color, sort, active, label } => {
+        Change::BlockReason {
+            id,
+            code,
+            color,
+            sort,
+            active,
+            label,
+        } => {
             let row = sqlx::query(
                 "INSERT INTO block_reasons (id, code, color, sort_order, is_active) \
                  VALUES ($1, $2, COALESCE($3, '#b45309'), COALESCE($4, 0), $5) \
@@ -778,7 +830,17 @@ async fn apply(tx: &mut sqlx::Transaction<'_, sqlx::Postgres>, c: &Change) -> Ap
             }
             Ok(real)
         }
-        Change::RoomType { id, code, min_beds, max_beds, grade_delta, color, sort, active, label } => {
+        Change::RoomType {
+            id,
+            code,
+            min_beds,
+            max_beds,
+            grade_delta,
+            color,
+            sort,
+            active,
+            label,
+        } => {
             let row = sqlx::query(
                 "INSERT INTO room_types (id, code, min_beds, max_beds, grade_delta, color, \
                                         sort_order, is_active) \
@@ -817,7 +879,14 @@ async fn apply(tx: &mut sqlx::Transaction<'_, sqlx::Postgres>, c: &Change) -> Ap
             }
             Ok(real)
         }
-        Change::Specialty { id, code, color, sort, active, label } => {
+        Change::Specialty {
+            id,
+            code,
+            color,
+            sort,
+            active,
+            label,
+        } => {
             let row = sqlx::query(
                 "INSERT INTO specialties (id, code, color, sort_order, is_active) \
                  VALUES ($1, $2, COALESCE($3, '#0f766e'), COALESCE($4, 0), $5) \
@@ -848,7 +917,13 @@ async fn apply(tx: &mut sqlx::Transaction<'_, sqlx::Postgres>, c: &Change) -> Ap
             }
             Ok(real)
         }
-        Change::Provider { id, name, kind, contact, active } => {
+        Change::Provider {
+            id,
+            name,
+            kind,
+            contact,
+            active,
+        } => {
             let row = sqlx::query(
                 "INSERT INTO service_providers (id, name, kind, contact, is_active) \
                  VALUES ($1, $2, $3, $4, $5) \
@@ -971,11 +1046,11 @@ fn require_code(rec: &Record, field: &str, errors: &mut Vec<String>) -> Option<S
 }
 
 fn check_hex(v: &str, field: &str, errors: &mut Vec<String>) {
-    let ok = v.starts_with('#')
-        && v.len() == 7
-        && v[1..].chars().all(|c| c.is_ascii_hexdigit());
+    let ok = v.starts_with('#') && v.len() == 7 && v[1..].chars().all(|c| c.is_ascii_hexdigit());
     if !ok {
-        errors.push(format!("`{field}` must be a hex colour like `#0f766e`, got `{v}`"));
+        errors.push(format!(
+            "`{field}` must be a hex colour like `#0f766e`, got `{v}`"
+        ));
     }
 }
 
@@ -991,7 +1066,10 @@ fn flag(rec: &Record, field: &str) -> bool {
         None => true,
         Some(v) => {
             let v = v.to_lowercase();
-            !matches!(v.as_str(), "no" | "false" | "0" | "non" | "inactive" | "retired")
+            !matches!(
+                v.as_str(),
+                "no" | "false" | "0" | "non" | "inactive" | "retired"
+            )
         }
     }
 }

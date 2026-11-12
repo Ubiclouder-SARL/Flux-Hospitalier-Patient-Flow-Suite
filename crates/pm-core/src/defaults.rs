@@ -24,18 +24,16 @@ pub fn default_bands() -> Vec<AgeBand> {
     specs
         .iter()
         .enumerate()
-        .map(
-            |(idx, (code, min, max, color, icon))| AgeBand {
-                id: Uuid::new_v4(),
-                code: (*code).to_owned(),
-                min_age: *min,
-                max_age: *max,
-                color: (*color).to_owned(),
-                icon: (*icon).to_owned(),
-                sort_order: idx as i32,
-                is_active: true,
-            },
-        )
+        .map(|(idx, (code, min, max, color, icon))| AgeBand {
+            id: Uuid::new_v4(),
+            code: (*code).to_owned(),
+            min_age: *min,
+            max_age: *max,
+            color: (*color).to_owned(),
+            icon: (*icon).to_owned(),
+            sort_order: idx as i32,
+            is_active: true,
+        })
         .collect()
 }
 
@@ -48,7 +46,11 @@ pub fn default_profile_tags() -> Vec<ProfileTag> {
         ("long_sejour", "calendar-long", "tag.long_sejour"),
         ("fin_de_vie", "candle", "tag.fin_de_vie"),
         ("isolement", "shield", "tag.isolement"),
-        ("comportement_sensitive", "alert", "tag.comportement_sensitive"),
+        (
+            "comportement_sensitive",
+            "alert",
+            "tag.comportement_sensitive",
+        ),
         ("enfant_accompagne", "family", "tag.enfant_accompagne"),
         ("accompagnant_requis", "users", "tag.accompagnant_requis"),
         ("autonome", "walk", "tag.autonome"),
@@ -92,7 +94,11 @@ pub fn default_compatibility() -> CompatibilityMatrix {
     // and answered twice, differently. Anything that is hard-floored below
     // has to be set symmetrically or the floor lands on a verdict that does
     // not exist.
-    m.set_symmetric("comportement_sensitive", "enfant_accompagne", Verdict::Block);
+    m.set_symmetric(
+        "comportement_sensitive",
+        "enfant_accompagne",
+        Verdict::Block,
+    );
     // A young patient needs a second look, but the direction matters: the
     // concern is what the sensitive patient introduces, not what arrives.
     m.set("comportement_sensitive", "jeune", Verdict::Warn);
@@ -190,10 +196,19 @@ mod tests {
     fn default_matrix_blocks_danger_with_vulnerable_flags() {
         let m = default_compatibility();
         assert_eq!(m.verdict("comportement_sensitive", "vip"), Verdict::Block);
-        assert_eq!(m.verdict("comportement_sensitive", "secured"), Verdict::Block);
-        assert_eq!(m.verdict("comportement_sensitive", "fin_de_vie"), Verdict::Block);
+        assert_eq!(
+            m.verdict("comportement_sensitive", "secured"),
+            Verdict::Block
+        );
+        assert_eq!(
+            m.verdict("comportement_sensitive", "fin_de_vie"),
+            Verdict::Block
+        );
         // Custody beside behavioural risk is a caution, not a bar.
-        assert_eq!(m.verdict("comportement_sensitive", "guarded"), Verdict::Warn);
+        assert_eq!(
+            m.verdict("comportement_sensitive", "guarded"),
+            Verdict::Warn
+        );
     }
 
     #[test]
@@ -224,9 +239,14 @@ mod tests {
     #[test]
     fn every_hard_floor_protects_a_real_rule_in_both_directions() {
         let m = default_compatibility();
-        let hard: Vec<(String, String)> =
-            m.hard_pairs().map(|(a, b)| (a.clone(), b.clone())).collect();
-        assert!(!hard.is_empty(), "the defaults are expected to floor something");
+        let hard: Vec<(String, String)> = m
+            .hard_pairs()
+            .map(|(a, b)| (a.clone(), b.clone()))
+            .collect();
+        assert!(
+            !hard.is_empty(),
+            "the defaults are expected to floor something"
+        );
         for (a, b) in &hard {
             assert_ne!(
                 m.verdict(a, b),
@@ -244,8 +264,14 @@ mod tests {
     #[test]
     fn the_behavioural_child_rule_is_symmetric() {
         let m = default_compatibility();
-        assert_eq!(m.verdict("comportement_sensitive", "enfant_accompagne"), Verdict::Block);
-        assert_eq!(m.verdict("enfant_accompagne", "comportement_sensitive"), Verdict::Block);
+        assert_eq!(
+            m.verdict("comportement_sensitive", "enfant_accompagne"),
+            Verdict::Block
+        );
+        assert_eq!(
+            m.verdict("enfant_accompagne", "comportement_sensitive"),
+            Verdict::Block
+        );
         assert!(m.is_hard("comportement_sensitive", "enfant_accompagne"));
         assert!(m.is_hard("enfant_accompagne", "comportement_sensitive"));
     }

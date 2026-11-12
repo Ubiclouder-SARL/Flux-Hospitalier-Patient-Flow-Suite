@@ -179,7 +179,9 @@ pub async fn init(layout: &DbLayout, force: bool) -> Result<(), DbError> {
         .env("PGPASSWORD", &layout.password)
         .output()
         .await
-        .map_err(|_| DbError::MissingTool { tool: "psql".into() })?;
+        .map_err(|_| DbError::MissingTool {
+            tool: "psql".into(),
+        })?;
 
     if String::from_utf8_lossy(&exists.stdout).trim() != "1" {
         let status = tokio::process::Command::new(&createdb)
@@ -196,7 +198,9 @@ pub async fn init(layout: &DbLayout, force: bool) -> Result<(), DbError> {
             .env("PGPASSWORD", &layout.password)
             .status()
             .await
-            .map_err(|_| DbError::MissingTool { tool: "psql".into() })?;
+            .map_err(|_| DbError::MissingTool {
+                tool: "psql".into(),
+            })?;
         if !status.success() {
             stop(layout).await.ok();
             return Err(DbError::ToolFailed {
@@ -218,10 +222,7 @@ pub async fn start(layout: &DbLayout) -> Result<(), DbError> {
         )));
     }
     let pg_ctl = layout.tool("pg_ctl");
-    let opts = format!(
-        "-p {} -c listen_addresses=127.0.0.1",
-        layout.port
-    );
+    let opts = format!("-p {} -c listen_addresses=127.0.0.1", layout.port);
     let status = tokio::process::Command::new(&pg_ctl)
         .arg("-D")
         .arg(&layout.data_dir)

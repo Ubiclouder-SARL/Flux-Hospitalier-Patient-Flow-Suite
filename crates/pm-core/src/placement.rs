@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use crate::profiles::CompatibilityMatrix;
-use crate::rules::{evaluate_placement, Check, RoomCandidate, PlacementRequest, Severity};
+use crate::rules::{evaluate_placement, Check, PlacementRequest, RoomCandidate, Severity};
 
 /// Tunable scoring weights.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -178,7 +178,10 @@ pub fn rank_candidates(
             if let Some(spec) = req.required_specialty {
                 if cand.unit.is_primary_specialty(spec) {
                     score += weights.primary_specialty;
-                    reasons.push(Reason::plus("placement.primary_specialty", weights.primary_specialty));
+                    reasons.push(Reason::plus(
+                        "placement.primary_specialty",
+                        weights.primary_specialty,
+                    ));
                 } else if !cand.unit.accepts_specialty(spec) {
                     score += weights.overflow;
                     reasons.push(Reason::minus("placement.overflow", weights.overflow));
@@ -214,7 +217,10 @@ pub fn rank_candidates(
 
             if !checks.iter().any(|c| c.code == "mixed_age_bands") {
                 score += weights.no_mixed_bands;
-                reasons.push(Reason::plus("placement.no_mixed_bands", weights.no_mixed_bands));
+                reasons.push(Reason::plus(
+                    "placement.no_mixed_bands",
+                    weights.no_mixed_bands,
+                ));
             }
 
             if blocked {
@@ -235,13 +241,7 @@ pub fn rank_candidates(
         .collect();
 
     candidates.sort_by(|a, b| {
-        (
-            a.blocked,
-            -a.score,
-            -(a.grade as i64),
-            a.bed_id.as_bytes(),
-        )
-        .cmp(&(
+        (a.blocked, -a.score, -(a.grade as i64), a.bed_id.as_bytes()).cmp(&(
             b.blocked,
             -b.score,
             -(b.grade as i64),
@@ -257,8 +257,8 @@ mod tests {
     use super::*;
     use crate::bands::AgeBand;
     use crate::grade::RoomAttributes;
-    use crate::model::{Room, RoomGenderPolicy, Unit};
     use crate::model::{Bed, Patient, Sex};
+    use crate::model::{Room, RoomGenderPolicy, Unit};
     use crate::rules::Occupant;
     use crate::types::CalDate;
     use chrono::NaiveDate;
@@ -460,7 +460,10 @@ mod tests {
         assert_eq!(ranked.len(), 2);
         assert!(!ranked[0].blocked);
         assert!(ranked[1].blocked);
-        assert_eq!(ranked[1].grade, 5, "the blocked high-grade bed is still shown");
+        assert_eq!(
+            ranked[1].grade, 5,
+            "the blocked high-grade bed is still shown"
+        );
     }
 
     #[test]
@@ -518,7 +521,11 @@ mod tests {
                 pole_id: Some(pole),
             },
         );
-        let keys: Vec<&str> = ranked[0].reasons.iter().map(|r| r.i18n_key.as_str()).collect();
+        let keys: Vec<&str> = ranked[0]
+            .reasons
+            .iter()
+            .map(|r| r.i18n_key.as_str())
+            .collect();
         assert!(keys.contains(&"placement.same_unit"));
         assert!(keys.contains(&"placement.grade_surplus"));
     }
@@ -540,7 +547,9 @@ mod tests {
             .escalate
             .insert("mixed_age_bands".into(), Severity::Block);
         // An attempt to soften a block must be ignored.
-        policy.escalate.insert("sex_mismatch".into(), Severity::Warn);
+        policy
+            .escalate
+            .insert("sex_mismatch".into(), Severity::Warn);
 
         let mut checks = vec![
             raw_check("mixed_age_bands", Severity::Warn),

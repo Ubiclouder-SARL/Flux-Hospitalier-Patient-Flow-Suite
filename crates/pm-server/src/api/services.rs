@@ -22,8 +22,8 @@ use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-use crate::api::{parse_time, parse_time_end};
 use crate::api::rounds::publish;
+use crate::api::{parse_time, parse_time_end};
 use crate::auth::AuthUser;
 use crate::error::{ApiError, ApiResult};
 use crate::state::AppState;
@@ -69,7 +69,11 @@ async fn list_catalog(
     user: AuthUser,
 ) -> ApiResult<Json<Vec<CatalogItem>>> {
     crate::modules::require(&user, MODULE)?;
-    let today_start = Utc::now().date_naive().and_hms_opt(0, 0, 0).unwrap().and_utc();
+    let today_start = Utc::now()
+        .date_naive()
+        .and_hms_opt(0, 0, 0)
+        .unwrap()
+        .and_utc();
 
     let rows: Vec<(Uuid, String, String, String, String, i32, bool, i64)> = sqlx::query_as(
         "SELECT s.id, s.code, s.label, s.category, s.provider, s.duration_min, s.is_active,
@@ -213,7 +217,12 @@ async fn list_bookings(
     let statuses: Vec<&str> = q
         .status
         .as_deref()
-        .map(|s| s.split(',').map(str::trim).filter(|s| !s.is_empty()).collect())
+        .map(|s| {
+            s.split(',')
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .collect()
+        })
         .unwrap_or_else(|| vec!["booked", "confirmed"]);
 
     let rows = sqlx::query_as::<_, BookingRow>(sqlx::AssertSqlSafe(format!(
@@ -305,9 +314,15 @@ async fn create_booking(
     .await?;
 
     let patient_id = stay.as_ref().map(|(p, ..)| *p).unwrap_or(body.patient_id);
-    let unit_id = body.unit_id.or_else(|| stay.as_ref().and_then(|(_, u, ..)| *u));
-    let bed_id = body.bed_id.or_else(|| stay.as_ref().and_then(|(_, _, b, _)| *b));
-    let room_id = body.room_id.or_else(|| stay.as_ref().and_then(|(_, _, _, r)| *r));
+    let unit_id = body
+        .unit_id
+        .or_else(|| stay.as_ref().and_then(|(_, u, ..)| *u));
+    let bed_id = body
+        .bed_id
+        .or_else(|| stay.as_ref().and_then(|(_, _, b, _)| *b));
+    let room_id = body
+        .room_id
+        .or_else(|| stay.as_ref().and_then(|(_, _, _, r)| *r));
 
     if let Some(u) = unit_id {
         ApiError::ensure(
@@ -368,7 +383,9 @@ async fn booking_status(
         .await?;
 
     publish(&state, MODULE, "booking.updated", id);
-    Ok(Json(serde_json::json!({ "ok": true, "status": body.status })))
+    Ok(Json(
+        serde_json::json!({ "ok": true, "status": body.status }),
+    ))
 }
 
 // ---------------------------------------------------------------------------
@@ -469,7 +486,12 @@ async fn list_loans(
     let statuses: Vec<&str> = q
         .state
         .as_deref()
-        .map(|s| s.split(',').map(str::trim).filter(|s| !s.is_empty()).collect())
+        .map(|s| {
+            s.split(',')
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .collect()
+        })
         .unwrap_or_else(|| vec!["out", "due", "overdue"]);
 
     // $1 is the timezone, consumed by the derived `state` inside the CTE; the
@@ -554,8 +576,7 @@ async fn lend(
     .bind(body.asset_id)
     .fetch_optional(&state.pool)
     .await?;
-    let (label, _kind, rentable, status, _bed_id, unit_id) =
-        ApiError::required(asset, "asset")?;
+    let (label, _kind, rentable, status, _bed_id, unit_id) = ApiError::required(asset, "asset")?;
 
     ApiError::ensure(
         rentable,
@@ -617,7 +638,7 @@ async fn lend(
     sqlx::query("UPDATE assets SET status = 'loaned', updated_at = now() WHERE id = $1")
         .bind(body.asset_id)
         .execute(&mut *tx)
-    .await?;
+        .await?;
 
     tx.commit().await?;
     publish(&state, MODULE, "loan.out", id);
@@ -673,7 +694,9 @@ async fn return_loan(
     tx.commit().await?;
 
     publish(&state, MODULE, "loan.returned", id);
-    Ok(Json(serde_json::json!({ "ok": true, "asset_id": asset_id })))
+    Ok(Json(
+        serde_json::json!({ "ok": true, "asset_id": asset_id }),
+    ))
 }
 
 /// What is still out against patients who are on their way out.
@@ -820,7 +843,11 @@ async fn add_device(
     crate::modules::require(&user, MODULE)?;
     let kind = body.kind.trim();
     let label = body.label.trim();
-    ApiError::ensure(!label.is_empty(), ApiError::BadRequest, "a device needs its number")?;
+    ApiError::ensure(
+        !label.is_empty(),
+        ApiError::BadRequest,
+        "a device needs its number",
+    )?;
     ApiError::ensure(
         POOL_KINDS.contains(&kind),
         ApiError::BadRequest,
@@ -877,15 +904,14 @@ async fn update_device(
 ) -> ApiResult<Json<PoolUnit>> {
     crate::modules::require(&user, MODULE)?;
 
-    let current: Option<(String, String, bool, Option<Uuid>, String)> = sqlx::query_as(
-        "SELECT kind, label, rentable, bed_id, status FROM assets WHERE id = $1",
-    )
-    .bind(id)
-    .fetch_optional(&state.pool)
-    .await?;
+    let current: Option<(String, String, bool, Option<Uuid>, String)> =
+        sqlx::query_as("SELECT kind, label, rentable, bed_id, status FROM assets WHERE id = $1")
+            .bind(id)
+            .fetch_optional(&state.pool)
+            .await?;
 
-    let (cur_kind, cur_label, rentable, bed_id, status) = current
-        .ok_or_else(|| ApiError::NotFound("device not found".into()))?;
+    let (cur_kind, cur_label, rentable, bed_id, status) =
+        current.ok_or_else(|| ApiError::NotFound("device not found".into()))?;
     ApiError::ensure(
         rentable && bed_id.is_none(),
         ApiError::Forbidden,
@@ -913,13 +939,15 @@ async fn update_device(
         _ => cur_label,
     };
 
-    let updated = sqlx::query("UPDATE assets SET kind = $2, label = $3, notes = COALESCE($4, notes) WHERE id = $1")
-        .bind(id)
-        .bind(&kind)
-        .bind(&label)
-        .bind(body.notes.as_deref())
-        .execute(&state.pool)
-        .await;
+    let updated = sqlx::query(
+        "UPDATE assets SET kind = $2, label = $3, notes = COALESCE($4, notes) WHERE id = $1",
+    )
+    .bind(id)
+    .bind(&kind)
+    .bind(&label)
+    .bind(body.notes.as_deref())
+    .execute(&state.pool)
+    .await;
 
     if let Err(e) = updated {
         if is_number_taken(&e) {
@@ -931,11 +959,7 @@ async fn update_device(
     }
 
     publish(&state, MODULE, "pool.changed", id);
-    Ok(Json(PoolUnit {
-        id,
-        label,
-        status,
-    }))
+    Ok(Json(PoolUnit { id, label, status }))
 }
 
 /// Retire a pool device.
@@ -1032,13 +1056,11 @@ struct LoanRow {
 
 async fn load_loan(pool: &sqlx::PgPool, id: Uuid) -> ApiResult<LoanRow> {
     let tz = crate::api::hospital_tz(pool).await;
-    let row = sqlx::query_as::<_, LoanRow>(sqlx::AssertSqlSafe(format!(
-        "{} WHERE id = $2",
-        loan_cte()
-    )))
-    .bind(tz.name())
-    .bind(id)
-    .fetch_optional(pool)
-    .await?;
+    let row =
+        sqlx::query_as::<_, LoanRow>(sqlx::AssertSqlSafe(format!("{} WHERE id = $2", loan_cte())))
+            .bind(tz.name())
+            .bind(id)
+            .fetch_optional(pool)
+            .await?;
     ApiError::required(row, "loan")
 }

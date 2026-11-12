@@ -136,9 +136,21 @@ async fn seed_hospital(pool: &PgPool, report: &mut SeedReport) -> Result<(), Str
 
 /// (code, fr, en, de, colour)
 const SPECIALTIES: [(&str, &str, &str, &str, &str); 8] = [
-    ("cardio", "Cardiologie", "Cardiology", "Kardiologie", "#E11D48"),
+    (
+        "cardio",
+        "Cardiologie",
+        "Cardiology",
+        "Kardiologie",
+        "#E11D48",
+    ),
     ("chir", "Chirurgie", "Surgery", "Chirurgie", "#F97316"),
-    ("med_int", "Médecine interne", "Internal medicine", "Innere Medizin", "#0EA5E9"),
+    (
+        "med_int",
+        "Médecine interne",
+        "Internal medicine",
+        "Innere Medizin",
+        "#0EA5E9",
+    ),
     ("pedia", "Pédiatrie", "Pediatrics", "Pädiatrie", "#22C55E"),
     ("gereo", "Gériatrie", "Geriatrics", "Geriatrie", "#8B5CF6"),
     ("mat", "Maternité", "Maternity", "Geburtshilfe", "#EC4899"),
@@ -232,18 +244,53 @@ async fn seed_bands(pool: &PgPool, report: &mut SeedReport) -> Result<(), String
 }
 
 const TAG_LABELS: [(&str, &str, &str, &str); 12] = [
-    ("court_sejour", "Séjour court", "Short stay", "Kurzaufenthalt"),
+    (
+        "court_sejour",
+        "Séjour court",
+        "Short stay",
+        "Kurzaufenthalt",
+    ),
     ("long_sejour", "Séjour long", "Long stay", "Langzeit"),
     ("fin_de_vie", "Fin de vie", "End of life", "Sterbephase"),
     ("isolement", "Isolement", "Isolation", "Isolation"),
-    ("comportement_sensitive", "Comportement sensible", "Behaviourally sensitive", "Verhaltensauffällig"),
-    ("enfant_accompagne", "Enfant accompagné", "Accompanied child", "Begleitetes Kind"),
-    ("accompagnant_requis", "Accompagnant requis", "Carer required", "Begleitung nötig"),
+    (
+        "comportement_sensitive",
+        "Comportement sensible",
+        "Behaviourally sensitive",
+        "Verhaltensauffällig",
+    ),
+    (
+        "enfant_accompagne",
+        "Enfant accompagné",
+        "Accompanied child",
+        "Begleitetes Kind",
+    ),
+    (
+        "accompagnant_requis",
+        "Accompagnant requis",
+        "Carer required",
+        "Begleitung nötig",
+    ),
     ("autonome", "Autonome", "Independent", "Selbstständig"),
     ("dependant", "Dépendant", "Dependent", "Pflegebedürftig"),
-    ("vip", "VIP / discrétion", "VIP / discretion", "VIP / Diskretion"),
-    ("secured", "Chambre sécurisée", "Secured room required", "Gesichertes Zimmer nötig"),
-    ("guarded", "Sous surveillance", "Under escort / custody", "Unter Bewachung"),
+    (
+        "vip",
+        "VIP / discrétion",
+        "VIP / discretion",
+        "VIP / Diskretion",
+    ),
+    (
+        "secured",
+        "Chambre sécurisée",
+        "Secured room required",
+        "Gesichertes Zimmer nötig",
+    ),
+    (
+        "guarded",
+        "Sous surveillance",
+        "Under escort / custody",
+        "Unter Bewachung",
+    ),
 ];
 
 async fn seed_profile_tags(pool: &PgPool, report: &mut SeedReport) -> Result<(), String> {
@@ -301,11 +348,36 @@ async fn seed_compatibility(pool: &PgPool, report: &mut SeedReport) -> Result<()
 
 const REASONS: [(&str, &str, &str, &str); 8] = [
     ("bed_full", "Unité complète", "Unit full", "Station voll"),
-    ("upgrade", "Chambre meilleure", "Better room", "Besseres Zimmer"),
-    ("downgrade", "Chambre moins bonne", "Lower grade room", "Einfacheres Zimmer"),
-    ("medical_device", "Équipement requis", "Equipment required", "Gerät erforderlich"),
-    ("isolation", "Isolement requis", "Isolation required", "Isolation erforderlich"),
-    ("conflict", "Conflit de cohabitation", "Cohabitation conflict", "Konflikt in der Belegung"),
+    (
+        "upgrade",
+        "Chambre meilleure",
+        "Better room",
+        "Besseres Zimmer",
+    ),
+    (
+        "downgrade",
+        "Chambre moins bonne",
+        "Lower grade room",
+        "Einfacheres Zimmer",
+    ),
+    (
+        "medical_device",
+        "Équipement requis",
+        "Equipment required",
+        "Gerät erforderlich",
+    ),
+    (
+        "isolation",
+        "Isolement requis",
+        "Isolation required",
+        "Isolation erforderlich",
+    ),
+    (
+        "conflict",
+        "Conflit de cohabitation",
+        "Cohabitation conflict",
+        "Konflikt in der Belegung",
+    ),
     ("maintenance", "Maintenance", "Maintenance", "Wartung"),
     ("discharge", "Sortie", "Discharge", "Entlassung"),
 ];
@@ -361,9 +433,27 @@ async fn seed_settings(pool: &PgPool, report: &mut SeedReport) -> Result<(), Str
 const UNITS: [(&str, &str, &str, &[&str], Option<&[&str]>); 8] = [
     ("CAR", "Cardiologie", "cardio", &["med_int"], None),
     ("CHIR", "Chirurgie", "chir", &["trauma_placeholder"], None),
-    ("MED", "Médecine interne", "med_int", &["cardio", "onc"], None),
-    ("PED", "Pédiatrie", "pedia", &[], Some(&["enfant", "pre_adulte"])),
-    ("GER", "Gériatrie", "gereo", &["med_int"], Some(&["senior", "aine"])),
+    (
+        "MED",
+        "Médecine interne",
+        "med_int",
+        &["cardio", "onc"],
+        None,
+    ),
+    (
+        "PED",
+        "Pédiatrie",
+        "pedia",
+        &[],
+        Some(&["enfant", "pre_adulte"]),
+    ),
+    (
+        "GER",
+        "Gériatrie",
+        "gereo",
+        &["med_int"],
+        Some(&["senior", "aine"]),
+    ),
     ("OBST", "Maternité", "mat", &[], None),
     ("ONCO", "Oncologie", "onc", &["med_int"], None),
     ("URG", "Urgences", "urg", &[], None),
@@ -376,7 +466,11 @@ const UNITS: [(&str, &str, &str, &[&str], Option<&[&str]>); 8] = [
 fn room_template(index: usize) -> (u8, &'static str, Vec<&'static str>) {
     use pm_core::grade::RoomAttributes;
     let attrs = match index % 6 {
-        0 => (1, "any", vec!["single", "private_bath", "window", "quiet", "monitored"]),
+        0 => (
+            1,
+            "any",
+            vec!["single", "private_bath", "window", "quiet", "monitored"],
+        ),
         1 => (1, "any", vec!["single", "private_bath", "window"]),
         2 => (2, "same_sex", vec!["window", "accessible"]),
         3 => (2, "same_sex", vec!["window", "quiet"]),
@@ -542,27 +636,105 @@ fn pole_name(pole: &str) -> &'static str {
 /// nothing more. What opens their own module is the grant below, not the ladder.
 const USERS: [(&str, &str, &str, &str, &[&str]); 14] = [
     ("admin", "Admin", "admin-libre-2026", "admin", &[]),
-    ("lit-manager", "Lit Manager", "beds-libre-2026", "bed_manager", &[]),
-    ("car-coord", "Carla (Cardio)", "coordinator-libre-2026", "unit_coordinator", &["CAR", "MED"]),
-    ("ped-coord", "Petra (Pédiatrie)", "coordinator-libre-2026", "unit_coordinator", &["PED"]),
-    ("ger-coord", "Gerry (Gériatrie)", "coordinator-libre-2026", "unit_coordinator", &["GER"]),
-    ("viewer", "Vue seule / View only", "viewer-libre-2026", "viewer", &[]),
-    ("catering", "Cuisine / Catering", "cuisine-libre-2026", "viewer", &[]),
-    ("cleaning", "Équipe Ménage", "menage-libre-2026", "viewer", &[]),
-    ("driver", "Transport Sanitaire", "transport-libre-2026", "viewer", &[]),
-    ("reception", "Accueil / Reception", "accueil-libre-2026", "viewer", &[]),
-    ("tech", "Atelier Technique", "technique-libre-2026", "viewer", &[]),
-    ("svc", "Services Hospitaliers", "services-libre-2026", "viewer", &[]),
+    (
+        "lit-manager",
+        "Lit Manager",
+        "beds-libre-2026",
+        "bed_manager",
+        &[],
+    ),
+    (
+        "car-coord",
+        "Carla (Cardio)",
+        "coordinator-libre-2026",
+        "unit_coordinator",
+        &["CAR", "MED"],
+    ),
+    (
+        "ped-coord",
+        "Petra (Pédiatrie)",
+        "coordinator-libre-2026",
+        "unit_coordinator",
+        &["PED"],
+    ),
+    (
+        "ger-coord",
+        "Gerry (Gériatrie)",
+        "coordinator-libre-2026",
+        "unit_coordinator",
+        &["GER"],
+    ),
+    (
+        "viewer",
+        "Vue seule / View only",
+        "viewer-libre-2026",
+        "viewer",
+        &[],
+    ),
+    (
+        "catering",
+        "Cuisine / Catering",
+        "cuisine-libre-2026",
+        "viewer",
+        &[],
+    ),
+    (
+        "cleaning",
+        "Équipe Ménage",
+        "menage-libre-2026",
+        "viewer",
+        &[],
+    ),
+    (
+        "driver",
+        "Transport Sanitaire",
+        "transport-libre-2026",
+        "viewer",
+        &[],
+    ),
+    (
+        "reception",
+        "Accueil / Reception",
+        "accueil-libre-2026",
+        "viewer",
+        &[],
+    ),
+    (
+        "tech",
+        "Atelier Technique",
+        "technique-libre-2026",
+        "viewer",
+        &[],
+    ),
+    (
+        "svc",
+        "Services Hospitaliers",
+        "services-libre-2026",
+        "viewer",
+        &[],
+    ),
     // Hospital-wide on purpose. A crisis does not respect a ward boundary, and
     // a coordinator scoped to one unit who needs to trigger the plan for the
     // whole building would find the button and not be able to press it.
-    ("crisis", "Cellule de crise", "crise-libre-2026", "unit_coordinator", &[]),
+    (
+        "crisis",
+        "Cellule de crise",
+        "crise-libre-2026",
+        "unit_coordinator",
+        &[],
+    ),
     // The other half of the split inside the module: granted the module, but
     // not the `crisis_manager` role. This account can work the phone list and
     // read the surge, and cannot stand up a single bed. Without it the
     // read/write split is a claim in a comment rather than something a person
     // can log in and see.
-    ("recall", "Standard de rappel", "rappel-libre-2026", "viewer", &[]),
+    (
+        "recall",
+        "Standard de rappel",
+        "rappel-libre-2026",
+        "viewer",
+        &[],
+    ),
 ];
 
 /// (username, module id, module role, unit scope codes)
@@ -705,12 +877,24 @@ async fn seed_module_reference(pool: &PgPool, report: &mut SeedReport) -> Result
 ///
 /// (title, options) — options are the regime codes a patient can be ordered on.
 const MENU_TEMPLATES: &[(&str, &[&str])] = &[
-    ("Potage, poulet riz, compote", &["standard", "vegetarian", "low_salt"]),
+    (
+        "Potage, poulet riz, compote",
+        &["standard", "vegetarian", "low_salt"],
+    ),
     ("Quiche et salade, yaourt", &["standard", "vegetarian"]),
-    ("Poisson légumes, fromage", &["standard", "low_salt", "diabetic"]),
-    ("Potage, omelette, pommes de terre", &["standard", "vegetarian", "pureed"]),
+    (
+        "Poisson légumes, fromage",
+        &["standard", "low_salt", "diabetic"],
+    ),
+    (
+        "Potage, omelette, pommes de terre",
+        &["standard", "vegetarian", "pureed"],
+    ),
     ("Boeuf carottes, riz", &["standard", "low_salt", "diabetic"]),
-    ("Potage, pâtes sauce tomate", &["standard", "vegetarian", "pureed"]),
+    (
+        "Potage, pâtes sauce tomate",
+        &["standard", "vegetarian", "pureed"],
+    ),
 ];
 
 /// Le souper : le plateau du soir, plus léger que le déjeuner.
@@ -720,7 +904,10 @@ const MENU_TEMPLATES: &[(&str, &[&str])] = &[
 /// is a mistake. Same aggregation behaviour, plausible content.
 const SUPPER_TEMPLATES: &[(&str, &[&str])] = &[
     ("Potage, jambon beurre, yaourt", &["standard", "vegetarian"]),
-    ("Omelette, purée, fromage blanc", &["standard", "vegetarian", "pureed"]),
+    (
+        "Omelette, purée, fromage blanc",
+        &["standard", "vegetarian", "pureed"],
+    ),
     ("Salade composée, pain, compote", &["standard", "low_salt"]),
 ];
 
@@ -784,24 +971,23 @@ async fn seed_menus(pool: &PgPool, report: &mut SeedReport) -> Result<(), String
                 let ti = (day_offset as usize + meal_idx) % templates.len();
                 let (title, option_codes) = templates[ti];
                 let mut want: Vec<&str> = option_codes.to_vec();
-                if let Some((_, extras)) = UNIT_EXTRA_OPTIONS.iter().find(|(c, _)| *c == code.as_str()) {
+                if let Some((_, extras)) =
+                    UNIT_EXTRA_OPTIONS.iter().find(|(c, _)| *c == code.as_str())
+                {
                     for extra in *extras {
                         if !want.contains(extra) {
                             want.push(extra);
                         }
                     }
                 }
-                let options: Vec<serde_json::Value> = want
-                    .iter()
-                    .filter_map(|code| {
-                        MEAL_OPTIONS
-                            .iter()
-                            .find(|(c, _)| c == code)
-                            .map(|(_, label)| {
-                                serde_json::json!({ "code": code, "label": label })
-                            })
-                    })
-                    .collect();
+                let options: Vec<serde_json::Value> =
+                    want.iter()
+                        .filter_map(|code| {
+                            MEAL_OPTIONS.iter().find(|(c, _)| c == code).map(
+                                |(_, label)| serde_json::json!({ "code": code, "label": label }),
+                            )
+                        })
+                        .collect();
 
                 sqlx::query(
                     "INSERT INTO meal_menus (id, menu_date, meal, unit_id, title, options, is_active)
@@ -855,19 +1041,79 @@ async fn seed_bed_assets(pool: &PgPool, report: &mut SeedReport) -> Result<(), S
 /// Bilingual labels because the crew and the audit trail are read by both, and a
 /// checklist that only one of them can read is a checklist that gets skipped.
 const CHECKLISTS: &[(&str, &str, &str, bool, i32)] = &[
-    ("standard", "surfaces", "Surfaces désinfectées / Surfaces disinfected", true, 10),
+    (
+        "standard",
+        "surfaces",
+        "Surfaces désinfectées / Surfaces disinfected",
+        true,
+        10,
+    ),
     ("standard", "bed_make", "Lit refait / Bed remade", true, 20),
-    ("standard", "bathroom", "Salle de bain nettoyée / Bathroom cleaned", true, 30),
+    (
+        "standard",
+        "bathroom",
+        "Salle de bain nettoyée / Bathroom cleaned",
+        true,
+        30,
+    ),
     ("standard", "floors", "Sols lavés / Floors mopped", true, 40),
-    ("standard", "waste", "Déchets évacués / Waste emptied", true, 50),
-    ("standard", "supplies", "Consommables réapprovisionnés / Supplies restocked", false, 60),
-    ("terminal", "strip", "Tout retiré / Everything stripped", true, 10),
-    ("terminal", "disinfect", "Désinfection complète / Full disinfection", true, 20),
-    ("terminal", "mattress", "Matelas traité / Mattress treated", true, 30),
-    ("terminal", "equipment", "Matériel désinfecté / Equipment disinfected", true, 40),
-    ("terminal", "bathroom", "Salle de bain désinfectée / Bathroom disinfected", true, 50),
+    (
+        "standard",
+        "waste",
+        "Déchets évacués / Waste emptied",
+        true,
+        50,
+    ),
+    (
+        "standard",
+        "supplies",
+        "Consommables réapprovisionnés / Supplies restocked",
+        false,
+        60,
+    ),
+    (
+        "terminal",
+        "strip",
+        "Tout retiré / Everything stripped",
+        true,
+        10,
+    ),
+    (
+        "terminal",
+        "disinfect",
+        "Désinfection complète / Full disinfection",
+        true,
+        20,
+    ),
+    (
+        "terminal",
+        "mattress",
+        "Matelas traité / Mattress treated",
+        true,
+        30,
+    ),
+    (
+        "terminal",
+        "equipment",
+        "Matériel désinfecté / Equipment disinfected",
+        true,
+        40,
+    ),
+    (
+        "terminal",
+        "bathroom",
+        "Salle de bain désinfectée / Bathroom disinfected",
+        true,
+        50,
+    ),
     ("terminal", "ventilate", "Aération / Ventilated", false, 60),
-    ("terminal", "control_line", "Ligne de contrôle vérifiée / Control line checked", true, 70),
+    (
+        "terminal",
+        "control_line",
+        "Ligne de contrôle vérifiée / Control line checked",
+        true,
+        70,
+    ),
 ];
 
 async fn seed_checklists(pool: &PgPool, report: &mut SeedReport) -> Result<(), String> {
@@ -937,16 +1183,76 @@ async fn seed_rental_pool(pool: &PgPool, report: &mut SeedReport) -> Result<(), 
 
 /// (code, label, category, provider, duration_min)
 const SERVICES: &[(&str, &str, &str, &str, i32)] = &[
-    ("hairdresser", "Coiffeur / Hairdresser", "grooming", "external", 45),
-    ("podiatrist", "Pédicure-podologue / Podiatrist", "grooming", "external", 30),
-    ("manicure", "Manucure / Manicure", "grooming", "external", 30),
-    ("chaplain", "Aumônerie / Chaplain", "wellness", "internal", 30),
-    ("volunteer", "Visite de bénévole / Volunteer visit", "wellness", "external", 60),
-    ("tv", "Télévision (location) / TV rental", "rental", "internal", 0),
-    ("fridge", "Réfrigérateur (location) / Fridge rental", "rental", "internal", 0),
-    ("microwave", "Micro-ondes (prêt) / Microwave loan", "rental", "internal", 0),
-    ("wheelchair", "Fauteuil roulant (prêt) / Wheelchair loan", "rental", "internal", 0),
-    ("companion_bed", "Lit d'accompagnant (prêt) / Companion bed", "rental", "internal", 0),
+    (
+        "hairdresser",
+        "Coiffeur / Hairdresser",
+        "grooming",
+        "external",
+        45,
+    ),
+    (
+        "podiatrist",
+        "Pédicure-podologue / Podiatrist",
+        "grooming",
+        "external",
+        30,
+    ),
+    (
+        "manicure",
+        "Manucure / Manicure",
+        "grooming",
+        "external",
+        30,
+    ),
+    (
+        "chaplain",
+        "Aumônerie / Chaplain",
+        "wellness",
+        "internal",
+        30,
+    ),
+    (
+        "volunteer",
+        "Visite de bénévole / Volunteer visit",
+        "wellness",
+        "external",
+        60,
+    ),
+    (
+        "tv",
+        "Télévision (location) / TV rental",
+        "rental",
+        "internal",
+        0,
+    ),
+    (
+        "fridge",
+        "Réfrigérateur (location) / Fridge rental",
+        "rental",
+        "internal",
+        0,
+    ),
+    (
+        "microwave",
+        "Micro-ondes (prêt) / Microwave loan",
+        "rental",
+        "internal",
+        0,
+    ),
+    (
+        "wheelchair",
+        "Fauteuil roulant (prêt) / Wheelchair loan",
+        "rental",
+        "internal",
+        0,
+    ),
+    (
+        "companion_bed",
+        "Lit d'accompagnant (prêt) / Companion bed",
+        "rental",
+        "internal",
+        0,
+    ),
 ];
 
 async fn seed_service_catalog(pool: &PgPool, report: &mut SeedReport) -> Result<(), String> {
@@ -982,14 +1288,7 @@ async fn seed_service_catalog(pool: &PgPool, report: &mut SeedReport) -> Result<
 /// with one afternoon a week, and a chaplain who is always reachable. That is
 /// what a real week looks like, and it is what makes the planning grid say
 /// something — a uniform seven-day window would make every cell identical.
-const PROVIDERS: &[(
-    &str,
-    &str,
-    &str,
-    &str,
-    &[&str],
-    &[(i32, &str, &str, i32)],
-)] = &[
+const PROVIDERS: &[(&str, &str, &str, &str, &[&str], &[(i32, &str, &str, i32)])] = &[
     (
         "belle-rive",
         "Coiffure Belle Rive",
@@ -1152,11 +1451,10 @@ const HOUR_PATTERN: [(i16, &str, &str, i32); 7] = [
 ];
 
 async fn seed_visiting_hours(pool: &PgPool, report: &mut SeedReport) -> Result<(), String> {
-    let units: Vec<Uuid> =
-        sqlx::query_scalar("SELECT id FROM units ORDER BY code")
-            .fetch_all(pool)
-            .await
-            .map_err(|e| e.to_string())?;
+    let units: Vec<Uuid> = sqlx::query_scalar("SELECT id FROM units ORDER BY code")
+        .fetch_all(pool)
+        .await
+        .map_err(|e| e.to_string())?;
 
     let mut n = 0;
     for unit in &units {
@@ -1186,9 +1484,24 @@ async fn seed_visiting_hours(pool: &PgPool, report: &mut SeedReport) -> Result<(
 
 /// (title, asset_kind, interval_days, assign_role)
 const PLANS: &[(&str, &str, i32, &str)] = &[
-    ("Révision annuelle des lits / Annual bed service", "bed", 365, "technician"),
-    ("Contrôle fauteuils roulants / Wheelchair check", "wheelchair", 180, "technician"),
-    ("Test électrique TV/frigo / Electrical test", "tv", 730, "technician"),
+    (
+        "Révision annuelle des lits / Annual bed service",
+        "bed",
+        365,
+        "technician",
+    ),
+    (
+        "Contrôle fauteuils roulants / Wheelchair check",
+        "wheelchair",
+        180,
+        "technician",
+    ),
+    (
+        "Test électrique TV/frigo / Electrical test",
+        "tv",
+        730,
+        "technician",
+    ),
 ];
 
 async fn seed_maintenance_plans(pool: &PgPool, report: &mut SeedReport) -> Result<(), String> {
@@ -1222,41 +1535,391 @@ async fn seed_maintenance_plans(pool: &PgPool, report: &mut SeedReport) -> Resul
 
 /// (ref, first, last, sex, birth year, birth month, birth day, specialty, tags)
 const PATIENTS: &[(&str, &str, &str, &str, i32, u32, u32, &str, &[&str])] = &[
-    ("P-1001", "Marie", "Dubois", "female", 1948, 2, 14, "cardio", &["long_sejour", "dependant"]),
-    ("P-1002", "Jean", "Martin", "male", 1955, 7, 30, "cardio", &["court_sejour", "autonome"]),
-    ("P-1003", "Lucie", "Bernard", "female", 1992, 5, 9, "cardio", &["court_sejour"]),
-    ("P-1004", "Hugo", "Petit", "male", 2011, 11, 2, "pedia", &["enfant_accompagne"]),
-    ("P-1005", "Chloé", "Robert", "female", 2014, 3, 21, "pedia", &["enfant_accompagne", "autonome"]),
-    ("P-1006", "Nathan", "Richard", "male", 2009, 9, 17, "pedia", &[]),
-    ("P-1007", "Alice", "Durand", "female", 1939, 1, 5, "gereo", &["long_sejour", "dependant"]),
-    ("P-1008", "Marcel", "Moreau", "male", 1943, 12, 12, "gereo", &["fin_de_vie"]),
-    ("P-1009", "Yvonne", "Laurent", "female", 1936, 6, 28, "gereo", &["long_sejour"]),
-    ("P-1010", "Sophie", "Simon", "female", 1988, 4, 2, "mat", &["court_sejour", "autonome"]),
-    ("P-1011", "Laura", "Michel", "female", 1991, 8, 19, "mat", &["court_sejour"]),
-    ("P-1012", "Emma", "Garcia", "female", 1995, 10, 31, "mat", &["accompagnant_requis"]),
-    ("P-1013", "Karim", "Haddad", "male", 1970, 2, 25, "chir", &["court_sejour"]),
-    ("P-1014", "Paul", "Lopez", "male", 1965, 3, 8, "chir", &["isolement"]),
-    ("P-1015", "Ines", "Roux", "female", 1983, 7, 14, "chir", &["court_sejour", "autonome"]),
-    ("P-1016", "Clara", "Fournier", "female", 1979, 11, 27, "onc", &["long_sejour"]),
-    ("P-1017", "Antoine", "Girard", "male", 1961, 5, 3, "onc", &["isolement", "long_sejour"]),
-    ("P-1018", "Manon", "Bonnet", "female", 1997, 1, 20, "onc", &["court_sejour"]),
-    ("P-1019", "Nicolas", "Franco", "male", 1958, 9, 11, "med_int", &["comportement_sensitive"]),
-    ("P-1020", "Julie", "Mercier", "female", 1986, 12, 6, "med_int", &["court_sejour"]),
-    ("P-1021", "Pierre", "Blanc", "male", 1947, 4, 16, "med_int", &["long_sejour", "dependant"]),
-    ("P-1022", "Camille", "Guerin", "female", 2001, 8, 8, "med_int", &["autonome"]),
-    ("P-1023", "Sara", "Faure", "female", 2016, 2, 3, "pedia", &["enfant_accompagne"]),
-    ("P-1024", "Louis", "Rousseau", "male", 2013, 6, 24, "pedia", &[]),
-    ("P-1025", "Elise", "Vidal", "female", 1972, 10, 12, "cardio", &["court_sejour"]),
-    ("P-1026", "Marc", "Delaunay", "male", 1953, 1, 30, "cardio", &["long_sejour"]),
-    ("P-1027", "Nadia", "Chevalier", "female", 1968, 3, 18, "med_int", &["isolement"]),
-    ("P-1028", "Thomas", "Lefevre", "male", 1990, 7, 7, "chir", &["court_sejour", "autonome"]),
-    ("P-1029", "Julien", "Perrin", "male", 1975, 11, 15, "urg", &["court_sejour"]),
-    ("P-1030", "Awa", "Diallo", "female", 1984, 5, 5, "urg", &["court_sejour"]),
-    ("P-1031", "Rosa", "Mendez", "female", 1945, 8, 23, "gereo", &["fin_de_vie", "dependant"]),
-    ("P-1032", "Andreas", "Weber", "male", 1962, 4, 9, "onc", &["long_sejour"]),
-    ("P-1033", "Lena", "Schmidt", "female", 2005, 12, 1, "ped", &["autonome"]),
-    ("P-1034", "Jonas", "Fischer", "male", 2008, 2, 17, "pedia", &[]),
-    ("P-1035", "Mia", "Bauer", "female", 2018, 9, 9, "pedia", &["enfant_accompagne"]),
+    (
+        "P-1001",
+        "Marie",
+        "Dubois",
+        "female",
+        1948,
+        2,
+        14,
+        "cardio",
+        &["long_sejour", "dependant"],
+    ),
+    (
+        "P-1002",
+        "Jean",
+        "Martin",
+        "male",
+        1955,
+        7,
+        30,
+        "cardio",
+        &["court_sejour", "autonome"],
+    ),
+    (
+        "P-1003",
+        "Lucie",
+        "Bernard",
+        "female",
+        1992,
+        5,
+        9,
+        "cardio",
+        &["court_sejour"],
+    ),
+    (
+        "P-1004",
+        "Hugo",
+        "Petit",
+        "male",
+        2011,
+        11,
+        2,
+        "pedia",
+        &["enfant_accompagne"],
+    ),
+    (
+        "P-1005",
+        "Chloé",
+        "Robert",
+        "female",
+        2014,
+        3,
+        21,
+        "pedia",
+        &["enfant_accompagne", "autonome"],
+    ),
+    (
+        "P-1006",
+        "Nathan",
+        "Richard",
+        "male",
+        2009,
+        9,
+        17,
+        "pedia",
+        &[],
+    ),
+    (
+        "P-1007",
+        "Alice",
+        "Durand",
+        "female",
+        1939,
+        1,
+        5,
+        "gereo",
+        &["long_sejour", "dependant"],
+    ),
+    (
+        "P-1008",
+        "Marcel",
+        "Moreau",
+        "male",
+        1943,
+        12,
+        12,
+        "gereo",
+        &["fin_de_vie"],
+    ),
+    (
+        "P-1009",
+        "Yvonne",
+        "Laurent",
+        "female",
+        1936,
+        6,
+        28,
+        "gereo",
+        &["long_sejour"],
+    ),
+    (
+        "P-1010",
+        "Sophie",
+        "Simon",
+        "female",
+        1988,
+        4,
+        2,
+        "mat",
+        &["court_sejour", "autonome"],
+    ),
+    (
+        "P-1011",
+        "Laura",
+        "Michel",
+        "female",
+        1991,
+        8,
+        19,
+        "mat",
+        &["court_sejour"],
+    ),
+    (
+        "P-1012",
+        "Emma",
+        "Garcia",
+        "female",
+        1995,
+        10,
+        31,
+        "mat",
+        &["accompagnant_requis"],
+    ),
+    (
+        "P-1013",
+        "Karim",
+        "Haddad",
+        "male",
+        1970,
+        2,
+        25,
+        "chir",
+        &["court_sejour"],
+    ),
+    (
+        "P-1014",
+        "Paul",
+        "Lopez",
+        "male",
+        1965,
+        3,
+        8,
+        "chir",
+        &["isolement"],
+    ),
+    (
+        "P-1015",
+        "Ines",
+        "Roux",
+        "female",
+        1983,
+        7,
+        14,
+        "chir",
+        &["court_sejour", "autonome"],
+    ),
+    (
+        "P-1016",
+        "Clara",
+        "Fournier",
+        "female",
+        1979,
+        11,
+        27,
+        "onc",
+        &["long_sejour"],
+    ),
+    (
+        "P-1017",
+        "Antoine",
+        "Girard",
+        "male",
+        1961,
+        5,
+        3,
+        "onc",
+        &["isolement", "long_sejour"],
+    ),
+    (
+        "P-1018",
+        "Manon",
+        "Bonnet",
+        "female",
+        1997,
+        1,
+        20,
+        "onc",
+        &["court_sejour"],
+    ),
+    (
+        "P-1019",
+        "Nicolas",
+        "Franco",
+        "male",
+        1958,
+        9,
+        11,
+        "med_int",
+        &["comportement_sensitive"],
+    ),
+    (
+        "P-1020",
+        "Julie",
+        "Mercier",
+        "female",
+        1986,
+        12,
+        6,
+        "med_int",
+        &["court_sejour"],
+    ),
+    (
+        "P-1021",
+        "Pierre",
+        "Blanc",
+        "male",
+        1947,
+        4,
+        16,
+        "med_int",
+        &["long_sejour", "dependant"],
+    ),
+    (
+        "P-1022",
+        "Camille",
+        "Guerin",
+        "female",
+        2001,
+        8,
+        8,
+        "med_int",
+        &["autonome"],
+    ),
+    (
+        "P-1023",
+        "Sara",
+        "Faure",
+        "female",
+        2016,
+        2,
+        3,
+        "pedia",
+        &["enfant_accompagne"],
+    ),
+    (
+        "P-1024",
+        "Louis",
+        "Rousseau",
+        "male",
+        2013,
+        6,
+        24,
+        "pedia",
+        &[],
+    ),
+    (
+        "P-1025",
+        "Elise",
+        "Vidal",
+        "female",
+        1972,
+        10,
+        12,
+        "cardio",
+        &["court_sejour"],
+    ),
+    (
+        "P-1026",
+        "Marc",
+        "Delaunay",
+        "male",
+        1953,
+        1,
+        30,
+        "cardio",
+        &["long_sejour"],
+    ),
+    (
+        "P-1027",
+        "Nadia",
+        "Chevalier",
+        "female",
+        1968,
+        3,
+        18,
+        "med_int",
+        &["isolement"],
+    ),
+    (
+        "P-1028",
+        "Thomas",
+        "Lefevre",
+        "male",
+        1990,
+        7,
+        7,
+        "chir",
+        &["court_sejour", "autonome"],
+    ),
+    (
+        "P-1029",
+        "Julien",
+        "Perrin",
+        "male",
+        1975,
+        11,
+        15,
+        "urg",
+        &["court_sejour"],
+    ),
+    (
+        "P-1030",
+        "Awa",
+        "Diallo",
+        "female",
+        1984,
+        5,
+        5,
+        "urg",
+        &["court_sejour"],
+    ),
+    (
+        "P-1031",
+        "Rosa",
+        "Mendez",
+        "female",
+        1945,
+        8,
+        23,
+        "gereo",
+        &["fin_de_vie", "dependant"],
+    ),
+    (
+        "P-1032",
+        "Andreas",
+        "Weber",
+        "male",
+        1962,
+        4,
+        9,
+        "onc",
+        &["long_sejour"],
+    ),
+    (
+        "P-1033",
+        "Lena",
+        "Schmidt",
+        "female",
+        2005,
+        12,
+        1,
+        "ped",
+        &["autonome"],
+    ),
+    (
+        "P-1034",
+        "Jonas",
+        "Fischer",
+        "male",
+        2008,
+        2,
+        17,
+        "pedia",
+        &[],
+    ),
+    (
+        "P-1035",
+        "Mia",
+        "Bauer",
+        "female",
+        2018,
+        9,
+        9,
+        "pedia",
+        &["enfant_accompagne"],
+    ),
 ];
 
 async fn seed_patients(pool: &PgPool, report: &mut SeedReport) -> Result<(), String> {
@@ -1432,10 +2095,18 @@ async fn seed_stays(pool: &PgPool, report: &mut SeedReport) -> Result<(), String
                 .bind(id(&format!("movement:{reference}")))
                 .bind(stay_id)
                 .bind(pid)
-                .bind(if status == "active" { "done" } else { "planned" })
+                .bind(if status == "active" {
+                    "done"
+                } else {
+                    "planned"
+                })
                 .bind(bed_id)
                 .bind(start)
-                .bind(if status == "active" { Some(start) } else { None })
+                .bind(if status == "active" {
+                    Some(start)
+                } else {
+                    None
+                })
                 .bind(if is_overflow { Some("bed_full") } else { None })
                 .execute(pool)
                 .await

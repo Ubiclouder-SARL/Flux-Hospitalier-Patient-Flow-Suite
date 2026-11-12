@@ -79,7 +79,10 @@ impl From<&Check> for CheckView {
             severity: format!("{:?}", c.severity).to_lowercase(),
             i18n_key: c.i18n_key.clone(),
             params: c.params.clone(),
-            override_role: c.override_role.map(AuthUser::role_to_str).map(str::to_owned),
+            override_role: c
+                .override_role
+                .map(AuthUser::role_to_str)
+                .map(str::to_owned),
         }
     }
 }
@@ -137,7 +140,8 @@ fn build_checks<'a>(
     // softened a rule must be judged by the rule it actually runs, and the
     // hard floors ride along inside the resolved matrix so a unit cannot get
     // past one by having an override that names the same pair.
-    let mut checks = pm_core::rules::evaluate_placement(&req, &candidate, &snap.matrix_for(unit.id));
+    let mut checks =
+        pm_core::rules::evaluate_placement(&req, &candidate, &snap.matrix_for(unit.id));
     // …and its own matching policy, which may tighten a check but never soften
     // one. The same reason: a manual admission and a proposed one have to see
     // the same rulebook, or the board would offer a bed the admit refuses.
@@ -172,7 +176,9 @@ fn window_of(body: &PlacementBody) -> ApiResult<TimeRange> {
         .transpose()?;
     if let Some(end) = end {
         if end <= start {
-            return Err(ApiError::BadRequest("the planned end must be after the start".into()));
+            return Err(ApiError::BadRequest(
+                "the planned end must be after the start".into(),
+            ));
         }
     }
     Ok(TimeRange::new(start, end))
@@ -239,14 +245,18 @@ async fn admit(
 
     let verdict = decide(&checks, &user, &body.acknowledge);
     if !verdict.allowed {
-        return Err(ApiError::Conflict(serde_json::to_string(&verdict).unwrap_or_default()));
+        return Err(ApiError::Conflict(
+            serde_json::to_string(&verdict).unwrap_or_default(),
+        ));
     }
 
     let bed = candidate.bed;
     let room = candidate.room;
     let unit = candidate.unit;
     let grade = candidate.grade;
-    let is_overflow = patient.specialty_id.map_or(false, |s| !unit.is_primary_specialty(s));
+    let is_overflow = patient
+        .specialty_id
+        .map_or(false, |s| !unit.is_primary_specialty(s));
     let band_code = snap
         .band_of_patient(patient, window.start)
         .map(|b| b.code.clone());
@@ -317,9 +327,10 @@ async fn admit(
         crate::audit::acknowledgement(&checks, body.reason.as_deref()),
     )
     .await;
-    state
-        .hub
-        .publish(crate::ws::WsEvent::new(crate::modules::topics::BED_CHANGED, serde_json::json!({ "bed_id": bed.id })));
+    state.hub.publish(crate::ws::WsEvent::new(
+        crate::modules::topics::BED_CHANGED,
+        serde_json::json!({ "bed_id": bed.id }),
+    ));
 
     Ok(Json(serde_json::json!({
         "stay_id": stay_id,
@@ -361,10 +372,19 @@ async fn activate(
     .execute(&state.pool)
     .await?;
 
-    crate::audit::record(&state.pool, Some(&user), "stay.activate", "stay", Some(id), serde_json::json!({})).await;
-    state
-        .hub
-        .publish(crate::ws::WsEvent::new(crate::modules::topics::BED_CHANGED, serde_json::json!({ "stay_id": id })));
+    crate::audit::record(
+        &state.pool,
+        Some(&user),
+        "stay.activate",
+        "stay",
+        Some(id),
+        serde_json::json!({}),
+    )
+    .await;
+    state.hub.publish(crate::ws::WsEvent::new(
+        crate::modules::topics::BED_CHANGED,
+        serde_json::json!({ "stay_id": id }),
+    ));
 
     Ok(Json(serde_json::json!({ "ok": true })))
 }
@@ -405,7 +425,11 @@ async fn discharge(
     let stay = snap.stays.iter().find(|s| s.id == id).cloned();
     let stay = match stay {
         Some(s) if s.status == StayStatus::Active => s,
-        Some(_) => return Err(ApiError::Conflict("only an active stay can be discharged".into())),
+        Some(_) => {
+            return Err(ApiError::Conflict(
+                "only an active stay can be discharged".into(),
+            ))
+        }
         // The snapshot only carries planned and active stays, so a miss here
         // does not mean the stay does not — it may well be sitting in the
         // table completed. Answering "not found" to a second discharge tells
@@ -503,11 +527,14 @@ async fn discharge(
         serde_json::json!({ "reason": body.reason, "cleaning_minutes": cleaning }),
     )
     .await;
-    state
-        .hub
-        .publish(crate::ws::WsEvent::new(crate::modules::topics::BED_CHANGED, serde_json::json!({ "bed_id": stay.bed_id })));
+    state.hub.publish(crate::ws::WsEvent::new(
+        crate::modules::topics::BED_CHANGED,
+        serde_json::json!({ "bed_id": stay.bed_id }),
+    ));
 
-    Ok(Json(serde_json::json!({ "ok": true, "freed_bed": stay.bed_id })))
+    Ok(Json(
+        serde_json::json!({ "ok": true, "freed_bed": stay.bed_id }),
+    ))
 }
 
 /// Move a patient to another bed. A downgrade goes through the approval rule.
@@ -526,7 +553,10 @@ async fn r#move(
 
     let window = TimeRange::new(
         stay.occupancy().start,
-        body.planned_end.as_ref().map(|s| parse_time(s)).transpose()?,
+        body.planned_end
+            .as_ref()
+            .map(|s| parse_time(s))
+            .transpose()?,
     );
     let current_grade = snap.grade_of_bed(stay.bed_id);
 
@@ -544,7 +574,9 @@ async fn r#move(
 
     let verdict = decide(&checks, &user, &body.acknowledge);
     if !verdict.allowed {
-        return Err(ApiError::Conflict(serde_json::to_string(&verdict).unwrap_or_default()));
+        return Err(ApiError::Conflict(
+            serde_json::to_string(&verdict).unwrap_or_default(),
+        ));
     }
 
     let from_bed = stay.bed_id;
@@ -597,18 +629,20 @@ async fn r#move(
     crate::audit::record(
         &state.pool,
         Some(&user),
-        if is_downgrade { "stay.move.downgrade" } else { "stay.move" },
+        if is_downgrade {
+            "stay.move.downgrade"
+        } else {
+            "stay.move"
+        },
         "stay",
         Some(id),
         crate::audit::acknowledgement(&checks, body.reason.as_deref()),
     )
     .await;
-    state
-        .hub
-        .publish(crate::ws::WsEvent::new(
-            crate::modules::topics::BED_CHANGED,
-            serde_json::json!({ "from": from_bed, "to": to_bed }),
-        ));
+    state.hub.publish(crate::ws::WsEvent::new(
+        crate::modules::topics::BED_CHANGED,
+        serde_json::json!({ "from": from_bed, "to": to_bed }),
+    ));
 
     Ok(Json(serde_json::json!({
         "ok": true,

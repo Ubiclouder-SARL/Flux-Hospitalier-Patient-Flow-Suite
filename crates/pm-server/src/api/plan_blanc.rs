@@ -76,7 +76,10 @@ pub fn routes() -> Router<AppState> {
         .route("/{id}/targets", get(list_targets).post(set_target))
         .route("/{id}/recalls", get(list_recalls).post(add_recall))
         .route("/{id}/recalls/{recall_id}", patch(update_recall))
-        .route("/{id}/delegations", get(list_delegations).post(add_delegation))
+        .route(
+            "/{id}/delegations",
+            get(list_delegations).post(add_delegation),
+        )
         .route("/{id}/journal", get(list_journal).post(add_journal))
 }
 
@@ -171,7 +174,10 @@ async fn activation_view(
 // Reading the current crisis
 // ---------------------------------------------------------------------------
 
-async fn current(State(state): State<AppState>, user: AuthUser) -> ApiResult<Json<Option<ActivationView>>> {
+async fn current(
+    State(state): State<AppState>,
+    user: AuthUser,
+) -> ApiResult<Json<Option<ActivationView>>> {
     require_reader(&user)?;
     let id: Option<Uuid> = sqlx::query_scalar(
         "SELECT id FROM pb_activations WHERE status = 'active' ORDER BY triggered_at LIMIT 1",
@@ -464,7 +470,9 @@ async fn apply_open(
         let (room_label, unit_id, unit_name, capacity, bed_rows) = match ctx {
             Some(c) => c,
             None => {
-                report.refused.push(format!("room {r} does not exist", r = item.room_id));
+                report
+                    .refused
+                    .push(format!("room {r} does not exist", r = item.room_id));
                 continue;
             }
         };
@@ -624,15 +632,17 @@ async fn apply_open(
         let (label, room_label, unit_id, unit_name, is_active) = match ctx {
             Some(c) => c,
             None => {
-                report.refused.push(format!("bed {b} does not exist", b = bed_id));
+                report
+                    .refused
+                    .push(format!("bed {b} does not exist", b = bed_id));
                 continue;
             }
         };
 
         if !user.can_access_unit_in(MODULE, unit_id) {
-            report.refused.push(format!(
-                "{label}: that unit is outside your assignment"
-            ));
+            report
+                .refused
+                .push(format!("{label}: that unit is outside your assignment"));
             continue;
         }
 
@@ -1064,14 +1074,16 @@ async fn lift(
 /// `closed_at` is when the lift reached the row, not whether it succeeded —
 /// `closed_as` carries that. A `held` bed has a closed_at and is still
 /// standing, which is the honest shape of "we tried and could not".
-async fn close_ownership(tx: &mut sqlx::PgConnection, row_id: Uuid, as_what: &str) -> ApiResult<()> {
-    sqlx::query(
-        "UPDATE pb_opened_beds SET closed_at = now(), closed_as = $2 WHERE id = $1",
-    )
-    .bind(row_id)
-    .bind(as_what)
-    .execute(&mut *tx)
-    .await?;
+async fn close_ownership(
+    tx: &mut sqlx::PgConnection,
+    row_id: Uuid,
+    as_what: &str,
+) -> ApiResult<()> {
+    sqlx::query("UPDATE pb_opened_beds SET closed_at = now(), closed_as = $2 WHERE id = $1")
+        .bind(row_id)
+        .bind(as_what)
+        .execute(&mut *tx)
+        .await?;
     Ok(())
 }
 
@@ -1186,15 +1198,22 @@ async fn capacity(
 
     for (bed_id, _label, _source) in &opened {
         let Some(bed_id) = bed_id else { continue };
-        let Some(bed) = snap.beds.get(bed_id) else { continue };
-        let Some(room) = snap.rooms.get(&bed.room_id) else { continue };
+        let Some(bed) = snap.beds.get(bed_id) else {
+            continue;
+        };
+        let Some(room) = snap.rooms.get(&bed.room_id) else {
+            continue;
+        };
         if let Some(allowed) = &scope {
             if !allowed.contains(&room.unit_id) {
                 continue;
             }
         }
         ensure_unit(room.unit_id, &mut units);
-        let entry = units.iter_mut().find(|u| u.unit_id == room.unit_id).unwrap();
+        let entry = units
+            .iter_mut()
+            .find(|u| u.unit_id == room.unit_id)
+            .unwrap();
         entry.surge_total += 1;
         total_surge += 1;
         if !bed.is_active {
@@ -1227,7 +1246,9 @@ async fn capacity(
     // The ward's own numbers, so the surge is a proportion and not a bare
     // count.
     for bed in snap.beds.values() {
-        let Some(room) = snap.rooms.get(&bed.room_id) else { continue };
+        let Some(room) = snap.rooms.get(&bed.room_id) else {
+            continue;
+        };
         if !bed.is_active {
             continue;
         }
@@ -1243,7 +1264,10 @@ async fn capacity(
             continue;
         }
         ensure_unit(room.unit_id, &mut units);
-        let entry = units.iter_mut().find(|u| u.unit_id == room.unit_id).unwrap();
+        let entry = units
+            .iter_mut()
+            .find(|u| u.unit_id == room.unit_id)
+            .unwrap();
         entry.unit_beds += 1;
         total_unit_beds += 1;
         if snap.bed_state(bed.id, now).is_assignable() {
@@ -1419,7 +1443,9 @@ async fn close_bed(
     )
     .await;
 
-    Ok(Json(serde_json::json!({ "ok": true, "closed_as": closed_as })))
+    Ok(Json(
+        serde_json::json!({ "ok": true, "closed_as": closed_as }),
+    ))
 }
 
 // ---------------------------------------------------------------------------
@@ -1633,7 +1659,11 @@ async fn add_recall(
     // queue needs to move.
     require_reader(&user)?;
     let name = body.full_name.trim();
-    ApiError::ensure(!name.is_empty(), ApiError::BadRequest, "a recall needs a name")?;
+    ApiError::ensure(
+        !name.is_empty(),
+        ApiError::BadRequest,
+        "a recall needs a name",
+    )?;
 
     let rid: Uuid = sqlx::query_scalar(
         "INSERT INTO pb_recalls (id, activation_id, full_name, role_label, contact, note, called_by)
@@ -1682,17 +1712,20 @@ async fn update_recall(
 ) -> ApiResult<Json<RecallView>> {
     require_reader(&user)?;
 
-    let exists: Option<Uuid> = sqlx::query_scalar(
-        "SELECT id FROM pb_recalls WHERE id = $1 AND activation_id = $2",
-    )
-    .bind(recall_id)
-    .bind(id)
-    .fetch_optional(&state.pool)
-    .await?;
+    let exists: Option<Uuid> =
+        sqlx::query_scalar("SELECT id FROM pb_recalls WHERE id = $1 AND activation_id = $2")
+            .bind(recall_id)
+            .bind(id)
+            .fetch_optional(&state.pool)
+            .await?;
     ApiError::required(exists, "recall")?;
 
     if let Some(name) = &body.full_name {
-        ApiError::ensure(!name.trim().is_empty(), ApiError::BadRequest, "a recall needs a name")?;
+        ApiError::ensure(
+            !name.trim().is_empty(),
+            ApiError::BadRequest,
+            "a recall needs a name",
+        )?;
         sqlx::query("UPDATE pb_recalls SET full_name = $2 WHERE id = $1")
             .bind(recall_id)
             .bind(name.trim())
@@ -1946,7 +1979,11 @@ async fn add_journal(
 ) -> ApiResult<Json<JournalEntry>> {
     require_reader(&user)?;
     let text = body.text.trim();
-    ApiError::ensure(!text.is_empty(), ApiError::BadRequest, "an empty log entry helps nobody")?;
+    ApiError::ensure(
+        !text.is_empty(),
+        ApiError::BadRequest,
+        "an empty log entry helps nobody",
+    )?;
 
     let jid: Uuid = sqlx::query_scalar(
         "INSERT INTO pb_journal (id, activation_id, written_by, text) VALUES ($1,$2,$3,$4) RETURNING id",

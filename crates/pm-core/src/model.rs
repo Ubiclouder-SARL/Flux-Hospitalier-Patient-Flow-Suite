@@ -99,10 +99,11 @@ impl TimeRange {
     }
 
     pub fn contains(&self, at: DateTime<Utc>) -> bool {
-        at >= self.start && match self.end {
-            Some(end) => at < end,
-            None => true,
-        }
+        at >= self.start
+            && match self.end {
+                Some(end) => at < end,
+                None => true,
+            }
     }
 
     pub fn overlaps(&self, other: &TimeRange) -> bool {

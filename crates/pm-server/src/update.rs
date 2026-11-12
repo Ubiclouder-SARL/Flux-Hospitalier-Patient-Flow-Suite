@@ -39,9 +39,10 @@ pub struct UpdateStatus {
 
 /// The staged binary's path for this platform.
 pub fn staged_path(data_dir: &Path) -> PathBuf {
-    data_dir
-        .join("update")
-        .join(format!("patient-management{}", std::env::consts::EXE_SUFFIX))
+    data_dir.join("update").join(format!(
+        "patient-management{}",
+        std::env::consts::EXE_SUFFIX
+    ))
 }
 
 /// Inspect the update folder without changing anything.
@@ -153,10 +154,7 @@ mod tests {
     fn apply_without_staged_errors() {
         let dir = std::env::temp_dir().join(format!("pm-upd-empty-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
-        assert!(matches!(
-            apply(&dir),
-            Err(UpdateError::NothingStaged(_))
-        ));
+        assert!(matches!(apply(&dir), Err(UpdateError::NothingStaged(_))));
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

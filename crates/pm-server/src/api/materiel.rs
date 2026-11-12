@@ -105,7 +105,8 @@ fn resolve_location(bed_id: Option<Uuid>, unit: Option<&str>, room: Option<&str>
     }
 }
 
-const ASSET_SELECT: &str = "SELECT a.id, a.kind, a.label, a.serial, a.vendor, a.model, a.purchase_date,
+const ASSET_SELECT: &str =
+    "SELECT a.id, a.kind, a.label, a.serial, a.vendor, a.model, a.purchase_date,
         a.status, a.bed_id,
         COALESCE(a.unit_id, br.unit_id) AS unit_id,
         COALESCE(a.room_id, br.id) AS room_id,
@@ -200,7 +201,11 @@ async fn create_asset(
     Json(body): Json<CreateAsset>,
 ) -> ApiResult<Json<AssetView>> {
     crate::modules::require(&user, MODULE)?;
-    ApiError::ensure(!body.label.trim().is_empty(), ApiError::BadRequest, "an asset needs a label")?;
+    ApiError::ensure(
+        !body.label.trim().is_empty(),
+        ApiError::BadRequest,
+        "an asset needs a label",
+    )?;
 
     let purchase = body
         .purchase_date
@@ -491,7 +496,12 @@ async fn list_orders(
     let statuses: Vec<&str> = q
         .status
         .as_deref()
-        .map(|s| s.split(',').map(str::trim).filter(|s| !s.is_empty()).collect())
+        .map(|s| {
+            s.split(',')
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .collect()
+        })
         .unwrap_or_else(|| vec!["open", "in_progress", "blocked"]);
 
     let rows = sqlx::query_as::<_, OrderRow>(
@@ -583,7 +593,11 @@ async fn create_order(
     Json(body): Json<CreateOrder>,
 ) -> ApiResult<Json<OrderView>> {
     crate::modules::require(&user, MODULE)?;
-    ApiError::ensure(!body.title.trim().is_empty(), ApiError::BadRequest, "an order needs a title")?;
+    ApiError::ensure(
+        !body.title.trim().is_empty(),
+        ApiError::BadRequest,
+        "an order needs a title",
+    )?;
 
     let kind = body.kind.unwrap_or_else(|| "corrective".into());
     let priority = body.priority.unwrap_or_else(|| "medium".into());
@@ -610,13 +624,13 @@ async fn create_order(
     // "unexpected null", and the transaction rolled back so no order existed.
     let bed_id = match (body.bed_id, body.asset_id) {
         (Some(b), _) => Some(b),
-        (None, Some(a)) => sqlx::query_scalar::<_, Option<Uuid>>(
-            "SELECT bed_id FROM assets WHERE id = $1",
-        )
-        .bind(a)
-        .fetch_optional(&state.pool)
-        .await?
-        .flatten(),
+        (None, Some(a)) => {
+            sqlx::query_scalar::<_, Option<Uuid>>("SELECT bed_id FROM assets WHERE id = $1")
+                .bind(a)
+                .fetch_optional(&state.pool)
+                .await?
+                .flatten()
+        }
         (None, None) => None,
     };
     // Where the thing actually is. A bed wins, because the bed is what the
@@ -644,7 +658,9 @@ async fn create_order(
         .unit_id
         .or(from_bed)
         .or_else(|| asset_loc.as_ref().and_then(|l| l.0));
-    let room_id = body.room_id.or_else(|| asset_loc.as_ref().and_then(|l| l.1));
+    let room_id = body
+        .room_id
+        .or_else(|| asset_loc.as_ref().and_then(|l| l.1));
     if let Some(u) = unit_id {
         ApiError::ensure(
             user.can_access_unit_in(MODULE, u),
@@ -791,9 +807,11 @@ async fn upload_photos(
     )?;
 
     let mut saved: Vec<PhotoView> = Vec::new();
-    while let Some(field) = multipart.next_field().await.map_err(|e| {
-        ApiError::BadRequest(format!("could not read the upload: {e}"))
-    })? {
+    while let Some(field) = multipart
+        .next_field()
+        .await
+        .map_err(|e| ApiError::BadRequest(format!("could not read the upload: {e}")))?
+    {
         // Only the `photos` field is read. Ignoring anything else keeps a
         // confused client from having its metadata rows treated as images.
         if field.name() != Some("photos") {
@@ -934,17 +952,19 @@ async fn order_status(
     Json(body): Json<OrderStatusBody>,
 ) -> ApiResult<Json<serde_json::Value>> {
     crate::modules::require(&user, MODULE)?;
-    let row: Option<(Uuid, Option<Uuid>, Option<Uuid>, String)> = sqlx::query_as(
-        "SELECT id, bed_id, block_id, status FROM work_orders WHERE id = $1",
-    )
-    .bind(id)
-    .fetch_optional(&state.pool)
-    .await?;
+    let row: Option<(Uuid, Option<Uuid>, Option<Uuid>, String)> =
+        sqlx::query_as("SELECT id, bed_id, block_id, status FROM work_orders WHERE id = $1")
+            .bind(id)
+            .fetch_optional(&state.pool)
+            .await?;
     let (oid, bed_id, block_id, current) = ApiError::required(row, "work order")?;
 
     let next = body.status.as_str();
     ApiError::ensure(
-        matches!(next, "open" | "in_progress" | "blocked" | "done" | "cancelled"),
+        matches!(
+            next,
+            "open" | "in_progress" | "blocked" | "done" | "cancelled"
+        ),
         ApiError::BadRequest,
         "unknown order status",
     )?;
@@ -1107,7 +1127,12 @@ async fn create_plan(
         "the interval must be at least one day",
     )?;
 
-    let first = match body.first_due_at.as_ref().map(|s| parse_time(s)).transpose()? {
+    let first = match body
+        .first_due_at
+        .as_ref()
+        .map(|s| parse_time(s))
+        .transpose()?
+    {
         Some(t) => t,
         None => Utc::now() + chrono::Duration::days(body.interval_days as i64),
     };
@@ -1136,7 +1161,11 @@ async fn create_plan(
 ///
 /// Returns how many were raised rather than silently skipping duplicates, so a
 /// scheduler that fires twice is visible instead of quietly idempotent.
-async fn run_plan(State(state): State<AppState>, user: AuthUser, Path(id): Path<Uuid>) -> ApiResult<Json<serde_json::Value>> {
+async fn run_plan(
+    State(state): State<AppState>,
+    user: AuthUser,
+    Path(id): Path<Uuid>,
+) -> ApiResult<Json<serde_json::Value>> {
     crate::modules::require(&user, MODULE)?;
     let plan: Option<(String, String, Option<Uuid>, i32, Option<String>)> = sqlx::query_as(
         "SELECT title, asset_kind, asset_id, interval_days, assign_role
@@ -1215,7 +1244,9 @@ async fn run_plan(State(state): State<AppState>, user: AuthUser, Path(id): Path<
 
     tx.commit().await?;
     publish(&state, MODULE, "plan.ran", id);
-    Ok(Json(serde_json::json!({ "raised": raised, "covered": assets.len() })))
+    Ok(Json(
+        serde_json::json!({ "raised": raised, "covered": assets.len() }),
+    ))
 }
 
 /// Retiring a maintenance plan, or bringing it back.
@@ -1239,7 +1270,9 @@ async fn toggle_plan(
     .await?;
     let is_active = ApiError::required(is_active, "maintenance plan")?;
     publish(&state, MODULE, "plan.changed", id);
-    Ok(Json(serde_json::json!({ "id": id, "is_active": is_active })))
+    Ok(Json(
+        serde_json::json!({ "id": id, "is_active": is_active }),
+    ))
 }
 
 // ---------------------------------------------------------------------------
@@ -1304,12 +1337,10 @@ async fn record_inspection(
     // A failed inspection puts the asset back on the list rather than letting
     // the pass-and-forget pattern end the conversation.
     if !body.passed {
-        sqlx::query(
-            "UPDATE assets SET status = 'in_repair', updated_at = now() WHERE id = $1",
-        )
-        .bind(body.asset_id)
-        .execute(&state.pool)
-        .await?;
+        sqlx::query("UPDATE assets SET status = 'in_repair', updated_at = now() WHERE id = $1")
+            .bind(body.asset_id)
+            .execute(&state.pool)
+            .await?;
     }
 
     publish(&state, MODULE, "inspection.recorded", id);

@@ -265,8 +265,16 @@ async fn planning(
 
     let mut beds: Vec<&pm_core::model::Bed> = snap.beds.values().collect();
     beds.sort_by(|a, b| {
-        let ua = snap.units.get(&a_room_unit(&snap, a.id)).map(|u| u.sort_order).unwrap_or(0);
-        let ub = snap.units.get(&b_room_unit(&snap, b.id)).map(|u| u.sort_order).unwrap_or(0);
+        let ua = snap
+            .units
+            .get(&a_room_unit(&snap, a.id))
+            .map(|u| u.sort_order)
+            .unwrap_or(0);
+        let ub = snap
+            .units
+            .get(&b_room_unit(&snap, b.id))
+            .map(|u| u.sort_order)
+            .unwrap_or(0);
         ua.cmp(&ub).then(a.label.cmp(&b.label))
     });
 
@@ -513,7 +521,12 @@ async fn availability(
         .collect();
     by_unit.sort_by(|a, b| a.unit_name.cmp(&b.unit_name));
 
-    Ok(Json(AvailabilityResponse { from, to, results, by_unit }))
+    Ok(Json(AvailabilityResponse {
+        from,
+        to,
+        results,
+        by_unit,
+    }))
 }
 
 /// Units this user may see. `None` means unrestricted.

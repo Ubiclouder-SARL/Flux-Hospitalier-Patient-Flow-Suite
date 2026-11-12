@@ -163,7 +163,10 @@ async fn list(
     )?;
 
     let from = q.from.as_deref().map(crate::api::parse_time).transpose()?;
-    let to = q.to.as_deref().map(crate::api::parse_time_end).transpose()?;
+    let to =
+        q.to.as_deref()
+            .map(crate::api::parse_time_end)
+            .transpose()?;
     let now = Utc::now();
 
     // The scope is the set form of `AuthUser::can_view_unit`: admins, bed
@@ -227,12 +230,7 @@ async fn list(
                     reason_label: r
                         .reason_code
                         .as_deref()
-                        .map(|c| {
-                            labels
-                                .get(c)
-                                .cloned()
-                                .unwrap_or_else(|| c.to_owned())
-                        }),
+                        .map(|c| labels.get(c).cloned().unwrap_or_else(|| c.to_owned())),
                     reason_code: r.reason_code,
                     reason_note: r.reason,
                     starts_at: r.starts_at,
@@ -426,12 +424,11 @@ async fn lift(
     user: AuthUser,
     Path(id): Path<Uuid>,
 ) -> ApiResult<Json<serde_json::Value>> {
-    let row: Option<(Uuid, Uuid, String, Option<Uuid>)> = sqlx::query_as(
-        "SELECT id, bed_id, kind, created_by FROM bed_blocks WHERE id = $1",
-    )
-    .bind(id)
-    .fetch_optional(&state.pool)
-    .await?;
+    let row: Option<(Uuid, Uuid, String, Option<Uuid>)> =
+        sqlx::query_as("SELECT id, bed_id, kind, created_by FROM bed_blocks WHERE id = $1")
+            .bind(id)
+            .fetch_optional(&state.pool)
+            .await?;
 
     let Some((_, bed_id, kind, created_by)) = row else {
         return Err(ApiError::NotFound("block not found".into()));

@@ -81,7 +81,10 @@ async fn load_bands(pool: &sqlx::PgPool) -> Result<Vec<AgeBand>, ApiError> {
     Ok(rows.into_iter().map(Into::into).collect())
 }
 
-async fn list_bands(State(state): State<AppState>, user: AuthUser) -> ApiResult<Json<Vec<BandView>>> {
+async fn list_bands(
+    State(state): State<AppState>,
+    user: AuthUser,
+) -> ApiResult<Json<Vec<BandView>>> {
     user.require(Role::Admin)?;
     let bands = load_bands(&state.pool).await?;
     Ok(Json(bands.iter().map(BandView::from).collect()))
@@ -193,8 +196,9 @@ async fn create_band(
     let id = bands.last().unwrap().id;
 
     // Reject before writing: the ladder must stay contiguous.
-    BandSet::new(bands.clone())
-        .map_err(|e| ApiError::BadRequest(format!("that change would break the age ladder: {e}")))?;
+    BandSet::new(bands.clone()).map_err(|e| {
+        ApiError::BadRequest(format!("that change would break the age ladder: {e}"))
+    })?;
 
     sqlx::query(
         "INSERT INTO age_bands (id, code, min_age, max_age, color, icon, sort_order, is_active)
@@ -248,8 +252,9 @@ async fn update_band(
     )?;
     apply_candidate(&mut bands, &body, Some(id));
 
-    BandSet::new(bands.clone())
-        .map_err(|e| ApiError::BadRequest(format!("that change would break the age ladder: {e}")))?;
+    BandSet::new(bands.clone()).map_err(|e| {
+        ApiError::BadRequest(format!("that change would break the age ladder: {e}"))
+    })?;
 
     sqlx::query(
         "UPDATE age_bands SET code=$1, min_age=$2, max_age=$3, color=$4, icon=$5, sort_order=$6, is_active=$7
@@ -390,12 +395,10 @@ async fn set_compatibility(
         }),
     )
     .await;
-    state
-        .hub
-        .publish(crate::ws::WsEvent::new(
-            crate::modules::topics::CONFIG_CHANGED,
-            serde_json::json!({}),
-        ));
+    state.hub.publish(crate::ws::WsEvent::new(
+        crate::modules::topics::CONFIG_CHANGED,
+        serde_json::json!({}),
+    ));
 
     Ok(Json(serde_json::json!({ "ok": true })))
 }
@@ -515,12 +518,10 @@ async fn set_unit_compatibility(
     )
     .await;
 
-    state
-        .hub
-        .publish(crate::ws::WsEvent::new(
-            crate::modules::topics::CONFIG_CHANGED,
-            serde_json::json!({}),
-        ));
+    state.hub.publish(crate::ws::WsEvent::new(
+        crate::modules::topics::CONFIG_CHANGED,
+        serde_json::json!({}),
+    ));
 
     Ok(Json(serde_json::json!({ "ok": true })))
 }
@@ -614,7 +615,11 @@ async fn set_hard_flag(
     crate::audit::record(
         &state.pool,
         Some(&user),
-        if body.hard { "compatibility.floor.raised" } else { "compatibility.floor.lowered" },
+        if body.hard {
+            "compatibility.floor.raised"
+        } else {
+            "compatibility.floor.lowered"
+        },
         "profile_compatibility",
         None,
         serde_json::json!({
@@ -627,12 +632,10 @@ async fn set_hard_flag(
     )
     .await;
 
-    state
-        .hub
-        .publish(crate::ws::WsEvent::new(
-            crate::modules::topics::CONFIG_CHANGED,
-            serde_json::json!({}),
-        ));
+    state.hub.publish(crate::ws::WsEvent::new(
+        crate::modules::topics::CONFIG_CHANGED,
+        serde_json::json!({}),
+    ));
 
     Ok(Json(serde_json::json!({ "ok": true })))
 }
@@ -653,9 +656,7 @@ fn asked_is_softening(
     pairs: &[(String, String)],
     asked: pm_core::profiles::Verdict,
 ) -> bool {
-    pairs
-        .iter()
-        .any(|(e, i)| asked < global.verdict(e, i))
+    pairs.iter().any(|(e, i)| asked < global.verdict(e, i))
 }
 
 // ---------------------------------------------------------------------------
@@ -674,7 +675,10 @@ pub struct UserView {
     pub last_login_at: Option<String>,
 }
 
-async fn list_users(State(state): State<AppState>, user: AuthUser) -> ApiResult<Json<Vec<UserView>>> {
+async fn list_users(
+    State(state): State<AppState>,
+    user: AuthUser,
+) -> ApiResult<Json<Vec<UserView>>> {
     user.require(Role::Admin)?;
     let rows: Vec<UserRow> = sqlx::query_as(
         "SELECT id, username, display_name, role, locale, unit_scope, is_active, last_login_at

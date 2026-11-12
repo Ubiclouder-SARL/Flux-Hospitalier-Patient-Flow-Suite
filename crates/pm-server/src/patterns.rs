@@ -214,11 +214,7 @@ pub mod accompagnant {
         /// constraint or, worse, silently mean the wrong thing:
         /// a blank relation is *no* relation, and an unrecognised sex is
         /// *not recorded* rather than a guess.
-        pub fn normalise(
-            relation: Option<&str>,
-            sex: Option<&str>,
-            overnight: bool,
-        ) -> Self {
+        pub fn normalise(relation: Option<&str>, sex: Option<&str>, overnight: bool) -> Self {
             Self {
                 relation: relation
                     .map(str::trim)
@@ -268,8 +264,8 @@ pub mod accompagnant {
 /// 2. A round's status is derived from its stops, not set alongside them. A
 ///    round nobody remembered to close, whose stops are all done, *is* closed.
 pub mod store {
-    use super::*;
     use super::tournee::{Round, RoundStatus, RoundStop, StopStatus};
+    use super::*;
     use sqlx::PgPool;
 
     use crate::error::{ApiError, ApiResult};
@@ -435,8 +431,8 @@ pub mod store {
                 .await?;
         let round_id = ApiError::required(round_id, "round stop")?;
 
-        let done_at = matches!(status, StopStatus::Done | StopStatus::Skipped)
-            .then(chrono::Utc::now);
+        let done_at =
+            matches!(status, StopStatus::Done | StopStatus::Skipped).then(chrono::Utc::now);
 
         sqlx::query(
             "UPDATE round_stops
@@ -495,12 +491,10 @@ pub mod store {
     }
 
     pub async fn cancel_round(pool: &PgPool, round_id: Uuid) -> ApiResult<()> {
-        sqlx::query(
-            "UPDATE rounds SET status = 'cancelled', updated_at = now() WHERE id = $1",
-        )
-        .bind(round_id)
-        .execute(pool)
-        .await?;
+        sqlx::query("UPDATE rounds SET status = 'cancelled', updated_at = now() WHERE id = $1")
+            .bind(round_id)
+            .execute(pool)
+            .await?;
         Ok(())
     }
 
@@ -556,7 +550,11 @@ pub mod store {
               LIMIT $3",
         )
         .bind(module_id)
-        .bind(if statuses.is_empty() { None } else { Some(statuses) })
+        .bind(if statuses.is_empty() {
+            None
+        } else {
+            Some(statuses)
+        })
         .bind(limit)
         .fetch_all(pool)
         .await?;
@@ -686,7 +684,10 @@ mod tests {
     fn a_verrou_bites_until_it_is_lifted() {
         let now = Utc::now();
         let lock = Verrou::new("cleaning", None, now - Duration::hours(1), Some(now));
-        assert!(!lock.is_active_at(now), "a lock ending now must not bite now");
+        assert!(
+            !lock.is_active_at(now),
+            "a lock ending now must not bite now"
+        );
         assert!(lock.is_active_at(now - Duration::minutes(30)));
 
         let open = Verrou::new("maintenance", None, now - Duration::hours(1), None);

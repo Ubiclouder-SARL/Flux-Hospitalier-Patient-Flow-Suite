@@ -18,9 +18,7 @@ use serde::{Deserialize, Serialize};
 /// Serialized as the snake_case code so the JSON the API speaks is the same
 /// string the database column holds — two spellings for one concept is how
 /// drift starts.
-#[derive(
-    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, Default,
-)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]
 pub enum Mobility {
     /// Walks unaided.

@@ -148,7 +148,11 @@ pub struct PlacementRequest<'a> {
 }
 
 /// Judge one candidate bed.
-pub fn evaluate_placement(req: &PlacementRequest<'_>, cand: &RoomCandidate<'_>, matrix: &CompatibilityMatrix) -> Vec<Check> {
+pub fn evaluate_placement(
+    req: &PlacementRequest<'_>,
+    cand: &RoomCandidate<'_>,
+    matrix: &CompatibilityMatrix,
+) -> Vec<Check> {
     let mut checks = Vec::new();
 
     check_physical(req, cand, &mut checks);
@@ -163,11 +167,7 @@ pub fn evaluate_placement(req: &PlacementRequest<'_>, cand: &RoomCandidate<'_>, 
     checks
 }
 
-fn check_physical(
-    req: &PlacementRequest<'_>,
-    cand: &RoomCandidate<'_>,
-    out: &mut Vec<Check>,
-) {
+fn check_physical(req: &PlacementRequest<'_>, cand: &RoomCandidate<'_>, out: &mut Vec<Check>) {
     if !cand.bed.is_active {
         out.push(Check::new(
             "bed_out_of_service",
@@ -227,9 +227,13 @@ fn check_attributes(req: &PlacementRequest<'_>, cand: &RoomCandidate<'_>, out: &
     for attr in &req.required_attrs {
         if !attr.get(&cand.room.attributes) {
             out.push(
-                Check::new("attribute_missing", Severity::Block, "rules.attribute_missing")
-                    .with("attribute", attr.as_str())
-                    .overridable_by(Role::BedManager),
+                Check::new(
+                    "attribute_missing",
+                    Severity::Block,
+                    "rules.attribute_missing",
+                )
+                .with("attribute", attr.as_str())
+                .overridable_by(Role::BedManager),
             );
         }
     }
@@ -240,20 +244,16 @@ fn check_gender(cand: &RoomCandidate<'_>, req: &PlacementRequest<'_>, out: &mut 
 
     match cand.room.gender_policy {
         P::Any => {}
-        P::FemaleOnly if req.patient.sex != Sex::Female => {
-            out.push(Check::new(
-                "gender_policy_female_only",
-                Severity::Block,
-                "rules.gender_policy_female_only",
-            ))
-        }
-        P::MaleOnly if req.patient.sex != Sex::Male => {
-            out.push(Check::new(
-                "gender_policy_male_only",
-                Severity::Block,
-                "rules.gender_policy_male_only",
-            ))
-        }
+        P::FemaleOnly if req.patient.sex != Sex::Female => out.push(Check::new(
+            "gender_policy_female_only",
+            Severity::Block,
+            "rules.gender_policy_female_only",
+        )),
+        P::MaleOnly if req.patient.sex != Sex::Male => out.push(Check::new(
+            "gender_policy_male_only",
+            Severity::Block,
+            "rules.gender_policy_male_only",
+        )),
         P::FemaleOnly | P::MaleOnly => {}
         P::SameSex => {
             let mut undetermined = false;
@@ -337,9 +337,13 @@ fn check_profiles(
             Verdict::Warn => Severity::Warn,
             Verdict::Block => Severity::Block,
         };
-        let mut c = Check::new("profile_incompatible", severity, "rules.profile_incompatible")
-            .with("existing", existing)
-            .with("incoming", incoming);
+        let mut c = Check::new(
+            "profile_incompatible",
+            severity,
+            "rules.profile_incompatible",
+        )
+        .with("existing", existing)
+        .with("incoming", incoming);
         if severity == Severity::Block {
             c = c.overridable_by(Role::Admin);
         }
@@ -356,11 +360,19 @@ fn check_specialty(req: &PlacementRequest<'_>, cand: &RoomCandidate<'_>, out: &m
         return;
     }
 
-    if cand.unit.allowed_overflow_specialty_ids.contains(&specialty) {
+    if cand
+        .unit
+        .allowed_overflow_specialty_ids
+        .contains(&specialty)
+    {
         out.push(
-            Check::new("specialty_overflow", Severity::Warn, "rules.specialty_overflow")
-                .with("unit", cand.unit.name.clone())
-                .overridable_by(Role::BedManager),
+            Check::new(
+                "specialty_overflow",
+                Severity::Warn,
+                "rules.specialty_overflow",
+            )
+            .with("unit", cand.unit.name.clone())
+            .overridable_by(Role::BedManager),
         );
     } else {
         out.push(
@@ -378,9 +390,13 @@ fn check_specialty(req: &PlacementRequest<'_>, cand: &RoomCandidate<'_>, out: &m
 fn check_grade(req: &PlacementRequest<'_>, cand: &RoomCandidate<'_>, out: &mut Vec<Check>) {
     if cand.grade < req.grade_required {
         out.push(
-            Check::new("grade_below_required", Severity::Warn, "rules.grade_below_required")
-                .with("grade", cand.grade.to_string())
-                .with("required", req.grade_required.to_string()),
+            Check::new(
+                "grade_below_required",
+                Severity::Warn,
+                "rules.grade_below_required",
+            )
+            .with("grade", cand.grade.to_string())
+            .with("required", req.grade_required.to_string()),
         );
     }
 
@@ -393,11 +409,15 @@ fn check_grade(req: &PlacementRequest<'_>, cand: &RoomCandidate<'_>, out: &mut V
                 Role::BedManager
             };
             out.push(
-                Check::new("grade_downgrade", Severity::Approval, "rules.grade_downgrade")
-                    .with("from", current.to_string())
-                    .with("to", cand.grade.to_string())
-                    .with("steps", steps.to_string())
-                    .overridable_by(required),
+                Check::new(
+                    "grade_downgrade",
+                    Severity::Approval,
+                    "rules.grade_downgrade",
+                )
+                .with("from", current.to_string())
+                .with("to", cand.grade.to_string())
+                .with("steps", steps.to_string())
+                .overridable_by(required),
             );
         }
     }
@@ -414,7 +434,11 @@ fn check_move_fatigue(req: &PlacementRequest<'_>, out: &mut Vec<Check>) {
 
 /// The strictest severity in a set of checks.
 pub fn worst_severity(checks: &[Check]) -> Severity {
-    checks.iter().map(|c| c.severity).max().unwrap_or(Severity::Info)
+    checks
+        .iter()
+        .map(|c| c.severity)
+        .max()
+        .unwrap_or(Severity::Info)
 }
 
 /// Can `actor` proceed with this set of checks?
@@ -544,7 +568,13 @@ mod tests {
         }
     }
 
-    fn candidate<'a>(bed: &'a Bed, room: &'a Room, unit: &'a Unit, grade: u8, occupants: Vec<Occupant<'a>>) -> RoomCandidate<'a> {
+    fn candidate<'a>(
+        bed: &'a Bed,
+        room: &'a Room,
+        unit: &'a Unit,
+        grade: u8,
+        occupants: Vec<Occupant<'a>>,
+    ) -> RoomCandidate<'a> {
         RoomCandidate {
             bed,
             room,
@@ -588,8 +618,15 @@ mod tests {
                 band_code: None,
             }],
         );
-        let checks = evaluate_placement(&request(&incoming, None), &cand, &CompatibilityMatrix::new());
-        let sex = checks.iter().find(|c| c.code == "sex_mismatch").expect("missing check");
+        let checks = evaluate_placement(
+            &request(&incoming, None),
+            &cand,
+            &CompatibilityMatrix::new(),
+        );
+        let sex = checks
+            .iter()
+            .find(|c| c.code == "sex_mismatch")
+            .expect("missing check");
         assert_eq!(sex.severity, Severity::Block);
         assert_eq!(sex.override_role, Some(Role::Admin));
         assert!(!can_proceed(&checks, Role::BedManager));
@@ -613,7 +650,11 @@ mod tests {
                 band_code: None,
             }],
         );
-        let checks = evaluate_placement(&request(&incoming, None), &cand, &CompatibilityMatrix::new());
+        let checks = evaluate_placement(
+            &request(&incoming, None),
+            &cand,
+            &CompatibilityMatrix::new(),
+        );
         assert!(codes(&checks).is_empty());
     }
 
@@ -634,7 +675,11 @@ mod tests {
                 band_code: None,
             }],
         );
-        let checks = evaluate_placement(&request(&incoming, None), &cand, &CompatibilityMatrix::new());
+        let checks = evaluate_placement(
+            &request(&incoming, None),
+            &cand,
+            &CompatibilityMatrix::new(),
+        );
         assert_eq!(codes(&checks), vec!["sex_undetermined"]);
         assert_eq!(worst_severity(&checks), Severity::Warn);
     }
@@ -656,7 +701,11 @@ mod tests {
                 band_code: None,
             }],
         );
-        let checks = evaluate_placement(&request(&incoming, None), &cand, &CompatibilityMatrix::new());
+        let checks = evaluate_placement(
+            &request(&incoming, None),
+            &cand,
+            &CompatibilityMatrix::new(),
+        );
         // Only the capacity block remains.
         assert_eq!(codes(&checks), vec!["room_full"]);
     }
@@ -669,7 +718,11 @@ mod tests {
         let p = patient(Sex::Female, &[]);
         let jeune = band("jeune", 18, Some(34));
         let cand = candidate(&b, &r, &u, 3, vec![]);
-        let checks = evaluate_placement(&request(&p, Some(&jeune)), &cand, &CompatibilityMatrix::new());
+        let checks = evaluate_placement(
+            &request(&p, Some(&jeune)),
+            &cand,
+            &CompatibilityMatrix::new(),
+        );
         assert_eq!(codes(&checks), vec!["band_not_allowed"]);
         assert_eq!(worst_severity(&checks), Severity::Warn);
     }
@@ -903,7 +956,11 @@ mod tests {
                 band_code: None,
             }],
         );
-        let checks = evaluate_placement(&request(&incoming, None), &cand, &CompatibilityMatrix::new());
+        let checks = evaluate_placement(
+            &request(&incoming, None),
+            &cand,
+            &CompatibilityMatrix::new(),
+        );
         assert_eq!(forbidden_checks(&checks, Role::UnitCoordinator).len(), 1);
         assert!(forbidden_checks(&checks, Role::Admin).is_empty());
     }

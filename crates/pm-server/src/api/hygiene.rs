@@ -75,11 +75,10 @@ pub struct CheckView {
 }
 
 async fn room_unit(pool: &PgPool, room_id: Uuid) -> ApiResult<Uuid> {
-    let unit: Option<Uuid> =
-        sqlx::query_scalar("SELECT unit_id FROM rooms WHERE id = $1")
-            .bind(room_id)
-            .fetch_optional(pool)
-            .await?;
+    let unit: Option<Uuid> = sqlx::query_scalar("SELECT unit_id FROM rooms WHERE id = $1")
+        .bind(room_id)
+        .fetch_optional(pool)
+        .await?;
     ApiError::required(unit, "room")
 }
 
@@ -120,7 +119,12 @@ async fn list(
     let statuses: Vec<&str> = q
         .state
         .as_deref()
-        .map(|s| s.split(',').map(str::trim).filter(|s| !s.is_empty()).collect())
+        .map(|s| {
+            s.split(',')
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .collect()
+        })
         .unwrap_or_else(|| vec!["dirty", "in_progress", "cleaned"]);
 
     let rows = sqlx::query_as::<_, TurnoverRow>(
@@ -199,7 +203,10 @@ async fn create(
     let unit_id = guard(&user, &state.pool, body.room_id).await?;
     let kind = body.kind.unwrap_or_else(|| "standard".into());
     ApiError::ensure(
-        matches!(kind.as_str(), "standard" | "terminal" | "discharge" | "scheduled"),
+        matches!(
+            kind.as_str(),
+            "standard" | "terminal" | "discharge" | "scheduled"
+        ),
         ApiError::BadRequest,
         "unknown turnover kind",
     )?;
@@ -207,12 +214,14 @@ async fn create(
     // Which beds the lock goes on: the named one, or every live bed in the room.
     let bed_ids: Vec<Uuid> = match body.bed_id {
         Some(b) => vec![b],
-        None => sqlx::query_scalar(
-            "SELECT id FROM beds WHERE room_id = $1 AND is_active ORDER BY label",
-        )
-        .bind(body.room_id)
-        .fetch_all(&state.pool)
-        .await?,
+        None => {
+            sqlx::query_scalar(
+                "SELECT id FROM beds WHERE room_id = $1 AND is_active ORDER BY label",
+            )
+            .bind(body.room_id)
+            .fetch_all(&state.pool)
+            .await?
+        }
     };
 
     let id = Uuid::now_v7();
@@ -246,13 +255,11 @@ async fn create(
             user.id,
         )
         .await?;
-        sqlx::query(
-            "INSERT INTO hk_turnover_blocks (turnover_id, block_id) VALUES ($1, $2)",
-        )
-        .bind(id)
-        .bind(bid)
-        .execute(&mut *tx)
-        .await?;
+        sqlx::query("INSERT INTO hk_turnover_blocks (turnover_id, block_id) VALUES ($1, $2)")
+            .bind(id)
+            .bind(bid)
+            .execute(&mut *tx)
+            .await?;
     }
 
     // Seed the checklist so the crew sees what they owe before they start.
@@ -311,7 +318,11 @@ async fn one(
     Ok(Json(load_view(&state.pool, id).await?))
 }
 
-async fn start(State(state): State<AppState>, user: AuthUser, Path(id): Path<Uuid>) -> ApiResult<Json<serde_json::Value>> {
+async fn start(
+    State(state): State<AppState>,
+    user: AuthUser,
+    Path(id): Path<Uuid>,
+) -> ApiResult<Json<serde_json::Value>> {
     let t = load_turnover(&state.pool, id).await?;
     guard(&user, &state.pool, t.room_id).await?;
 
@@ -381,7 +392,11 @@ fn outstanding_required(checks: &[CheckView]) -> Vec<String> {
 /// Refused while a required item is still unticked. Letting this through is how
 /// a bed ends up marked cleaned with the bathroom still dirty, and the mark is
 /// the only thing standing between that room and the next admission.
-async fn cleaned(State(state): State<AppState>, user: AuthUser, Path(id): Path<Uuid>) -> ApiResult<Json<serde_json::Value>> {
+async fn cleaned(
+    State(state): State<AppState>,
+    user: AuthUser,
+    Path(id): Path<Uuid>,
+) -> ApiResult<Json<serde_json::Value>> {
     let t = load_turnover(&state.pool, id).await?;
     guard(&user, &state.pool, t.room_id).await?;
 
@@ -390,7 +405,10 @@ async fn cleaned(State(state): State<AppState>, user: AuthUser, Path(id): Path<U
     ApiError::ensure(
         missing.is_empty(),
         ApiError::Conflict,
-        format!("cannot sign off: still outstanding — {}", missing.join(", ")),
+        format!(
+            "cannot sign off: still outstanding — {}",
+            missing.join(", ")
+        ),
     )?;
 
     sqlx::query(
@@ -472,7 +490,10 @@ async fn inspect(
     ApiError::ensure(
         t.state == "cleaned",
         ApiError::Conflict,
-        format!("only a cleaned job can be inspected; this one is {}", t.state),
+        format!(
+            "only a cleaned job can be inspected; this one is {}",
+            t.state
+        ),
     )?;
 
     if body.passed {
@@ -485,7 +506,11 @@ async fn inspect(
         )?;
     }
 
-    let next = if body.passed { "released" } else { "in_progress" };
+    let next = if body.passed {
+        "released"
+    } else {
+        "in_progress"
+    };
 
     let mut tx = state.pool.begin().await?;
     sqlx::query(
@@ -519,11 +544,17 @@ async fn inspect(
     publish(
         &state,
         MODULE,
-        if body.passed { "turnover.released" } else { "turnover.failed" },
+        if body.passed {
+            "turnover.released"
+        } else {
+            "turnover.failed"
+        },
         id,
     );
 
-    Ok(Json(serde_json::json!({ "ok": true, "released_beds": freed })))
+    Ok(Json(
+        serde_json::json!({ "ok": true, "released_beds": freed }),
+    ))
 }
 
 /// Cancel a job and give the beds back.
@@ -532,7 +563,11 @@ async fn inspect(
 /// carries the inspector's signature, so relabelling it `aborted` would erase
 /// the record of a bed being cleared — the audit trail would say the job was
 /// dropped when in fact the bed was signed off and handed back.
-async fn abort(State(state): State<AppState>, user: AuthUser, Path(id): Path<Uuid>) -> ApiResult<Json<serde_json::Value>> {
+async fn abort(
+    State(state): State<AppState>,
+    user: AuthUser,
+    Path(id): Path<Uuid>,
+) -> ApiResult<Json<serde_json::Value>> {
     let t = load_turnover(&state.pool, id).await?;
     guard(&user, &state.pool, t.room_id).await?;
 
@@ -563,7 +598,9 @@ async fn abort(State(state): State<AppState>, user: AuthUser, Path(id): Path<Uui
         ));
     }
     publish(&state, MODULE, "turnover.aborted", id);
-    Ok(Json(serde_json::json!({ "ok": true, "released_beds": freed })))
+    Ok(Json(
+        serde_json::json!({ "ok": true, "released_beds": freed }),
+    ))
 }
 
 #[derive(Deserialize)]
@@ -743,19 +780,25 @@ async fn load_turnover(pool: &PgPool, id: Uuid) -> ApiResult<TurnoverRow> {
 }
 
 async fn load_checks(pool: &PgPool, turnover_id: Uuid) -> ApiResult<Vec<CheckView>> {
-    let rows: Vec<(String, String, bool, bool, Option<String>, Option<DateTime<Utc>>)> =
-        sqlx::query_as(
-            "SELECT c.item_code, i.label, c.checked, i.required, u.display_name, c.checked_at
+    let rows: Vec<(
+        String,
+        String,
+        bool,
+        bool,
+        Option<String>,
+        Option<DateTime<Utc>>,
+    )> = sqlx::query_as(
+        "SELECT c.item_code, i.label, c.checked, i.required, u.display_name, c.checked_at
                FROM hk_turnover_checks c
                JOIN hk_checklist_items i ON i.kind = (SELECT kind FROM hk_turnovers WHERE id = $1)
                                      AND i.code = c.item_code
                LEFT JOIN users u ON u.id = c.checked_by
               WHERE c.turnover_id = $1
               ORDER BY i.sort_order, i.code",
-        )
-        .bind(turnover_id)
-        .fetch_all(pool)
-        .await?;
+    )
+    .bind(turnover_id)
+    .fetch_all(pool)
+    .await?;
 
     Ok(rows
         .into_iter()

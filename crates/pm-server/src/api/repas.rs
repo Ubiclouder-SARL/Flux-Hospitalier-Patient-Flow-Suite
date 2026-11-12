@@ -89,9 +89,18 @@ async fn list_menus(
     let day = q.date.as_deref().map(|s| parse_date(s)).transpose()?;
     let show_retired = q.include_retired.unwrap_or(false);
 
-    let rows: Vec<(Uuid, NaiveDate, String, Uuid, String, String, serde_json::Value, bool, i64)> =
-        sqlx::query_as(
-            "SELECT m.id, m.menu_date, m.meal, m.unit_id, u.name, m.title, m.options, m.is_active,
+    let rows: Vec<(
+        Uuid,
+        NaiveDate,
+        String,
+        Uuid,
+        String,
+        String,
+        serde_json::Value,
+        bool,
+        i64,
+    )> = sqlx::query_as(
+        "SELECT m.id, m.menu_date, m.meal, m.unit_id, u.name, m.title, m.options, m.is_active,
                     (SELECT count(*) FROM meal_orders o
                       WHERE o.menu_id = m.id AND o.status <> 'cancelled') AS ordered
                FROM meal_menus m
@@ -102,28 +111,30 @@ async fn list_menus(
                 AND ($4::uuid[] IS NULL OR m.unit_id = ANY($4))
                 AND ($5::bool IS TRUE OR m.is_active)
               ORDER BY m.menu_date, m.meal, u.name",
-        )
-        .bind(day)
-        .bind(q.unit)
-        .bind(q.meal.clone())
-        .bind(scope)
-        .bind(show_retired)
-        .fetch_all(&state.pool)
-        .await?;
+    )
+    .bind(day)
+    .bind(q.unit)
+    .bind(q.meal.clone())
+    .bind(scope)
+    .bind(show_retired)
+    .fetch_all(&state.pool)
+    .await?;
 
     Ok(Json(
         rows.into_iter()
-            .map(|(id, d, meal, unit_id, unit_name, title, options, is_active, ordered)| MenuView {
-                id,
-                menu_date: d,
-                meal,
-                unit_id,
-                unit_name,
-                title,
-                options,
-                is_active,
-                ordered,
-            })
+            .map(
+                |(id, d, meal, unit_id, unit_name, title, options, is_active, ordered)| MenuView {
+                    id,
+                    menu_date: d,
+                    meal,
+                    unit_id,
+                    unit_name,
+                    title,
+                    options,
+                    is_active,
+                    ordered,
+                },
+            )
             .collect(),
     ))
 }
@@ -225,7 +236,9 @@ async fn toggle_menu(
     let is_active = ApiError::required(is_active, "menu")?;
 
     publish(&state, MODULE, "menu.changed", id);
-    Ok(Json(serde_json::json!({ "id": id, "is_active": is_active })))
+    Ok(Json(
+        serde_json::json!({ "id": id, "is_active": is_active }),
+    ))
 }
 
 // ---------------------------------------------------------------------------
@@ -270,7 +283,12 @@ async fn list_orders(
     let statuses: Vec<&str> = q
         .status
         .as_deref()
-        .map(|s| s.split(',').map(str::trim).filter(|s| !s.is_empty()).collect())
+        .map(|s| {
+            s.split(',')
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .collect()
+        })
         .unwrap_or_else(|| vec!["pending", "prepared"]);
 
     let rows = sqlx::query_as::<_, OrderRow>(
@@ -429,9 +447,7 @@ async fn resolve_order_menu(
         let unit = &menu.unit_name;
         return Err(ApiError::Blocked(
             "menu_option_unavailable",
-            format!(
-                "`{chosen}` is not on the {meal} menu for {unit}; it serves {offered}"
-            ),
+            format!("`{chosen}` is not on the {meal} menu for {unit}; it serves {offered}"),
         ));
     }
 
@@ -447,7 +463,14 @@ async fn create_order(
     ApiError::ensure(valid_meal(&body.meal), ApiError::BadRequest, "unknown meal")?;
     let day = parse_date(&body.date)?;
 
-    let stay: Option<(Uuid, Uuid, Option<String>, Option<String>, Option<String>, bool)> = sqlx::query_as(
+    let stay: Option<(
+        Uuid,
+        Uuid,
+        Option<String>,
+        Option<String>,
+        Option<String>,
+        bool,
+    )> = sqlx::query_as(
         "SELECT s.patient_id, s.unit_id, b.label, r.label,
                 s.companion_relation, s.companion_overnight
            FROM stays s
@@ -574,7 +597,11 @@ async fn create_orders_bulk(
 ) -> ApiResult<Json<serde_json::Value>> {
     crate::modules::require(&user, MODULE)?;
     ApiError::ensure(valid_meal(&body.meal), ApiError::BadRequest, "unknown meal")?;
-    ApiError::ensure(!body.stay_ids.is_empty(), ApiError::BadRequest, "no patients selected")?;
+    ApiError::ensure(
+        !body.stay_ids.is_empty(),
+        ApiError::BadRequest,
+        "no patients selected",
+    )?;
     ApiError::ensure(
         body.stay_ids.len() <= 500,
         ApiError::BadRequest,
@@ -627,7 +654,8 @@ async fn create_orders_bulk(
         // Same derived-companion rule as the single order: the kitchen must
         // not form its own opinion about who is sleeping in the room.
         let companion =
-            Companion::normalise(companion_relation.as_deref(), None, companion_overnight).present();
+            Companion::normalise(companion_relation.as_deref(), None, companion_overnight)
+                .present();
 
         // The menu is resolved per stay, against that stay's own unit — not
         // against the union of regimes the bulk box offered. A batch spanning
@@ -700,7 +728,10 @@ async fn order_status(
 ) -> ApiResult<Json<serde_json::Value>> {
     crate::modules::require(&user, MODULE)?;
     ApiError::ensure(
-        matches!(body.status.as_str(), "pending" | "prepared" | "delivered" | "cancelled"),
+        matches!(
+            body.status.as_str(),
+            "pending" | "prepared" | "delivered" | "cancelled"
+        ),
         ApiError::BadRequest,
         "unknown order status",
     )?;
@@ -712,7 +743,9 @@ async fn order_status(
         .await?;
 
     publish(&state, MODULE, "order.updated", id);
-    Ok(Json(serde_json::json!({ "ok": true, "status": body.status })))
+    Ok(Json(
+        serde_json::json!({ "ok": true, "status": body.status }),
+    ))
 }
 
 /// The kitchen's own view: what to cook, per unit, per option.
@@ -761,7 +794,10 @@ async fn kitchen(
 
     let mut units: Vec<KitchenUnit> = Vec::new();
     for (unit_id, name, meal, option, pending, prepared) in rows {
-        let entry = match units.iter_mut().find(|e| e.unit_id == unit_id && e.meal == meal) {
+        let entry = match units
+            .iter_mut()
+            .find(|e| e.unit_id == unit_id && e.meal == meal)
+        {
             Some(e) => e,
             None => {
                 units.push(KitchenUnit {
@@ -780,7 +816,10 @@ async fn kitchen(
         entry.prepared += prepared;
         // The companion tray counts toward the total: it is a tray.
         entry.trays += pending + prepared;
-        entry.options.push(OptionCount { code: option, count: pending + prepared });
+        entry.options.push(OptionCount {
+            code: option,
+            count: pending + prepared,
+        });
     }
 
     Ok(Json(units))

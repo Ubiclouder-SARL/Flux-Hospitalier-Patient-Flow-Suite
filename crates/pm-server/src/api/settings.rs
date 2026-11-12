@@ -45,7 +45,10 @@ pub fn admin_routes() -> Router<AppState> {
         .route("/settings/branding", get(get_branding).put(put_branding))
         .route("/policy", get(get_policy))
         .route("/policy/global", put(put_global_policy))
-        .route("/policy/unit/{unit_id}", put(put_unit_policy).delete(reset_unit_policy))
+        .route(
+            "/policy/unit/{unit_id}",
+            put(put_unit_policy).delete(reset_unit_policy),
+        )
 }
 
 // ---------------------------------------------------------------------------
@@ -246,7 +249,9 @@ fn defaults() -> EffectivePolicy {
 fn layer(base: EffectivePolicy, over: &Policy) -> EffectivePolicy {
     EffectivePolicy {
         cleaning_minutes: over.cleaning_minutes.unwrap_or(base.cleaning_minutes),
-        visits_grace_minutes: over.visits_grace_minutes.unwrap_or(base.visits_grace_minutes),
+        visits_grace_minutes: over
+            .visits_grace_minutes
+            .unwrap_or(base.visits_grace_minutes),
         rentals_overdue_grace_days: over
             .rentals_overdue_grace_days
             .unwrap_or(base.rentals_overdue_grace_days),
@@ -429,18 +434,24 @@ pub async fn load_unit_compat(
     pool: &sqlx::PgPool,
     unit_id: Uuid,
 ) -> ApiResult<(Vec<CompatOverride>, Vec<ClampedNote>)> {
-    let rows: Vec<(String, String, String, String, Option<String>, chrono::DateTime<chrono::Utc>)> =
-        sqlx::query_as(
-            "SELECT uc.existing_tag, uc.incoming_tag, uc.verdict, uc.reason,
+    let rows: Vec<(
+        String,
+        String,
+        String,
+        String,
+        Option<String>,
+        chrono::DateTime<chrono::Utc>,
+    )> = sqlx::query_as(
+        "SELECT uc.existing_tag, uc.incoming_tag, uc.verdict, uc.reason,
                     u.display_name, uc.updated_at
                FROM unit_compatibility uc
                LEFT JOIN users u ON u.id = uc.updated_by
               WHERE uc.unit_id = $1
               ORDER BY uc.existing_tag, uc.incoming_tag",
-        )
-        .bind(unit_id)
-        .fetch_all(pool)
-        .await?;
+    )
+    .bind(unit_id)
+    .fetch_all(pool)
+    .await?;
 
     let global = crate::loader::Snapshot::global_matrix(pool).await?;
 

@@ -19,8 +19,8 @@ use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-use crate::api::{parse_time, parse_time_end};
 use crate::api::rounds::publish;
+use crate::api::{parse_time, parse_time_end};
 use crate::auth::AuthUser;
 use crate::error::{ApiError, ApiResult};
 use crate::patterns::accompagnant::Companion;
@@ -128,7 +128,12 @@ async fn list(
     let statuses: Vec<&str> = q
         .status
         .as_deref()
-        .map(|s| s.split(',').map(str::trim).filter(|s| !s.is_empty()).collect())
+        .map(|s| {
+            s.split(',')
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .collect()
+        })
         .unwrap_or_else(|| vec!["requested", "scheduled", "en_route"]);
 
     let from = q.from.as_ref().map(|s| parse_time(s)).transpose()?;
@@ -230,7 +235,11 @@ async fn create(
     crate::modules::require(&user, MODULE)?;
 
     let kind = body.kind.unwrap_or_else(|| "internal".into());
-    ApiError::ensure(valid_kind(&kind), ApiError::BadRequest, "unknown transport kind")?;
+    ApiError::ensure(
+        valid_kind(&kind),
+        ApiError::BadRequest,
+        "unknown transport kind",
+    )?;
     let when = parse_time(&body.scheduled_at)?;
 
     let stay: Option<(Uuid, Option<Uuid>, Option<String>, Option<String>, bool)> = sqlx::query_as(
@@ -259,18 +268,16 @@ async fn create(
     // One seat when a companion is present, zero otherwise. A companion who is
     // named but not staying overnight still rides along if they are listed, so
     // `present()` is the right predicate rather than `overnight`.
-    let companion_seats = body.companion_seats.unwrap_or_else(|| {
-        match &stay {
-            Some((_, _, relation, sex, overnight)) => {
-                let c = Companion::normalise(relation.as_deref(), sex.as_deref(), *overnight);
-                if c.present() {
-                    1
-                } else {
-                    0
-                }
+    let companion_seats = body.companion_seats.unwrap_or_else(|| match &stay {
+        Some((_, _, relation, sex, overnight)) => {
+            let c = Companion::normalise(relation.as_deref(), sex.as_deref(), *overnight);
+            if c.present() {
+                1
+            } else {
+                0
             }
-            None => 0,
         }
+        None => 0,
     });
 
     for u in [from_unit, body.to_unit_id].into_iter().flatten() {
@@ -349,7 +356,11 @@ async fn set_status(
     Json(body): Json<StatusBody>,
 ) -> ApiResult<Json<serde_json::Value>> {
     crate::modules::require(&user, MODULE)?;
-    ApiError::ensure(valid_status(&body.status), ApiError::BadRequest, "unknown status")?;
+    ApiError::ensure(
+        valid_status(&body.status),
+        ApiError::BadRequest,
+        "unknown status",
+    )?;
     let existing = load_row(&state.pool, id).await?;
 
     sqlx::query(
@@ -397,7 +408,11 @@ async fn assign(
                 .fetch_optional(&state.pool)
                 .await?;
         let (label, seats, active) = ApiError::required(vehicle, "vehicle")?;
-        ApiError::ensure(active, ApiError::Conflict, format!("{label} is not in service"))?;
+        ApiError::ensure(
+            active,
+            ApiError::Conflict,
+            format!("{label} is not in service"),
+        )?;
 
         // Everyone already on this vehicle for this time window, excluding the
         // request being moved.
@@ -541,15 +556,26 @@ async fn create_vehicle(
     Json(body): Json<CreateVehicle>,
 ) -> ApiResult<Json<serde_json::Value>> {
     crate::modules::require(&user, MODULE)?;
-    ApiError::ensure(!body.label.trim().is_empty(), ApiError::BadRequest, "a vehicle needs a label")?;
+    ApiError::ensure(
+        !body.label.trim().is_empty(),
+        ApiError::BadRequest,
+        "a vehicle needs a label",
+    )?;
     let kind = body.kind.unwrap_or_else(|| "van".into());
     ApiError::ensure(
-        matches!(kind.as_str(), "van" | "ambulance" | "wheelchair_bus" | "car"),
+        matches!(
+            kind.as_str(),
+            "van" | "ambulance" | "wheelchair_bus" | "car"
+        ),
         ApiError::BadRequest,
         "unknown vehicle kind",
     )?;
     let seats = body.seats.unwrap_or(4);
-    ApiError::ensure(seats > 0, ApiError::BadRequest, "a vehicle needs at least one seat")?;
+    ApiError::ensure(
+        seats > 0,
+        ApiError::BadRequest,
+        "a vehicle needs at least one seat",
+    )?;
 
     let id = Uuid::now_v7();
     sqlx::query(
@@ -618,7 +644,9 @@ async fn toggle_vehicle(
     let is_active = ApiError::required(is_active, "vehicle")?;
 
     publish(&state, MODULE, "vehicle.changed", id);
-    Ok(Json(serde_json::json!({ "id": id, "is_active": is_active })))
+    Ok(Json(
+        serde_json::json!({ "id": id, "is_active": is_active }),
+    ))
 }
 
 async fn list_vehicles(

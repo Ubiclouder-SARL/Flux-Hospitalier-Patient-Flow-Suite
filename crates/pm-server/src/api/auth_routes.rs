@@ -63,7 +63,9 @@ async fn login(
 ) -> ApiResult<Json<LoginResponse>> {
     let username = req.username.trim().to_lowercase();
     if username.is_empty() || req.password.is_empty() {
-        return Err(ApiError::Unauthorized("username and password are required".into()));
+        return Err(ApiError::Unauthorized(
+            "username and password are required".into(),
+        ));
     }
 
     let row: Option<UserRow> = sqlx::query_as(
@@ -76,7 +78,9 @@ async fn login(
 
     let Some(user) = row else {
         // Same message as a bad password: do not reveal which accounts exist.
-        return Err(ApiError::Unauthorized("invalid username or password".into()));
+        return Err(ApiError::Unauthorized(
+            "invalid username or password".into(),
+        ));
     };
 
     if let Some(locked) = user.locked_until {
@@ -112,7 +116,9 @@ async fn login(
         )
         .await;
 
-        return Err(ApiError::Unauthorized("invalid username or password".into()));
+        return Err(ApiError::Unauthorized(
+            "invalid username or password".into(),
+        ));
     }
 
     let (raw, hash) = auth::new_session_token();
@@ -161,12 +167,23 @@ async fn login(
     }))
 }
 
-async fn logout(State(state): State<AppState>, user: AuthUser) -> ApiResult<Json<serde_json::Value>> {
+async fn logout(
+    State(state): State<AppState>,
+    user: AuthUser,
+) -> ApiResult<Json<serde_json::Value>> {
     sqlx::query("UPDATE sessions SET revoked_at = now() WHERE user_id = $1 AND revoked_at IS NULL")
         .bind(user.id)
         .execute(&state.pool)
         .await?;
-    crate::audit::record(&state.pool, Some(&user), "logout", "user", Some(user.id), serde_json::json!({})).await;
+    crate::audit::record(
+        &state.pool,
+        Some(&user),
+        "logout",
+        "user",
+        Some(user.id),
+        serde_json::json!({}),
+    )
+    .await;
     Ok(Json(serde_json::json!({ "ok": true })))
 }
 

@@ -154,7 +154,9 @@ impl AuthUser {
     pub fn can_view_unit(&self, unit_id: uuid::Uuid) -> bool {
         match self.role {
             Role::Admin | Role::BedManager => true,
-            Role::UnitCoordinator => self.unit_scope.is_empty() || self.unit_scope.contains(&unit_id),
+            Role::UnitCoordinator => {
+                self.unit_scope.is_empty() || self.unit_scope.contains(&unit_id)
+            }
             Role::Viewer => true,
         }
     }
@@ -211,10 +213,7 @@ impl AuthUser {
 
     /// Load the module axis for a user. Admins need no rows: the registry
     /// treats them as holding everything.
-    pub async fn load_module_access(
-        pool: &PgPool,
-        user_id: Uuid,
-    ) -> ApiResult<Vec<ModuleGrant>> {
+    pub async fn load_module_access(pool: &PgPool, user_id: Uuid) -> ApiResult<Vec<ModuleGrant>> {
         let rows: Vec<(String, String, Vec<Uuid>)> = sqlx::query_as(
             "SELECT module_id, role, unit_scope
                FROM user_module_access
@@ -288,7 +287,10 @@ struct SessionRow {
 impl FromRequestParts<AppState> for AuthUser {
     type Rejection = ApiError;
 
-    async fn from_request_parts(parts: &mut Parts, state: &AppState) -> Result<Self, Self::Rejection> {
+    async fn from_request_parts(
+        parts: &mut Parts,
+        state: &AppState,
+    ) -> Result<Self, Self::Rejection> {
         let header = parts
             .headers
             .get(axum::http::header::AUTHORIZATION)
@@ -335,7 +337,10 @@ mod tests {
     fn role_mapping_is_total() {
         assert_eq!(AuthUser::role_from_str("admin"), Role::Admin);
         assert_eq!(AuthUser::role_from_str("bed_manager"), Role::BedManager);
-        assert_eq!(AuthUser::role_from_str("unit_coordinator"), Role::UnitCoordinator);
+        assert_eq!(
+            AuthUser::role_from_str("unit_coordinator"),
+            Role::UnitCoordinator
+        );
         assert_eq!(AuthUser::role_from_str("???"), Role::Viewer);
     }
 

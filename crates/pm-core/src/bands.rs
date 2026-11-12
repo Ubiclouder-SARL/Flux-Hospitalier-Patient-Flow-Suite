@@ -194,8 +194,12 @@ impl BandSet {
         patients
             .iter()
             .filter_map(|(id, birth)| {
-                let before = current.band_for_birthdate(*birth, at).map(|b| b.code.clone());
-                let after = proposed.band_for_birthdate(*birth, at).map(|b| b.code.clone());
+                let before = current
+                    .band_for_birthdate(*birth, at)
+                    .map(|b| b.code.clone());
+                let after = proposed
+                    .band_for_birthdate(*birth, at)
+                    .map(|b| b.code.clone());
                 if before == after {
                     None
                 } else {
@@ -337,10 +341,7 @@ mod tests {
 
     #[test]
     fn rejects_not_starting_at_zero() {
-        let bands = vec![
-            band("a", 1, Some(60), 0),
-            band("b", 61, None, 1),
-        ];
+        let bands = vec![band("a", 1, Some(60), 0), band("b", 61, None, 1)];
         assert!(matches!(
             BandSet::new(bands).unwrap_err(),
             CoreError::DoesNotStartAtZero(1)
@@ -349,10 +350,7 @@ mod tests {
 
     #[test]
     fn rejects_open_ended_band_that_is_not_last() {
-        let bands = vec![
-            band("a", 0, None, 0),
-            band("b", 61, None, 1),
-        ];
+        let bands = vec![band("a", 0, None, 0), band("b", 61, None, 1)];
         assert!(matches!(
             BandSet::new(bands).unwrap_err(),
             CoreError::OpenEndedNotLast
@@ -370,7 +368,10 @@ mod tests {
             .collect();
         assert!(matches!(
             BandSet::new(bands).unwrap_err(),
-            CoreError::TooManyBands { expected: 12, found: 13 }
+            CoreError::TooManyBands {
+                expected: 12,
+                found: 13
+            }
         ));
     }
 
@@ -379,16 +380,16 @@ mod tests {
         let bands = vec![band("only", 0, None, 0)];
         assert!(matches!(
             BandSet::new(bands).unwrap_err(),
-            CoreError::TooFewBands { expected: 2, found: 1 }
+            CoreError::TooFewBands {
+                expected: 2,
+                found: 1
+            }
         ));
     }
 
     #[test]
     fn rejects_duplicate_codes() {
-        let bands = vec![
-            band("same", 0, Some(30), 0),
-            band("same", 31, None, 1),
-        ];
+        let bands = vec![band("same", 0, Some(30), 0), band("same", 31, None, 1)];
         assert!(matches!(
             BandSet::new(bands).unwrap_err(),
             CoreError::DuplicateCode(_)
@@ -399,7 +400,7 @@ mod tests {
     fn inactive_bands_are_ignored() {
         let mut bands = shipped();
         bands[2].is_active = false; // drop `jeune`
-        // 14-17 then 35-49 leaves a gap, so this must fail until ranges are fixed.
+                                    // 14-17 then 35-49 leaves a gap, so this must fail until ranges are fixed.
         assert!(matches!(
             BandSet::new(bands).unwrap_err(),
             CoreError::Gap { from: 18, to: 34 }
@@ -440,8 +441,8 @@ mod tests {
         let proposed = BandSet::new(moved).unwrap();
 
         let patients = vec![
-            (Uuid::new_v4(), d(2020, 1, 1)),  // 6  : enfant -> pre_adulte
-            (Uuid::new_v4(), d(2000, 1, 1)),  // 26 : jeune  -> jeune (unchanged)
+            (Uuid::new_v4(), d(2020, 1, 1)), // 6  : enfant -> pre_adulte
+            (Uuid::new_v4(), d(2000, 1, 1)), // 26 : jeune  -> jeune (unchanged)
         ];
         let report = BandSet::reband_report(&current, &proposed, &patients, d(2026, 1, 1));
         assert_eq!(report.len(), 1);
