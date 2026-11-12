@@ -8,7 +8,7 @@ vérifier son travail et quelles conventions ne sont pas décoratives.
 | | |
 |---|---|
 | Backend | Rust 1.99+, Axum 0.8, SQLx 0.9, PostgreSQL 16 |
-| Frontend | React 18 + TypeScript 5.7 + Vite 6, i18next (fr / en / de) |
+| Frontend | React 18 + TypeScript 5.7 + Vite 6, i18next (fr / en / de / es / it / nl / pl) |
 | Build | **Docker** `pm-builder` (obligatoire sous Windows, voir plus bas) |
 | Base de dev | `docker compose up -d` → Postgres sur le port **5433** |
 
@@ -51,7 +51,7 @@ Aucune de ces commandes n'est décorative : **chacune a déjà attrapé un bug r
 dans ce projet. Une PR qui ne passe pas ces portes n'est pas mergée.
 
 ```bash
-# 1. Tests unitaires du domaine et du serveur — 143 tests
+# 1. Tests unitaires du domaine et du serveur — 150 tests
 cargo test --workspace
 
 # 2. Couverture i18n — clés manquantes, clés orphelines, paires de pluriel
@@ -136,13 +136,38 @@ Ceux qui ont coûté le plus cher à diagnostiquer :
 
 ## i18n
 
-Trois locales obligatoires : **fr, en, de**. Toute chaîne visible passe par
-`apps/ui/src/i18n.ts`.
+Sept locales : **fr, en, de, es, it, nl, pl**. Le français est la source —
+c'est lui qui définit la forme, les autres sont typés contre elle.
+
+Toute chaîne visible passe par une locale, jamais par une chaîne en dur. Une
+langue = un fichier sous `apps/ui/src/locales/<code>.ts`, et `fr.ts` exporte le
+type `Messages` que les six autres doivent satisfaire. Ajouter une clé côté
+français fait donc **échouer le build dans les six autres langues** jusqu'à ce
+qu'elle soit traduite. C'est voulu : une chaîne manquante sur un écran de service
+n'est pas un détail cosmétique, c'est un coordinateur qui lit `rules.sex_mismatch`
+à la place de la raison pour laquelle un lit est bloqué.
+
+Ajouter une langue se fait en deux endroits, aucun des deux n'est gros :
+
+1. déposer `apps/ui/src/locales/<code>.ts` typé `Messages` ;
+2. ajouter le code à `LANGUAGES` dans `apps/ui/src/i18n.ts`.
+
+Le sélecteur de la barre supérieure et celui de la connexion se rendent tous les
+deux depuis `LANGUAGES`, et l'audit découvre les fichiers sur disque : ni l'un ni
+l'autre n'ont besoin qu'on les prévienne. `LANGUAGE_LABELS` affiche chaque langue
+dans sa propre langue — un locuteur qui ne lit pas l'interface est justement le
+moins à même de reconnaître le nom de sa langue écrit dans une autre.
 
 Les **paires de pluriel** comptent. Les effondrer sur une clé de base pour
 satisfaire un audit produit « 1 chambres agrandies » sur un rapport de crise
 imprimé. `resolveKey` dans `scripts/i18n-audit.mjs` résout une clé de base
 quand la locale porte la paire `_one` / `_other`, ce que i18next fait réellement.
+
+Ne pas traduire à l'intérieur de `{{ }}` : un placeholder traduit casse la chaîne
+à l'exécution, silencieusement. Idem pour les identifiants qui apparaissent dans
+les valeurs — noms de fichiers, ids de modules, `--flags`, URLs, et tout ce qui
+est entre backticks. Les clés `rules.*` sont des codes stables émis par le moteur
+de politique de pm-core : la clé ne bouge pas, seule la valeur se traduit.
 
 ## Style de commit
 
@@ -160,7 +185,7 @@ only bed had already been released. It showed work that was done.
 
 - [ ] Les quatre portes de vérification passent
 - [ ] Pas de secret, pas de chemin local absolu, pas de credential dans un test
-- [ ] Les trois locales sont complétées pour toute chaîne ajoutée
+- [ ] Les sept locales sont complétées pour toute chaîne ajoutée
 - [ ] Le comportement non médical est respecté (aucun diagnostic, soin ni constante)
 - [ ] Si un champ touche à la capacité ou à un verrou : la révocation est
       nominative, pas par balayage

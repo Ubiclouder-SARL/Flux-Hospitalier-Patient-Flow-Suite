@@ -74,13 +74,15 @@ jobs:
           cache-dependency-path: apps/ui/package-lock.json
 
       # The audit script resolves esbuild through apps/ui/package.json in order
-      # to load i18n.ts as data, so the UI dependencies have to be installed
-      # even though this job never builds the UI.
+      # to load the locale files under apps/ui/src/locales as data, so the UI
+      # dependencies have to be installed even though this job never builds the
+      # UI. Locales are discovered from disk, so this step covers whatever
+      # languages exist without being told what they are.
       - name: Install (esbuild)
         run: npm ci
         working-directory: apps/ui
 
-      - name: Audit fr / en / de
+      - name: Audit every locale on disk
         run: node scripts/i18n-audit.mjs
 
   licenses:

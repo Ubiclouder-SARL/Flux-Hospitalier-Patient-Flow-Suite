@@ -9,8 +9,8 @@
  * that state.
  *
  * This walks every translation call in the source and asserts the key
- * exists in all three locales. It is strictly stronger than a UI sweep for
- * coverage, and it costs two seconds.
+ * exists in every locale found under `apps/ui/src/locales/`. It is strictly
+ * stronger than a UI sweep for coverage, and it costs two seconds.
  *
  *   node scripts/i18n-audit.mjs
  */
@@ -21,39 +21,62 @@ import { createRequire } from 'node:module';
 const ROOT = path.resolve(import.meta.dirname, '..');
 const SRC = path.join(ROOT, 'apps/ui/src');
 const I18N = path.join(SRC, 'i18n.ts');
-const LOCALES = ['fr', 'en', 'de'];
+const LOCALE_DIR = path.join(SRC, 'locales');
+
+/**
+ * Locales are discovered from `src/locales/*.ts` rather than hardcoded.
+ *
+ * A gate that has to be told about a new language is a gate that quietly
+ * stops checking the languages nobody remembered to add.
+ */
+const LOCALES = fs
+  .readdirSync(LOCALE_DIR)
+  .filter((f) => /^[a-z]{2}(-[A-Za-z]{2})?\.ts$/.test(f))
+  .map((f) => f.replace(/\.ts$/, ''))
+  .sort();
+if (!LOCALES.length) throw new Error(`no locale files found in ${path.relative(ROOT, LOCALE_DIR)}`);
 
 const require = createRequire(path.join(ROOT, 'apps/ui/package.json'));
 const esbuild = require('esbuild');
 
 /**
- * Pull the three resource trees out of i18n.ts.
+ * Pull the resource tree out of each locale file.
  *
- * The file also wires up i18next, which needs the real i18next and a DOM to
- * initialise. Stripping the imports and the init call leaves the plain data
- * objects, which is all we want, and it means there is exactly one copy of
- * the truth — we read the same file the app reads rather than a mirror that
- * could drift.
+ * The locale files are plain data modules that default-export
+ * `{ translation: {...} }`, so esbuild turns them into something we can
+ * evaluate directly. We read the same files the app reads rather than a
+ * mirror that could drift.
  */
 function loadLocales() {
-  const src = fs.readFileSync(I18N, 'utf8');
-  const data = src
-    .replace(/\nvoid i18n\.use[\s\S]*$/, '\n')
-    .replace(/^import[\s\S]*?from\s+['"][^'"]*['"];?\s*$/gm, '')
-    .concat('\nexport { fr, en, de };\n');
-  const out = esbuild.transformSync(data, { loader: 'ts', format: 'cjs' });
-  const mod = { exports: {} };
-  new Function('module', 'exports', out.code)(mod, mod.exports);
-  const missing = LOCALES.filter((l) => !mod.exports[l]);
-  if (missing.length) throw new Error(`i18n.ts does not export: ${missing.join(', ')}`);
-  return Object.fromEntries(LOCALES.map((l) => [l, mod.exports[l].translation]));
+  const out = {};
+  for (const code of LOCALES) {
+    const file = path.join(LOCALE_DIR, `${code}.ts`);
+    const built = esbuild.transformSync(fs.readFileSync(file, 'utf8'), {
+      loader: 'ts',
+      format: 'cjs',
+    });
+    const mod = { exports: {} };
+    new Function('module', 'exports', built.code)(mod, mod.exports);
+    const tree = mod.exports.default;
+    if (!tree || typeof tree.translation !== 'object') {
+      throw new Error(
+        `${path.relative(ROOT, file)} must default-export an object with a \`translation\` namespace`,
+      );
+    }
+    out[code] = tree.translation;
+  }
+  return out;
 }
 
 function walk(dir, acc = []) {
   for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
     const p = path.join(dir, entry.name);
-    if (entry.isDirectory()) walk(p, acc);
-    else if (/\.tsx?$/.test(entry.name) && p !== I18N) acc.push(p);
+    // The locale files are the data being checked against, not call sites.
+    if (entry.isDirectory()) {
+      if (p !== LOCALE_DIR) walk(p, acc);
+    } else if (/\.tsx?$/.test(entry.name) && p !== I18N) {
+      acc.push(p);
+    }
   }
   return acc;
 }
@@ -211,6 +234,36 @@ function soleInterpolation(raw) {
 }
 
 const locales = loadLocales();
+
+/**
+ * A locale file that is not listed in `LANGUAGES` is unreachable: translated,
+ * shipped, never rendered. A `LANGUAGES` entry with no file behind it is worse
+ * — the selector offers the language and the tree it resolves to is empty, so
+ * every string on screen falls back to French while `<html lang>` announces
+ * something else. Neither shows up in the running app until someone happens to
+ * look, so both are asserted here.
+ */
+const declared = (() => {
+  const src = fs.readFileSync(I18N, 'utf8');
+  const m = src.match(/export const LANGUAGES\s*=\s*\[([^\]]*)\]/);
+  if (!m) throw new Error('could not find `export const LANGUAGES = [...]` in i18n.ts');
+  return [...m[1].matchAll(/'([^']+)'/g)].map((x) => x[1]);
+})();
+const notDeclared = LOCALES.filter((l) => !declared.includes(l));
+const notShipped = declared.filter((l) => !LOCALES.includes(l));
+if (notDeclared.length) {
+  console.error(
+    `\nLocale file(s) not listed in LANGUAGES — translated but unreachable: ${notDeclared.join(', ')}`,
+  );
+  process.exitCode = 1;
+}
+if (notShipped.length) {
+  console.error(
+    `\nLANGUAGES entries with no locale file — the selector would render an empty tree: ${notShipped.join(', ')}`,
+  );
+  process.exitCode = 1;
+}
+
 const files = walk(SRC);
 const missing = [];
 const unchecked = [];
@@ -332,5 +385,5 @@ if (missing.length) {
   }
   process.exitCode = 1;
 } else {
-  console.log('\nEvery translation call resolves in fr, en and de.');
+  console.log(`\nEvery translation call resolves in ${LOCALES.join(', ')}.`);
 }

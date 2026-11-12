@@ -11,7 +11,7 @@ hygiene, equipment, visits and surge planning — one binary on the ward server.
 
 ![licence EUPL-1.2](https://img.shields.io/badge/licence-EUPL--1.2-blue)
 ![CI](https://github.com/Ubiclouder-SARL/Flux-Hospitalier---Patient-Flow-Suite/actions/workflows/ci.yml/badge.svg)
-![locales](https://img.shields.io/badge/locales-fr%20%2F%20en%20%2F%20de-blue)
+![locales](https://img.shields.io/badge/locales-fr%20en%20de%20es%20it%20nl%20pl-blue)
 ![dépendances](https://img.shields.io/badge/d%C3%A9pendances-100%25%20permissives-green)
 ![télémétrie](https://img.shields.io/badge/t%C3%A9l%C3%A9m%C3%A9trie-aucune-green)
 ![modules](https://img.shields.io/badge/modules-8-lightgrey)
@@ -19,6 +19,10 @@ hygiene, equipment, visits and surge planning — one binary on the ward server.
 ![Cockpit des lits — 129 lits, 95 libres, 24 occupés, un par chambre et par lit](docs/images/cockpit-lits.jpg)
 
 ---
+
+**Langues** — [Français](README.md) · [English](README.en.md) ·
+[Deutsch](README.de.md) · [Español](README.es.md) · [Italiano](README.it.md) ·
+[Nederlands](README.nl.md) · [Polski](README.pl.md)
 
 **Sommaire** — [Ce que ça remplace](#ce-que-ça-remplace) ·
 [Le contrat produit](#le-contrat-produit) ·
@@ -115,7 +119,7 @@ tablette et au téléphone.
 | Modules livrés, pas annoncés | **8** |
 | Tests automatisés — `cargo test --workspace` | **150** |
 | Jeux de données exportables, périmètre contrôlé ligne à ligne | **33** |
-| Locales auditées par script, pas à l'œil | **3** (fr / en / de) |
+| Locales auditées par script, pas à l'œil | **7** (fr / en / de / es / it / nl / pl) |
 | Crates Rust, vérifiées licence par licence | **253**, 100 % permissives |
 | Binaire à copier sur le serveur du service | **1** |
 
@@ -166,7 +170,7 @@ viennent de là, rien n'est simulé pour la galerie.
 ```
 crates/pm-core      domaine : lits, chambres, unités, RBAC, motifs transverses
 crates/pm-server    API HTTP + WebSocket, un router par module
-apps/ui             SPA React trilingue (fr / en / de)
+apps/ui             SPA React sept langues (fr / en / de / es / it / nl / pl)
 apps/desktop        coquille Tauri (en cours)
 docker/             image de build, scripts de smoke
 scripts/            build / package / kiosk / harnais côté Windows
@@ -220,6 +224,24 @@ promesses. Les conventions de code, les gates et le pourquoi de chacune sont dan
 
 - Idée, question, bug : ouvrez une [issue](https://github.com/Ubiclouder-SARL/Flux-Hospitalier---Patient-Flow-Suite/issues)
 - Sécurité : **`info@ubiclouder.com`**, voir [`SECURITY.md`](SECURITY.md)
+
+## Le logiciel est libre. Le garder en production a un prix.
+
+Flux Hospitalier est sous EUPL-1.2 : vous le copiez, vous l'utilisez, vous le
+modifiez, et vous ne nous devez rien. Il n'y a pas de licence à acheter — le code
+est à vous.
+
+Mais un serveur de service tourne dix ans. Il faut les correctifs de sécurité, la
+reprise après incident, les évolutions que le service demande, et quelqu'un à
+appeler à six heures du matin quand le mur TV est noir.
+
+**Ubiclouder** assure le produit : déploiement chez vous, 100 % sur votre
+infrastructure, maintenance avec SLA, support et montée en compétence des
+équipes. Un contrat de maintien en condition opérationnelle, si vous en voulez un
+— pas une obligation, une option.
+
+👉 **Demander un devis** — [www.ubiclouder.com](https://www.ubiclouder.com/)
+· 📞 **+352 27 99 78 51** (lundi–vendredi, 9h–18h)
 
 ## Licence
 

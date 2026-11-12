@@ -2,7 +2,7 @@ import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { api, ApiError, setToken } from '../api';
 import type { Bootstrap, CurrentUser } from '../types';
-import { LANGUAGES, rememberLanguage } from '../i18n';
+import { LANGUAGES, LANGUAGE_LABELS, rememberLanguage } from '../i18n';
 import { BrandMark } from '../components/BrandMark';
 
 interface Props {
@@ -62,7 +62,7 @@ export function LoginPage({ onSignedIn }: Props) {
           >
             {LANGUAGES.map((l) => (
               <option key={l} value={l}>
-                {l.toUpperCase()}
+                {LANGUAGE_LABELS[l]}
               </option>
             ))}
           </select>

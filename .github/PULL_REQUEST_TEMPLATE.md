@@ -27,7 +27,7 @@ Merci. Deux choses avant de remplir :
 - [ ] Backend (`crates/`)
 - [ ] Frontend (`apps/ui/`)
 - [ ] Migrations
-- [ ] i18n (fr / en / de)
+- [ ] i18n (les 7 locales : fr / en / de / es / it / nl / pl)
 - [ ] Export / import CSV
 - [ ] Impression
 - [ ] Politique / RBAC / grants

@@ -1,6 +1,6 @@
 import { useTranslation } from 'react-i18next';
 import type { CurrentUser } from '../types';
-import { LANGUAGES, rememberLanguage } from '../i18n';
+import { LANGUAGES, LANGUAGE_LABELS, rememberLanguage } from '../i18n';
 
 interface Props {
   user: CurrentUser;
@@ -29,7 +29,7 @@ export function TopBar({ user, onSignOut }: Props) {
         >
           {LANGUAGES.map((l) => (
             <option key={l} value={l}>
-              {l.toUpperCase()}
+              {LANGUAGE_LABELS[l]}
             </option>
           ))}
         </select>
