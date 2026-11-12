@@ -14,7 +14,8 @@ import { liveMatcher } from '../../modules';
 import { Icon } from '../../components/Icon';
 import type { Bootstrap, TransportRequest } from '../../types';
 import { FilterBar } from '../../components/FilterBar';
-import { ScopePicker } from '../../components/ScopePicker';
+import { ScopePicker, exportUnits } from '../../components/ScopePicker';
+import { ExportButton } from '../../components/ExportButton';
 import { SummaryStrip } from '../../components/SummaryStrip';
 import { transportInScope } from './scope';
 
@@ -73,7 +74,10 @@ export function TransportSchedulePage({ boot }: Props) {
         <h1>{t('transport.schedule.title')}</h1>
       </div>
 
-      <FilterBar onRefresh={() => void load()}>
+      <FilterBar
+        onRefresh={() => void load()}
+        actions={<ExportButton dataset="transports" units={exportUnits(scope, boot)} />}
+      >
         <ScopePicker boot={boot} value={scope} onChange={setScope} id="sch-scope" />
       </FilterBar>
 

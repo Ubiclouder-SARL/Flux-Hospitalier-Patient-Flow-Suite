@@ -20,7 +20,8 @@ import type { Bootstrap, StayView } from '../types';
 import { useBedIndex } from '../hooks/useBedIndex';
 import { foldQuery } from '../components/StayPicker';
 import { FilterBar } from '../components/FilterBar';
-import { ScopePicker, unitInScope } from '../components/ScopePicker';
+import { ScopePicker, unitInScope, exportUnits } from '../components/ScopePicker';
+import { ExportButton } from '../components/ExportButton';
 import { SummaryStrip } from '../components/SummaryStrip';
 
 interface Props {
@@ -115,7 +116,10 @@ export function ExitsPage({ boot }: Props) {
         <h1>{t('exits.title')}</h1>
       </div>
 
-      <FilterBar onRefresh={() => void load()}>
+      <FilterBar
+        onRefresh={() => void load()}
+        actions={<ExportButton dataset="stays" units={exportUnits(scope, boot)} />}
+      >
         <ScopePicker boot={boot} value={scope} onChange={setScope} id="exit-scope" />
         <div className="filter-group search-group">
           <label htmlFor="exit-q">{t('common.search')}</label>

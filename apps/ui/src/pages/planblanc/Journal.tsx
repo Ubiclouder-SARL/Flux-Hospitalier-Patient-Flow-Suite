@@ -24,6 +24,7 @@ import { useLive } from '../../hooks/useLive';
 import { liveMatcher } from '../../modules';
 import { PrintButton, printStamp } from '../../print';
 import { FilterBar } from '../../components/FilterBar';
+import { ExportButton } from '../../components/ExportButton';
 import type { Bootstrap, CurrentUser, ModuleView, PbActivation, PbJournalEntry } from '../../types';
 
 interface Props {
@@ -123,7 +124,11 @@ export function PbJournalPage({ boot }: Props) {
         </div>
       </div>
 
-      <FilterBar onRefresh={() => void load()} busy={busy}>
+      <FilterBar
+        onRefresh={() => void load()}
+        busy={busy}
+        actions={<ExportButton dataset="pb_journal" />}
+      >
         <div className="filter-group">
           <label htmlFor="pb-jrn-act">{t('pb.capacity.activation')}</label>
           <select id="pb-jrn-act" value={activeId} onChange={(e) => setActiveId(e.target.value)}>

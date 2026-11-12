@@ -17,6 +17,7 @@ import { useLive } from '../../hooks/useLive';
 import { liveMatcher } from '../../modules';
 import type { Asset, Bootstrap, MaintenancePlan } from '../../types';
 import { FilterBar } from '../../components/FilterBar';
+import { ExportButton } from '../../components/ExportButton';
 import { ScopePicker, unitInScope } from '../../components/ScopePicker';
 import { SummaryStrip } from '../../components/SummaryStrip';
 
@@ -137,7 +138,10 @@ export function AssetPlansPage({ boot }: Props) {
         </div>
       </div>
 
-      <FilterBar onRefresh={() => void load()}>
+      <FilterBar
+        onRefresh={() => void load()}
+        actions={<ExportButton dataset="maintenance_plans" />}
+      >
         <ScopePicker boot={boot} value={scope} onChange={setScope} id="plan-scope" />
       </FilterBar>
 

@@ -290,6 +290,119 @@ pub fn unit_policy_key(unit_id: Uuid) -> String {
     format!("policy:unit:{unit_id}")
 }
 
+/// The placement policy as flat CSV rows: one per (scope, knob), carrying
+/// the **effective** value and which layer it came from.
+///
+/// This is built in Rust rather than as a SQL dataset because the bottom
+/// layer of the policy is [`defaults()`], a Rust function. Rebuilding the
+/// same defaults in SQL would put the cleaning time in two places, and the
+/// first person to change one of them leaves the export and the screen
+/// disagreeing about the rule a ward runs on.
+///
+/// The stored-override-only version of this export was worse than useless:
+/// a hospital that had changed nothing got an empty file back and could not
+/// tell that from a broken export, while the screen above it showed five
+/// knobs per unit.
+pub async fn export_rows(pool: &sqlx::PgPool) -> ApiResult<Vec<Vec<String>>> {
+    let defaults = defaults();
+    let global = load_policy(pool, "policy:global").await?;
+
+    let units: Vec<(String, String, String)> = sqlx::query_as(
+        "SELECT code, name, id::text FROM units WHERE is_active ORDER BY sort_order, code",
+    )
+    .fetch_all(pool)
+    .await?;
+
+    let mut out: Vec<Vec<String>> = Vec::new();
+
+    // The built-in floor, spelled out so a reader can see what a unit
+    // inherits instead of having to ask.
+    for (knob, value, source) in knob_sources(&defaults, &Policy::default(), &Policy::default()) {
+        out.push(vec![
+            "default".into(),
+            String::new(),
+            String::new(),
+            knob,
+            value,
+            source,
+        ]);
+    }
+    for (knob, value, source) in knob_sources(&defaults, &global, &Policy::default()) {
+        out.push(vec![
+            "global".into(),
+            String::new(),
+            String::new(),
+            knob,
+            value,
+            source,
+        ]);
+    }
+
+    for (code, name, id) in &units {
+        let unit_id = Uuid::parse_str(id).map_err(|_| {
+            ApiError::Internal("a unit id came back malformed from the database".into())
+        })?;
+        let over = load_policy(pool, &unit_policy_key(unit_id)).await?;
+        for (knob, value, source) in knob_sources(&defaults, &global, &over) {
+            out.push(vec![
+                "unit".into(),
+                code.clone(),
+                name.clone(),
+                knob,
+                value,
+                source,
+            ]);
+        }
+    }
+
+    Ok(out)
+}
+
+/// For every knob: the effective value, and which layer actually set it.
+///
+/// Walking the layers rather than reading the resolved struct is the whole
+/// point. The resolved number alone cannot answer « why is Gériatrie at 120
+/// minutes » — and that question is the reason anyone opens this file.
+///
+/// `defaults` is the built-in floor; `global` and `unit` are the two
+/// override layers. Pass a default `Policy` for a layer that is not in
+/// play, which is how the `default` and `global` scope rows are produced.
+fn knob_sources(
+    defaults: &EffectivePolicy,
+    global: &Policy,
+    unit: &Policy,
+) -> Vec<(String, String, String)> {
+    let effective =
+        serde_json::to_value(layer(layer(defaults.clone(), global), unit)).unwrap_or_default();
+    let g = serde_json::to_value(global).unwrap_or_default();
+    let u = serde_json::to_value(unit).unwrap_or_default();
+
+    effective
+        .as_object()
+        .map(|obj| {
+            obj.iter()
+                .map(|(knob, value)| {
+                    // `Policy` skips unset fields when serialised, so a key
+                    // being present is exactly the same thing as that layer
+                    // having set it.
+                    let source = if u.get(knob).is_some() {
+                        "unit"
+                    } else if g.get(knob).is_some() {
+                        "global"
+                    } else {
+                        "default"
+                    };
+                    let text = value
+                        .as_str()
+                        .map(str::to_string)
+                        .unwrap_or_else(|| value.to_string());
+                    (knob.clone(), text, source.to_string())
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
 /// The effective policy for a unit, resolved through both layers.
 pub async fn effective_for(pool: &sqlx::PgPool, unit_id: Uuid) -> ApiResult<EffectivePolicy> {
     let global = load_policy(pool, "policy:global").await?;

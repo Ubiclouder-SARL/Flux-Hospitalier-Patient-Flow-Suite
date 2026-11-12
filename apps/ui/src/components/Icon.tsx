@@ -257,6 +257,23 @@ const ICONS: Record<string, ReactNode> = {
       <path d="M4 18v-4h4" />
     </>
   ),
+  // Export and import read as one pair: the same tray, the arrow reversed.
+  // Two unrelated shapes would make the two halves of the same operation
+  // look like two unrelated operations.
+  download: (
+    <>
+      <path d="M12 3v11" />
+      <path d="M7.5 10.5L12 15l4.5-4.5" />
+      <path d="M4 17v3h16v-3" />
+    </>
+  ),
+  upload: (
+    <>
+      <path d="M12 15V4" />
+      <path d="M7.5 8.5L12 4l4.5 4.5" />
+      <path d="M4 17v3h16v-3" />
+    </>
+  ),
   close: <path d="M6 6l12 12M18 6L6 18" />,
   // The drawer handle. Three strokes on the same 24-grid and the same stroke
   // language as `close`, because they are the same control in two states and a

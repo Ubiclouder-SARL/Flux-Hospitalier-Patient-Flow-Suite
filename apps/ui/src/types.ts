@@ -1508,3 +1508,48 @@ export interface PbJournalEntry {
   written_by_name: string | null;
   text: string;
 }
+
+/**
+ * One row of the export registry — what this caller may pull, and how much
+ * of it there is.
+ *
+ * `count` is `null` when the server could not take it (a table too large to
+ * count inside its budget). Shown as unknown rather than as zero: an empty
+ * dataset and a broken one are different things to whoever is deciding
+ * what to hand over.
+ */
+export interface ExportDataset {
+  name: string;
+  group: 'referentiel' | 'activite' | 'comptes' | 'plan_blanc';
+  scoped: boolean;
+  admin: boolean;
+  importable: boolean;
+  count: number | null;
+  error?: string;
+}
+
+export interface ImportRowReport {
+  line: number;
+  ok: boolean;
+  action?: string;
+  id?: string;
+  errors: string[];
+}
+
+/**
+ * The result of an import attempt.
+ *
+ * `applied` is false both for a dry run and for a file that refused to
+ * apply, so the UI must read `dry_run` and `rejected` to say which — the
+ * two need different words in front of a person deciding whether to retry.
+ */
+export interface ImportReport {
+  dataset: string;
+  dry_run: boolean;
+  applied: boolean;
+  total: number;
+  created: number;
+  updated: number;
+  rejected: number;
+  rows: ImportRowReport[];
+}

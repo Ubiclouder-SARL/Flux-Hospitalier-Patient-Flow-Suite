@@ -19,7 +19,8 @@ import { api } from '../api';
 import { useLive } from '../hooks/useLive';
 import { liveMatcher } from '../modules';
 import { FilterBar } from '../components/FilterBar';
-import { ScopePicker, scopeUnitIds } from '../components/ScopePicker';
+import { ScopePicker, scopeUnitIds, exportUnits } from '../components/ScopePicker';
+import { ExportButton } from '../components/ExportButton';
 import { SummaryStrip } from '../components/SummaryStrip';
 import { hospitalClock } from '../hospitalTime';
 import type { Bootstrap, SupplyResponse } from '../types';
@@ -117,7 +118,10 @@ export function SupplyPage({ boot }: Props) {
         </div>
       </div>
 
-      <FilterBar onRefresh={() => void load()}>
+      <FilterBar
+        onRefresh={() => void load()}
+        actions={<ExportButton dataset="beds" units={exportUnits(scope, boot)} />}
+      >
         <div className="filter-group">
           <label htmlFor="sup-date">{t('common.date')}</label>
           <input

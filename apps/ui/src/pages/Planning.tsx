@@ -12,7 +12,8 @@ import { useLive } from '../hooks/useLive';
 import { liveMatcher } from '../modules';
 import type { Bootstrap, PlanningResponse } from '../types';
 import { FilterBar } from '../components/FilterBar';
-import { ScopePicker, unitInScope } from '../components/ScopePicker';
+import { ScopePicker, unitInScope, exportUnits } from '../components/ScopePicker';
+import { ExportButton } from '../components/ExportButton';
 
 interface Props {
   boot: Bootstrap;
@@ -52,7 +53,10 @@ export function PlanningPage({ boot }: Props) {
         <h1>{t('planning.title')}</h1>
       </div>
 
-      <FilterBar onRefresh={() => void load()}>
+      <FilterBar
+        onRefresh={() => void load()}
+        actions={<ExportButton dataset="stays" units={exportUnits(unitId, boot)} />}
+      >
         <ScopePicker boot={boot} value={unitId} onChange={setUnitId} id="pln-scope" />
         <div className="filter-group">
           <label htmlFor="pln-horizon">{t('planning.horizon')}</label>

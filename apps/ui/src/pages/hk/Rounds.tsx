@@ -23,7 +23,8 @@ import { liveMatcher } from '../../modules';
 import { Icon } from '../../components/Icon';
 import type { Bootstrap, HkTurnover, HkTurnoverState } from '../../types';
 import { FilterBar } from '../../components/FilterBar';
-import { ScopePicker, scopeUnitIds, unitInScope } from '../../components/ScopePicker';
+import { ScopePicker, scopeUnitIds, unitInScope, exportUnits } from '../../components/ScopePicker';
+import { ExportButton } from '../../components/ExportButton';
 import { SummaryStrip } from '../../components/SummaryStrip';
 
 interface Props {
@@ -245,7 +246,10 @@ export function HkRoundsPage({ boot }: Props) {
         </div>
       </div>
 
-      <FilterBar onRefresh={() => void load()}>
+      <FilterBar
+        onRefresh={() => void load()}
+        actions={<ExportButton dataset="turnovers" units={exportUnits(unitFilter, boot)} />}
+      >
         <div className="filter-group">
           <label htmlFor="rnd-state">{t('common.state')}</label>
           <select id="rnd-state" value={stateFilter} onChange={(e) => setStateFilter(e.target.value)}>

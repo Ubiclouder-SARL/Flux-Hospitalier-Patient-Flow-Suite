@@ -51,6 +51,21 @@ pub fn routes() -> Router<AppState> {
     Router::new().route("/import/{dataset}", post(run))
 }
 
+/// The datasets that can be imported, and the only ones.
+///
+/// Named rather than left implicit in the dispatch match below, because the
+/// export registry has to say which of its datasets can be put back in. A
+/// list that lives in two places is a list that drifts, and the drift shows
+/// up as a button that 400s.
+pub const IMPORTABLE: &[&str] = &[
+    "block_reasons",
+    "room_types",
+    "specialties",
+    "providers",
+    "service_catalog",
+    "patients",
+];
+
 #[derive(serde::Deserialize)]
 struct ImportQuery {
     /// The default is the safe one, so a forgotten parameter cannot write.
@@ -313,8 +328,8 @@ async fn run(
             "patients" => plan_patient(rec, &known),
             other => {
                 return Err(ApiError::BadRequest(format!(
-                    "cannot import `{other}` — try block_reasons, room_types, specialties, \
-                     providers, service_catalog, patients"
+                    "cannot import `{other}` — try {}",
+                    IMPORTABLE.join(", ")
                 )))
             }
         };

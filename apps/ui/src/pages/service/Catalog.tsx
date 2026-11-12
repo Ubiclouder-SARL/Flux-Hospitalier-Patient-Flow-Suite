@@ -17,6 +17,7 @@ import { liveMatcher } from '../../modules';
 import { Icon } from '../../components/Icon';
 import type { Bootstrap, CatalogItem } from '../../types';
 import { FilterBar } from '../../components/FilterBar';
+import { ExportButton } from '../../components/ExportButton';
 
 interface Props {
   boot: Bootstrap;
@@ -109,7 +110,10 @@ export function ServiceCatalogPage({ boot }: Props) {
         <h1>{t('service.catalog.title')}</h1>
       </div>
 
-      <FilterBar onRefresh={() => void load()}>
+      <FilterBar
+        onRefresh={() => void load()}
+        actions={<ExportButton dataset="service_catalog" />}
+      >
         <div className="filter-group">
           <label htmlFor="ctl-cat">{t('service.catalog.category')}</label>
           <select

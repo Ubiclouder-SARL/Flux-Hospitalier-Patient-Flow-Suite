@@ -18,6 +18,7 @@ import { liveMatcher } from '../../modules';
 import { MEALS, defaultMeal, hospitalClock } from './shared';
 import type { Bootstrap, Meal, MealMenu, MenuOption } from '../../types';
 import { FilterBar } from '../../components/FilterBar';
+import { ExportButton } from '../../components/ExportButton';
 
 interface Props {
   boot: Bootstrap;
@@ -146,7 +147,7 @@ export function MealMenusPage({ boot }: Props) {
         <h1>{t('meal.menus.title')}</h1>
       </div>
 
-      <FilterBar onRefresh={() => void load()}>
+      <FilterBar onRefresh={() => void load()} actions={<ExportButton dataset="menus" />}>
         <div className="filter-group">
           <label htmlFor="men-date">{t('common.date')}</label>
           <input

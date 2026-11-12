@@ -25,6 +25,7 @@ import { useLive } from '../../hooks/useLive';
 import { liveMatcher } from '../../modules';
 import { PrintButton, printStamp } from '../../print';
 import { FilterBar } from '../../components/FilterBar';
+import { ExportButton } from '../../components/ExportButton';
 import { SummaryStrip } from '../../components/SummaryStrip';
 import type { Bootstrap, CurrentUser, ModuleView, PbActivation, PbDelegation, PbRecall } from '../../types';
 import { canCommand } from './Trigger';
@@ -200,7 +201,7 @@ export function PbRecallsPage({ boot, user, module }: Props) {
               landscape: true,
               tables: [
                 {
-                  caption: t('pb.recalls.list'),
+                  heading: t('pb.recalls.list'),
                   columns: [
                     t('pb.recalls.name'),
                     t('pb.recalls.role'),
@@ -221,7 +222,7 @@ export function PbRecallsPage({ boot, user, module }: Props) {
                   ]),
                 },
                 {
-                  caption: t('pb.recalls.delegations'),
+                  heading: t('pb.recalls.delegations'),
                   columns: [
                     t('pb.recalls.from'),
                     t('pb.recalls.to'),
@@ -244,7 +245,11 @@ export function PbRecallsPage({ boot, user, module }: Props) {
         </div>
       </div>
 
-      <FilterBar onRefresh={() => void load()} busy={busy}>
+      <FilterBar
+        onRefresh={() => void load()}
+        busy={busy}
+        actions={<ExportButton dataset="pb_recalls" />}
+      >
         <div className="filter-group">
           <label htmlFor="pb-rec-act">{t('pb.capacity.activation')}</label>
           <select id="pb-rec-act" value={activeId} onChange={(e) => setActiveId(e.target.value)}>

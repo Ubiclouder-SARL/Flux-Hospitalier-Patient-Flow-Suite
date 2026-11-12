@@ -33,7 +33,8 @@ import type {
   VehicleLoad,
 } from '../../types';
 import { FilterBar } from '../../components/FilterBar';
-import { ScopePicker, unitInScope } from '../../components/ScopePicker';
+import { ScopePicker, unitInScope, exportUnits } from '../../components/ScopePicker';
+import { ExportButton } from '../../components/ExportButton';
 import { MobilityBadge, MobilitySelect } from '../../components/MobilitySelect';
 import { SummaryStrip } from '../../components/SummaryStrip';
 import { transportInScope } from './scope';
@@ -292,7 +293,10 @@ export function TransportQueuePage({ boot }: Props) {
         </div>
       </div>
 
-      <FilterBar onRefresh={() => void load()}>
+      <FilterBar
+        onRefresh={() => void load()}
+        actions={<ExportButton dataset="transports" units={exportUnits(scope, boot)} />}
+      >
         <ScopePicker boot={boot} value={scope} onChange={setScope} id="que-scope" />
         <div className="filter-group">
           <label htmlFor="que-closed">{t('transport.queue.showClosed')}</label>

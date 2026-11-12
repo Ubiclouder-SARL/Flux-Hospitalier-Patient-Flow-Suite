@@ -4535,3 +4535,78 @@ button.ghost.small:hover {
   min-width: 8.5rem;
 }
 
+/* ---- admin: exports and imports ---- */
+
+/* A dataset whose count failed is not an empty dataset. The card carries
+   the warning so the difference survives a glance: the admin who sees a
+   red block reading three names knows to look, the one who sees a row of
+   zeros does not. */
+.warn-card {
+  border-color: var(--severity-warn);
+  background: #fffbeb;
+}
+
+.issue-list {
+  margin: 0.4rem 0 0;
+  padding-left: 1.1rem;
+  font-size: 0.85rem;
+  color: var(--text-muted);
+}
+
+.issue-list code {
+  color: var(--text);
+}
+
+/* A rejected import line. Red on the row rather than on the message, so
+   someone scanning for problems finds them by colour rather than by
+   reading every cell. */
+tbody tr.row-broken {
+  background: var(--bed-occupied-bg);
+}
+
+tbody tr.row-broken:hover {
+  background: #fecaca;
+}
+
+.csv-paste {
+  display: block;
+  margin-top: 0.6rem;
+}
+
+.csv-paste textarea {
+  width: 100%;
+  font-family: ui-monospace, 'Cascadia Mono', Consolas, monospace;
+  font-size: 0.78rem;
+  white-space: pre;
+  resize: vertical;
+}
+
+.import-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  margin-top: 0.7rem;
+}
+
+.import-report {
+  margin-top: 0.9rem;
+  padding: 0.7rem 0.8rem;
+  border-radius: var(--radius);
+  border: 1px solid var(--border);
+  background: var(--surface-2);
+}
+
+.import-report.has-rejects {
+  border-color: var(--severity-block);
+  background: var(--bed-occupied-bg);
+}
+
+.import-report.clean {
+  border-color: var(--bed-free);
+  background: var(--bed-free-bg);
+}
+
+.import-report table {
+  margin-top: 0.6rem;
+}
+

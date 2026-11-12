@@ -306,6 +306,7 @@ const fr = {
       optional: 'facultatif',
       required: 'obligatoire',
       delete: 'Supprimer',
+      export: 'Exporter',
       unknown: 'Inconnu',
       back: 'Retour',
       state: 'État',
@@ -1476,7 +1477,61 @@ const fr = {
         blockReasons: 'Motifs de blocage',
         roomTypes: 'Types de chambre',
         unitProfiles: 'Profils de service',
+        data: 'Données',
         audit: 'Journal d’audit',
+      },
+      data: {
+        intro:
+          'Tout ce que ce compte peut sortir en CSV, et ce qu’il peut faire entrer. Les exports suivent le même périmètre que les écrans : vous n’obtenez jamais plus que ce que vous voyez. Les imports ne concernent que les référentiels et les patients — les séjours, les ménages et les commandes sont la trace de ce qui s’est passé, et un CSV ne doit pas réécrire l’historique.',
+        datasets: 'Jeux de données',
+        importable: 'Importables',
+        rows: 'Lignes',
+        adminOnly: 'admin',
+        scoped: 'Selon vos unités',
+        hospitalWide: 'Tout l’hôpital',
+        groups: {
+          referentiel: 'Référentiels',
+          activite: 'Activité',
+          comptes: 'Comptes',
+          plan_blanc: 'Plan blanc',
+        },
+        brokenTitle: 'Exports en erreur',
+        brokenIntro:
+          'Ces jeux n’ont pas pu être comptés. Un fichier qui échoue ici échouera au moment où quelqu’en aura besoin — à signaler plutôt que de laisser croire qu’il est vide.',
+        importTitle: 'Importer un référentiel',
+        importIntro:
+          'Le fichier est d’abord vérifié sans rien écrire. Le bouton « Appliquer » ne se débloque qu’à zéro ligne rejetée : à moitié importé, un référentiel est pire qu’un référentiel vide, parce que le service se met à faire confiance à une liste à qui il manque des choses.',
+        pickDataset: 'Choisir un jeu…',
+        file: 'Fichier CSV',
+        paste: 'ou coller le contenu',
+        pastePlaceholder:
+          'code,label_fr,color,sort_order,blocks_using,active\n…\nExportez d’abord le jeu pour récupérer ses en-têtes exacts.',
+        checkFirst: 'Vérifier sans écrire',
+        apply: 'Appliquer',
+        fixBeforeApply_one:
+          'Encore {{count}} ligne à corriger avant d’appliquer',
+        fixBeforeApply_other:
+          'Encore {{count}} lignes à corriger avant d’appliquer',
+        readFailed: 'Le fichier na pas pu être lu.',
+        dryRunSummary_one:
+          'Vérification : {{total}} ligne lue, {{created}} à créer, {{updated}} à mettre à jour, {{rejected}} rejetée. Rien n’est encore écrit.',
+        dryRunSummary_other:
+          'Vérification : {{total}} lignes lues, {{created}} à créer, {{updated}} à mettre à jour, {{rejected}} rejetées. Rien n’est encore écrit.',
+        appliedSummary_one:
+          'Import appliqué : {{created}} créées, {{updated}} mises à jour, {{rejected}} rejetées.',
+        appliedSummary_other:
+          'Import appliqué : {{created}} créées, {{updated}} mises à jour, {{rejected}} rejetées.',
+        moreRejects_one: '… et {{count}} ligne rejetée de plus (non affichée).',
+        moreRejects_other: '… et {{count}} lignes rejetées de plus (non affichées).',
+        applied: '« {{dataset}} » importé : {{created}} créées, {{updated}} mises à jour.',
+        col: {
+          dataset: 'Jeu de données',
+          rows: 'Lignes',
+          scope: 'Périmètre',
+          actions: 'Actions',
+          line: 'Ligne',
+          errors: 'Erreurs',
+        },
       },
       structure: {
         intro:
@@ -2054,6 +2109,7 @@ const en: typeof fr = {
       optional: 'optional',
       required: 'required',
       delete: 'Delete',
+      export: 'Export',
       unknown: 'Unknown',
       back: 'Back',
       state: 'State',
@@ -3209,7 +3265,59 @@ const en: typeof fr = {
         blockReasons: 'Block reasons',
         roomTypes: 'Room types',
         unitProfiles: 'Unit profiles',
+        data: 'Data',
         audit: 'Audit log',
+      },
+      data: {
+        intro:
+          'Everything this account can pull out as CSV, and what it can put back in. Exports follow the same scope as the screens: you never get more than you can see. Imports cover the reference lists and the patients only — stays, housekeeping and orders are the trace of what happened, and a CSV must not rewrite history.',
+        datasets: 'Datasets',
+        importable: 'Importable',
+        rows: 'Rows',
+        adminOnly: 'admin',
+        scoped: 'By your units',
+        hospitalWide: 'Whole hospital',
+        groups: {
+          referentiel: 'Reference lists',
+          activite: 'Activity',
+          comptes: 'Accounts',
+          plan_blanc: 'White plan',
+        },
+        brokenTitle: 'Exports in error',
+        brokenIntro:
+          'These datasets could not be counted. A file that fails here will fail at the moment someone needs it — worth reporting rather than letting it look empty.',
+        importTitle: 'Import a reference list',
+        importIntro:
+          'The file is checked first without writing anything. The “Apply” button only unlocks at zero rejected lines: a half-imported registry is worse than an empty one, because the ward starts trusting a list that is missing things.',
+        pickDataset: 'Choose a dataset…',
+        file: 'CSV file',
+        paste: 'or paste the contents',
+        pastePlaceholder:
+          'code,label_fr,color,sort_order,blocks_using,active\n…\nExport the dataset first to get its exact headers.',
+        checkFirst: 'Check without writing',
+        apply: 'Apply',
+        fixBeforeApply_one: '{{count}} line still to fix before applying',
+        fixBeforeApply_other: '{{count}} lines still to fix before applying',
+        readFailed: 'The file could not be read.',
+        dryRunSummary_one:
+          'Check: {{total}} line read, {{created}} to create, {{updated}} to update, {{rejected}} rejected. Nothing written yet.',
+        dryRunSummary_other:
+          'Check: {{total}} lines read, {{created}} to create, {{updated}} to update, {{rejected}} rejected. Nothing written yet.',
+        appliedSummary_one:
+          'Import applied: {{created}} created, {{updated}} updated, {{rejected}} rejected.',
+        appliedSummary_other:
+          'Import applied: {{created}} created, {{updated}} updated, {{rejected}} rejected.',
+        moreRejects_one: '… and {{count}} more rejected line (not shown).',
+        moreRejects_other: '… and {{count}} more rejected lines (not shown).',
+        applied: '“{{dataset}}” imported: {{created}} created, {{updated}} updated.',
+        col: {
+          dataset: 'Dataset',
+          rows: 'Rows',
+          scope: 'Scope',
+          actions: 'Actions',
+          line: 'Line',
+          errors: 'Errors',
+        },
       },
       structure: {
         intro:
@@ -3785,6 +3893,7 @@ const de: typeof fr = {
       optional: 'optional',
       required: 'erforderlich',
       delete: 'Löschen',
+      export: 'Exportieren',
       unknown: 'Unbekannt',
       back: 'Zurück',
       state: 'Zustand',
@@ -4942,7 +5051,59 @@ const de: typeof fr = {
         blockReasons: 'Sperrgründe',
         roomTypes: 'Zimmertypen',
         unitProfiles: 'Stationsprofile',
+        data: 'Daten',
         audit: 'Audit-Protokoll',
+      },
+      data: {
+        intro:
+          'Alles, was dieses Konto als CSV herausziehen kann, und was es wieder hineintun darf. Die Exporte folgen demselben Umfang wie die Bildschirme: man erhält nie mehr, als man sieht. Die Importe betreffen nur die Referenzlisten und die Patienten — Aufenthalte, Reinigung und Bestellungen sind die Spur dessen, was geschehen ist, und ein CSV darf die Geschichte nicht umschreiben.',
+        datasets: 'Datensätze',
+        importable: 'Importierbar',
+        rows: 'Zeilen',
+        adminOnly: 'Admin',
+        scoped: 'Nach Ihren Stationen',
+        hospitalWide: 'Ganzes Krankenhaus',
+        groups: {
+          referentiel: 'Referenzlisten',
+          activite: 'Aktivität',
+          comptes: 'Konten',
+          plan_blanc: 'Weißer Plan',
+        },
+        brokenTitle: 'Exporte mit Fehler',
+        brokenIntro:
+          'Diese Datensätze konnten nicht gezählt werden. Eine Datei, die hier scheitert, scheitert in dem Moment, in dem jemand sie braucht — melden statt leer aussehen lassen.',
+        importTitle: 'Eine Referenzliste importieren',
+        importIntro:
+          'Die Datei wird zuerst geprüft, ohne etwas zu schreiben. Die Schaltfläche „Anwenden“ wird erst bei null abgelehnten Zeilen frei: eine halb importierte Liste ist schlimmer als eine leere, weil die Station anfängt, einer Liste zu vertrauen, der Dinge fehlen.',
+        pickDataset: 'Datensatz wählen…',
+        file: 'CSV-Datei',
+        paste: 'oder Inhalt einfügen',
+        pastePlaceholder:
+          'code,label_fr,color,sort_order,blocks_using,active\n…\nExportieren Sie zuerst den Datensatz, um die genauen Spaltenköpfe zu erhalten.',
+        checkFirst: 'Prüfen ohne schreiben',
+        apply: 'Anwenden',
+        fixBeforeApply_one: 'Noch {{count}} Zeile vor dem Anwenden korrigieren',
+        fixBeforeApply_other: 'Noch {{count}} Zeilen vor dem Anwenden korrigieren',
+        readFailed: 'Die Datei konnte nicht gelesen werden.',
+        dryRunSummary_one:
+          'Prüfung: {{total}} Zeile gelesen, {{created}} zu erstellen, {{updated}} zu aktualisieren, {{rejected}} abgelehnt. Noch nichts geschrieben.',
+        dryRunSummary_other:
+          'Prüfung: {{total}} Zeilen gelesen, {{created}} zu erstellen, {{updated}} zu aktualisieren, {{rejected}} abgelehnt. Noch nichts geschrieben.',
+        appliedSummary_one:
+          'Import angewendet: {{created}} erstellt, {{updated}} aktualisiert, {{rejected}} abgelehnt.',
+        appliedSummary_other:
+          'Import angewendet: {{created}} erstellt, {{updated}} aktualisiert, {{rejected}} abgelehnt.',
+        moreRejects_one: '… und {{count}} weitere abgelehnte Zeile (nicht angezeigt).',
+        moreRejects_other: '… und {{count}} weitere abgelehnte Zeilen (nicht angezeigt).',
+        applied: '„{{dataset}}“ importiert: {{created}} erstellt, {{updated}} aktualisiert.',
+        col: {
+          dataset: 'Datensatz',
+          rows: 'Zeilen',
+          scope: 'Umfang',
+          actions: 'Aktionen',
+          line: 'Zeile',
+          errors: 'Fehler',
+        },
       },
       structure: {
         intro:

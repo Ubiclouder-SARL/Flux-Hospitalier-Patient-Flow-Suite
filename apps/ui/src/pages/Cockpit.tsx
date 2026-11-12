@@ -21,7 +21,8 @@ import {
 import { BedTile } from '../components/BedTile';
 import { Legend } from '../components/Legend';
 import { FilterBar } from '../components/FilterBar';
-import { ScopePicker, unitInScope } from '../components/ScopePicker';
+import { ScopePicker, unitInScope, exportUnits } from '../components/ScopePicker';
+import { ExportButton } from '../components/ExportButton';
 
 // Board-level state filter options, in the order the legend shows them.
 const BED_STATES = [
@@ -207,7 +208,10 @@ export function CockpitPage({ boot, user }: Props) {
         </div>
       </div>
 
-      <FilterBar onRefresh={() => void load()}>
+      <FilterBar
+        onRefresh={() => void load()}
+        actions={<ExportButton dataset="beds" units={exportUnits(filters.unit ?? '', boot)} />}
+      >
         <div className="filter-group views-group">
           <label>{t('cockpit.savedViews')}</label>
           <select value={activeViewName} onChange={(e) => applyView(e.target.value)}>

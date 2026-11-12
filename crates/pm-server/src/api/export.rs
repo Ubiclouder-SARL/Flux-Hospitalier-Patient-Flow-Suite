@@ -38,7 +38,9 @@ use crate::AppState;
 use pm_core::rules::Role;
 
 pub fn routes() -> Router<AppState> {
-    Router::new().route("/export/{dataset}", get(export))
+    Router::new()
+        .route("/export", get(registry))
+        .route("/export/{dataset}", get(export))
 }
 
 /// Datasets available for export, with the query that produces them.
@@ -340,20 +342,569 @@ fn dataset(name: &str) -> ApiResult<Dataset> {
             scoped: false,
             admin: true,
         },
+        // -------------------------------------------------------------------
+        // Operational lists that were missing an export.
+        //
+        // Every one of these has a screen that renders it. The rule this file
+        // states at the top — the export is scoped like the screen, never
+        // looser — is what makes adding them safe rather than merely easy.
+        // -------------------------------------------------------------------
+        "blocks" => Dataset {
+            headers: &[
+                "unit_code", "room", "bed", "kind", "reason_code", "starts", "ends", "reason",
+                "created_by",
+            ],
+            sql: "SELECT u.code, r.label, b.label, k.kind, \
+                        COALESCE(k.reason_code, ''), \
+                        to_char(k.starts_at, 'YYYY-MM-DD HH24:MI'), \
+                        COALESCE(to_char(k.ends_at, 'YYYY-MM-DD HH24:MI'), ''), \
+                        COALESCE(k.reason, ''), COALESCE(usr.display_name, '') \
+                   FROM bed_blocks k \
+                   JOIN beds b ON b.id = k.bed_id \
+                   JOIN rooms r ON r.id = b.room_id \
+                   JOIN units u ON u.id = r.unit_id \
+                   LEFT JOIN users usr ON usr.id = k.created_by \
+                  WHERE ($1::uuid[] IS NULL OR u.id = ANY($1)) \
+                  ORDER BY k.starts_at DESC",
+            scoped: true,
+            admin: false,
+        },
+        "assets" => Dataset {
+            headers: &[
+                "kind", "label", "serial", "vendor", "model", "purchased", "status", "unit_code",
+                "room", "bed", "building", "rentable", "notes",
+            ],
+            // A bed-mounted asset resolves its location through the bed, a
+            // loose one through its own columns. Resolving through both and
+            // coalescing is what keeps one register with one honest location,
+            // rather than two places to look.
+            //
+            // The building resolves through `poles`, not off `units`: the
+            // hierarchy is Hôpital → Bâtiment → Pôle → Unité, and `units`
+            // carries `pole_id` only.
+            sql: "SELECT a.kind, a.label, COALESCE(a.serial, ''), COALESCE(a.vendor, ''), \
+                        COALESCE(a.model, ''), COALESCE(a.purchase_date::text, ''), a.status, \
+                        COALESCE(u.code, ''), COALESCE(r.label, ''), COALESCE(b.label, ''), \
+                        COALESCE(bd.code, ''), \
+                        CASE WHEN a.rentable THEN 'yes' ELSE 'no' END, \
+                        COALESCE(a.notes, '') \
+                   FROM assets a \
+                   LEFT JOIN beds b ON b.id = a.bed_id \
+                   LEFT JOIN rooms r ON r.id = COALESCE(a.room_id, b.room_id) \
+                   LEFT JOIN units u ON u.id = COALESCE(a.unit_id, r.unit_id) \
+                   LEFT JOIN poles p ON p.id = u.pole_id \
+                   LEFT JOIN buildings bd ON bd.id = COALESCE(a.building_id, p.building_id) \
+                  WHERE ($1::uuid[] IS NULL \
+                         OR COALESCE(a.unit_id, r.unit_id) = ANY($1) \
+                         OR (a.unit_id IS NULL AND a.bed_id IS NULL)) \
+                  ORDER BY a.kind, a.label",
+            scoped: true,
+            admin: false,
+        },
+        "rentals" => Dataset {
+            headers: &[
+                "asset", "reference", "patient", "unit_code", "room", "state", "lent", "due",
+                "returned", "note",
+            ],
+            sql: "SELECT a.label, p.external_ref, p.first_name || ' ' || p.last_name, \
+                        COALESCE(u.code, ''), COALESCE(r.label, ''), l.state, \
+                        to_char(l.lent_at, 'YYYY-MM-DD HH24:MI'), \
+                        COALESCE(to_char(l.due_at, 'YYYY-MM-DD HH24:MI'), ''), \
+                        COALESCE(to_char(l.returned_at, 'YYYY-MM-DD HH24:MI'), ''), \
+                        COALESCE(l.note, '') \
+                   FROM rental_loans l \
+                   JOIN assets a ON a.id = l.asset_id \
+                   JOIN patients p ON p.id = l.patient_id \
+                   LEFT JOIN units u ON u.id = l.unit_id \
+                   LEFT JOIN rooms r ON r.id = l.room_id \
+                  WHERE ($1::uuid[] IS NULL OR l.unit_id IS NULL OR l.unit_id = ANY($1)) \
+                  ORDER BY l.lent_at DESC",
+            scoped: true,
+            admin: false,
+        },
+        "maintenance_plans" => Dataset {
+            headers: &[
+                "title", "asset_kind", "specific_asset", "interval_days", "last_done", "next_due",
+                "assign_role", "active",
+            ],
+            sql: "SELECT mp.title, mp.asset_kind, COALESCE(a.label, ''), \
+                        mp.interval_days::text, \
+                        COALESCE(to_char(mp.last_done_at, 'YYYY-MM-DD HH24:MI'), ''), \
+                        to_char(mp.next_due_at, 'YYYY-MM-DD HH24:MI'), \
+                        COALESCE(mp.assign_role, ''), \
+                        CASE WHEN mp.is_active THEN 'yes' ELSE 'no' END \
+                   FROM maintenance_plans mp \
+                   LEFT JOIN assets a ON a.id = mp.asset_id \
+                  ORDER BY mp.next_due_at",
+            scoped: false,
+            admin: false,
+        },
+        "vehicles" => Dataset {
+            headers: &["label", "kind", "seats", "active"],
+            sql: "SELECT v.label, v.kind, v.seats::text, \
+                        CASE WHEN v.is_active THEN 'yes' ELSE 'no' END \
+                   FROM vehicles v ORDER BY v.label",
+            scoped: false,
+            admin: false,
+        },
+        "visit_hours" => Dataset {
+            headers: &["unit_code", "unit", "day_of_week", "starts", "ends", "max_visitors"],
+            sql: "SELECT u.code, u.name, h.day_of_week::text, h.starts, h.ends, \
+                        h.max_visitors::text \
+                   FROM visiting_hours h JOIN units u ON u.id = h.unit_id \
+                  WHERE ($1::uuid[] IS NULL OR h.unit_id = ANY($1)) \
+                  ORDER BY u.code, h.day_of_week",
+            scoped: true,
+            admin: false,
+        },
+        // -------------------------------------------------------------------
+        // The registries that had a screen but no way out of it.
+        // -------------------------------------------------------------------
+        "unit_profiles" => Dataset {
+            headers: &[
+                "code", "label_fr", "attrs", "sort_order", "units_using", "active",
+            ],
+            // Only the attributes actually switched on are listed. An export
+            // that spelled out `"quiet": false` for every attribute would read
+            // as an assertion that the profile has opinions it does not have.
+            sql: "SELECT p.code, COALESCE(tr.label, p.code), \
+                        COALESCE(( \
+                            SELECT string_agg(x.key, ',' ORDER BY x.key) \
+                              FROM jsonb_each_text(p.attrs) AS x(key, value) \
+                             WHERE x.value = 'true'), ''), \
+                        p.sort_order::text, \
+                        (SELECT count(*) FROM units uu WHERE uu.profile_code = p.code)::text, \
+                        CASE WHEN p.is_active THEN 'yes' ELSE 'no' END \
+                   FROM unit_profiles p \
+                   LEFT JOIN unit_profile_translations tr \
+                         ON tr.profile_id = p.id AND tr.locale = 'fr' \
+                  ORDER BY p.sort_order, p.code",
+            scoped: false,
+            admin: false,
+        },
+        "placement_policy" => Dataset {
+            headers: &["scope", "unit_code", "unit", "knob", "effective", "source"],
+            // Not a SQL dataset. The bottom layer of the policy is
+            // `defaults()`, a Rust function, and rebuilding it in SQL would
+            // put the same rule in two places. The rows come from
+            // `settings::export_rows`, which walks the same resolver the
+            // screen uses.
+            sql: "",
+            scoped: false,
+            admin: false,
+        },
+        "compat_matrix" => Dataset {
+            headers: &[
+                "unit_code", "unit", "existing_tag", "incoming_tag", "verdict", "reason",
+                "updated_by", "updated",
+            ],
+            sql: "SELECT u.code, u.name, uc.existing_tag, uc.incoming_tag, uc.verdict, \
+                        uc.reason, COALESCE(usr.display_name, ''), \
+                        to_char(uc.updated_at, 'YYYY-MM-DD HH24:MI') \
+                   FROM unit_compatibility uc \
+                   JOIN units u ON u.id = uc.unit_id \
+                   LEFT JOIN users usr ON usr.id = uc.updated_by \
+                  ORDER BY u.code, uc.existing_tag, uc.incoming_tag",
+            scoped: false,
+            admin: false,
+        },
+        "audit_log" => Dataset {
+            headers: &["when", "actor", "action", "entity_type", "entity_id", "detail"],
+            sql: "SELECT to_char(a.created_at, 'YYYY-MM-DD HH24:MI'), \
+                        COALESCE(a.actor_name, ''), a.action, a.entity_type, \
+                        COALESCE(a.entity_id::text, ''), COALESCE(a.detail::text, '') \
+                   FROM audit_log a ORDER BY a.created_at DESC",
+            scoped: false,
+            admin: true,
+        },
+        // -------------------------------------------------------------------
+        // Plan blanc.
+        //
+        // Not unit-scoped, and deliberately so. The screens show the whole
+        // hospital's surge to anyone granted the module, because a crisis does
+        // not respect a ward boundary; an export narrowed to the caller's unit
+        // scope would show less than the screen does, which is the one
+        // inconsistency this file treats as a bug. The boundary on these is
+        // the module grant, enforced by `module_of` below.
+        // -------------------------------------------------------------------
+        "pb_activations" => Dataset {
+            headers: &[
+                "status", "trigger_reason", "triggered_by", "triggered_at", "lifted_by",
+                "lifted_at", "lift_reason", "beds_opened", "recalls",
+            ],
+            sql: "SELECT a.status, a.trigger_reason, COALESCE(tu.display_name, ''), \
+                        to_char(a.triggered_at, 'YYYY-MM-DD HH24:MI'), \
+                        COALESCE(lu.display_name, ''), \
+                        COALESCE(to_char(a.lifted_at, 'YYYY-MM-DD HH24:MI'), ''), \
+                        COALESCE(a.lift_reason, ''), \
+                        (SELECT count(*) FROM pb_opened_beds ob \
+                          WHERE ob.activation_id = a.id)::text, \
+                        (SELECT count(*) FROM pb_recalls r \
+                          WHERE r.activation_id = a.id)::text \
+                   FROM pb_activations a \
+                   LEFT JOIN users tu ON tu.id = a.triggered_by \
+                   LEFT JOIN users lu ON lu.id = a.lifted_by \
+                  ORDER BY a.triggered_at DESC",
+            scoped: false,
+            admin: false,
+        },
+        "pb_beds" => Dataset {
+            headers: &[
+                "activation", "bed", "source", "unit_code", "room", "row_exists", "row_active",
+                "opened", "closed", "closed_as", "note",
+            ],
+            // `row_exists` is reported because a removed surge bed has no row
+            // to join to, and a blank cell would read as missing data rather
+            // than as the bed having been deleted on the lift.
+            sql: "SELECT a.status, ob.bed_label, ob.source, COALESCE(u.code, ''), \
+                        COALESCE(r.label, ''), \
+                        CASE WHEN ob.bed_id IS NULL THEN 'no' ELSE 'yes' END, \
+                        CASE WHEN b.id IS NULL THEN '' \
+                             WHEN b.is_active THEN 'yes' ELSE 'no' END, \
+                        to_char(ob.opened_at, 'YYYY-MM-DD HH24:MI'), \
+                        COALESCE(to_char(ob.closed_at, 'YYYY-MM-DD HH24:MI'), ''), \
+                        COALESCE(ob.closed_as, ''), COALESCE(ob.note, '') \
+                   FROM pb_opened_beds ob \
+                   JOIN pb_activations a ON a.id = ob.activation_id \
+                   LEFT JOIN beds b ON b.id = ob.bed_id \
+                   LEFT JOIN rooms r ON r.id = b.room_id \
+                   LEFT JOIN units u ON u.id = r.unit_id \
+                  ORDER BY a.triggered_at DESC, ob.opened_at",
+            scoped: false,
+            admin: false,
+        },
+        "pb_expansions" => Dataset {
+            headers: &[
+                "activation", "unit_code", "room", "previous_capacity", "raised_to", "restored_at",
+                "restored_capacity",
+            ],
+            sql: "SELECT a.status, u.code, r.label, e.previous_capacity::text, \
+                        e.raised_to::text, \
+                        COALESCE(to_char(e.restored_at, 'YYYY-MM-DD HH24:MI'), ''), \
+                        COALESCE(e.restored_capacity::text, '') \
+                   FROM pb_room_expansions e \
+                   JOIN pb_activations a ON a.id = e.activation_id \
+                   JOIN rooms r ON r.id = e.room_id \
+                   JOIN units u ON u.id = r.unit_id \
+                  ORDER BY a.triggered_at DESC, u.code, r.label",
+            scoped: false,
+            admin: false,
+        },
+        "pb_targets" => Dataset {
+            headers: &[
+                "activation", "unit_code", "unit", "free_beds", "take_beds", "declared_by",
+                "declared_at", "note",
+            ],
+            sql: "SELECT a.status, u.code, u.name, t.free_beds::text, t.take_beds::text, \
+                        COALESCE(d.display_name, ''), \
+                        to_char(t.declared_at, 'YYYY-MM-DD HH24:MI'), COALESCE(t.note, '') \
+                   FROM pb_unit_targets t \
+                   JOIN pb_activations a ON a.id = t.activation_id \
+                   JOIN units u ON u.id = t.unit_id \
+                   LEFT JOIN users d ON d.id = t.declared_by \
+                  ORDER BY a.triggered_at DESC, u.code",
+            scoped: false,
+            admin: false,
+        },
+        "pb_recalls" => Dataset {
+            headers: &[
+                "activation", "name", "role", "contact", "status", "expected_at",
+                "acknowledged_at", "called_by", "note",
+            ],
+            sql: "SELECT a.status, r.full_name, r.role_label, COALESCE(r.contact, ''), \
+                        r.status, \
+                        COALESCE(to_char(r.expected_at, 'YYYY-MM-DD HH24:MI'), ''), \
+                        COALESCE(to_char(r.acknowledged_at, 'YYYY-MM-DD HH24:MI'), ''), \
+                        COALESCE(c.display_name, ''), COALESCE(r.note, '') \
+                   FROM pb_recalls r \
+                   JOIN pb_activations a ON a.id = r.activation_id \
+                   LEFT JOIN users c ON c.id = r.called_by \
+                  ORDER BY a.triggered_at DESC, r.status, r.full_name",
+            scoped: false,
+            admin: false,
+        },
+        "pb_delegations" => Dataset {
+            headers: &[
+                "activation", "from", "to", "scope", "since", "until", "note",
+            ],
+            sql: "SELECT a.status, COALESCE(f.display_name, ''), d.to_name, d.scope, \
+                        to_char(d.since, 'YYYY-MM-DD HH24:MI'), \
+                        COALESCE(to_char(d.until_at, 'YYYY-MM-DD HH24:MI'), ''), \
+                        COALESCE(d.note, '') \
+                   FROM pb_delegations d \
+                   JOIN pb_activations a ON a.id = d.activation_id \
+                   LEFT JOIN users f ON f.id = d.from_user \
+                  ORDER BY a.triggered_at DESC, d.since",
+            scoped: false,
+            admin: false,
+        },
+        "pb_journal" => Dataset {
+            headers: &["activation", "at", "written_by", "text"],
+            sql: "SELECT a.status, to_char(j.entry_at, 'YYYY-MM-DD HH24:MI'), \
+                        COALESCE(w.display_name, ''), j.text \
+                   FROM pb_journal j \
+                   JOIN pb_activations a ON a.id = j.activation_id \
+                   LEFT JOIN users w ON w.id = j.written_by \
+                  ORDER BY a.triggered_at DESC, j.entry_at",
+            scoped: false,
+            admin: false,
+        },
         other => {
             return Err(ApiError::BadRequest(format!(
-                "unknown export `{other}` — try patients, beds, stays, work_orders, turnovers, \
-                 meal_orders, transports, bookings, visits, block_reasons, room_types, \
-                 specialties, providers, service_catalog, menus, users"
+                "unknown export `{other}` — call GET /api/export for the list of datasets \
+                 available to you"
             )))
         }
     })
+}
+
+/// Which picker group a dataset belongs to.
+///
+/// Kept beside the registry rather than as a field on `Dataset` because it is a
+/// presentation concern: nothing in the query path reads it, and a field would
+/// have to be right in thirty-three places where a list of names is right in
+/// one.
+fn group_of(name: &str) -> &'static str {
+    match name {
+        "specialties" | "block_reasons" | "room_types" | "unit_profiles" | "providers"
+        | "service_catalog" | "placement_policy" | "compat_matrix" | "visit_hours" | "vehicles" => {
+            "referentiel"
+        }
+        "users" | "audit_log" => "comptes",
+        n if n.starts_with("pb_") => "plan_blanc",
+        _ => "activite",
+    }
+}
+
+/// The module a dataset belongs to, when the screen that shows it is gated by
+/// a module grant rather than by the unit scope alone.
+///
+/// Without this, `pb_recalls` would be readable by anyone with an account,
+/// while the screen that renders the same rows needs the plan blanc module.
+/// The export may not be wider than the screen.
+fn module_of(name: &str) -> Option<&'static str> {
+    if name.starts_with("pb_") {
+        Some("plan-blanc")
+    } else {
+        None
+    }
+}
+
+/// Every dataset the registry knows about.
+///
+/// A list rather than a discovery mechanism, and paired with a test that
+/// every name in it resolves through [`dataset`]. The alternative is a
+/// `match` arm that exists but is unreachable from the picker (invisible
+/// work), or a name in the picker with no arm behind it (a button that
+/// 400s on click). Both are silent until someone needs them; the test is
+/// not.
+const DATASETS: &[&str] = &[
+    // activity
+    "patients",
+    "beds",
+    "stays",
+    "blocks",
+    "work_orders",
+    "turnovers",
+    "meal_orders",
+    "transports",
+    "bookings",
+    "visits",
+    "assets",
+    "rentals",
+    "maintenance_plans",
+    // referentiels
+    "specialties",
+    "block_reasons",
+    "room_types",
+    "unit_profiles",
+    "providers",
+    "service_catalog",
+    "placement_policy",
+    "compat_matrix",
+    "visit_hours",
+    "vehicles",
+    "menus",
+    // comptes
+    "users",
+    "audit_log",
+    // plan blanc
+    "pb_activations",
+    "pb_beds",
+    "pb_expansions",
+    "pb_targets",
+    "pb_recalls",
+    "pb_delegations",
+    "pb_journal",
+];
+
+#[derive(serde::Serialize)]
+struct DatasetInfo {
+    name: &'static str,
+    /// Picker section: `referentiel`, `activite`, `comptes`, `plan_blanc`.
+    group: &'static str,
+    /// Whether the rows are narrowed to the units this caller can see.
+    scoped: bool,
+    admin: bool,
+    importable: bool,
+    /// How many rows this caller would get.
+    ///
+    /// `null` when the count could not be taken. Reported rather than shown
+    /// as zero: an empty dataset and a broken one are different things to
+    /// the person deciding what to hand over, and a zero that might be a
+    /// failure is worse than no number.
+    count: Option<i64>,
+    /// Why the count failed, when it did. Also the only way a dataset whose
+    /// SQL has gone stale becomes visible without someone clicking it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    error: Option<String>,
+}
+
+/// `GET /api/export` — what this caller may export, with row counts.
+///
+/// The counts are not a convenience. Wrapping each dataset's query in
+/// `count(*)` runs every query in this file on every load of the admin
+/// tab, which is the cheapest available smoke test that a migration did
+/// not orphan a column a dataset reads.
+async fn registry(
+    State(state): State<AppState>,
+    user: AuthUser,
+) -> ApiResult<axum::Json<Vec<DatasetInfo>>> {
+    let visible = visible_units(&user);
+    let mut out = Vec::with_capacity(DATASETS.len());
+
+    for name in DATASETS {
+        let ds = dataset(name)?;
+        if ds.admin && !user.is_admin() {
+            continue;
+        }
+        if let Some(module) = module_of(name) {
+            if !user.has_module(module) {
+                continue;
+            }
+        }
+        let (count, error) = count_rows(&state.pool, name, &ds, visible.as_deref()).await;
+        out.push(DatasetInfo {
+            name,
+            group: group_of(name),
+            scoped: ds.scoped,
+            admin: ds.admin,
+            importable: crate::api::import::IMPORTABLE.contains(name),
+            count,
+            error,
+        });
+    }
+
+    Ok(axum::Json(out))
+}
+
+/// The rows of a dataset for this caller, from whichever producer owns it.
+///
+/// One function rather than two call sites, so the count the registry shows
+/// and the file the export writes cannot end up coming from different places.
+async fn rows_for(
+    name: &str,
+    ds: &Dataset,
+    pool: &PgPool,
+    visible: Option<&[Uuid]>,
+) -> ApiResult<Vec<Vec<String>>> {
+    if ds.sql.is_empty() {
+        // The one dataset whose bottom layer is a Rust function rather than
+        // a query — see `settings::export_rows`.
+        return match name {
+            "placement_policy" => crate::api::settings::export_rows(pool).await,
+            other => Err(ApiError::Internal(format!(
+                "`{other}` has no SQL and no Rust producer"
+            ))),
+        };
+    }
+    if ds.scoped {
+        collect(pool, ds.sql, visible).await
+    } else {
+        collect_unscoped(pool, ds.sql).await
+    }
+}
+
+/// Rows a dataset would render for this scope, best-effort.
+///
+/// Bounded by a timeout because `audit_log` is the one table here that
+/// grows without a bound, and a registry that hangs for ninety seconds on
+/// a year-old deployment reads as a dead server rather than as a big
+/// table. A timeout reports `null`, which the UI shows as unknown.
+///
+/// The `AssertSqlSafe` wrapper is not papering over a hole: the composed
+/// string is a fixed template around `ds.sql`, which is a `&'static str`
+/// written in this file, and the only runtime value — the unit scope — goes
+/// through a bind parameter. Nothing a caller controls reaches the SQL text.
+async fn count_rows(
+    pool: &PgPool,
+    name: &str,
+    ds: &Dataset,
+    scope: Option<&[Uuid]>,
+) -> (Option<i64>, Option<String>) {
+    if ds.sql.is_empty() {
+        // A Rust-produced dataset is counted by generating it. These are
+        // dozens of rows, so the cost is nil and the alternative — a count
+        // that disagrees with the file — is not worth the saving.
+        return match tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            rows_for(name, ds, pool, scope),
+        )
+        .await
+        {
+            Err(_) => (None, Some("timed out".into())),
+            Ok(Err(e)) => (None, Some(format!("{e:?}"))),
+            Ok(Ok(rows)) => (Some(rows.len() as i64), None),
+        };
+    }
+
+    let sql = format!("SELECT count(*) FROM ({}) AS pm_export_rows", ds.sql);
+    let query = if ds.scoped {
+        sqlx::query(sqlx::AssertSqlSafe(sql)).bind(scope.map(|v| v.to_vec()))
+    } else {
+        sqlx::query(sqlx::AssertSqlSafe(sql))
+    };
+
+    match tokio::time::timeout(std::time::Duration::from_secs(5), query.fetch_one(pool)).await {
+        Err(_) => (
+            None,
+            Some("count timed out — the table is too large to count".into()),
+        ),
+        Ok(Err(e)) => (None, Some(e.to_string())),
+        Ok(Ok(row)) => (row.try_get::<i64, _>(0).ok(), None),
+    }
 }
 
 #[derive(serde::Deserialize)]
 struct ExportQuery {
     /// Narrow to one unit on top of what the caller may already see.
     unit: Option<Uuid>,
+    /// Narrow to a set of units, comma-separated.
+    ///
+    /// This exists because the scope control on the screens is not a unit
+    /// picker. `ScopePicker` selects a building or a pôle as readily as a
+    /// unit, and the screen resolves that client-side into a list of unit
+    /// ids. A single `unit=` parameter cannot carry a building, so an
+    /// export from a building-scoped screen would have had to either ignore
+    /// the scope — handing over a wider file than the operator was looking
+    /// at — or pretend the filter did not exist.
+    units: Option<String>,
+}
+
+/// The unit list a `units=` parameter asked for.
+///
+/// Every id must parse. A silently skipped malformed id is a ward missing
+/// from the file with nothing said about it, which is the one outcome this
+/// parameter exists to prevent.
+fn parse_units(raw: &str) -> ApiResult<Vec<Uuid>> {
+    raw.split(',')
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| {
+            Uuid::parse_str(s)
+                .map_err(|_| ApiError::BadRequest(format!("`{s}` in `units` is not a unit id")))
+        })
+        .collect()
 }
 
 async fn export(
@@ -366,22 +917,54 @@ async fn export(
     if ds.admin {
         user.require(Role::Admin)?;
     }
-
-    let mut visible = visible_units(&user);
-    if let Some(one) = q.unit {
+    // The plan blanc screens are behind a module grant; an export of the same
+    // rows cannot be behind less. `visible_units` does not help here — these
+    // datasets are deliberately not unit-scoped, because the crisis they
+    // describe is hospital-wide.
+    if let Some(module) = module_of(&name) {
         ApiError::ensure(
-            visible.as_ref().map(|v| v.contains(&one)).unwrap_or(true),
+            user.has_module(module),
             ApiError::Forbidden,
-            "that unit is outside your scope",
+            format!(
+                "this export belongs to the « {module} » module, which your account is not \
+                 granted"
+            ),
         )?;
-        visible = Some(vec![one]);
     }
 
-    let rows = if ds.scoped {
-        collect(&state.pool, ds.sql, visible.as_deref()).await?
-    } else {
-        collect_unscoped(&state.pool, ds.sql).await?
+    let mut visible = visible_units(&user);
+    // The narrowing is an intersection, and asking for a unit the caller
+    // cannot see is refused rather than dropped. Dropping it would produce a
+    // file that looks like the one that was asked for and is not.
+    let asked: Vec<Uuid> = match (&q.unit, &q.units) {
+        (Some(one), _) => vec![*one],
+        (None, Some(list)) => parse_units(list)?,
+        (None, None) => Vec::new(),
     };
+    if !asked.is_empty() {
+        // Asking to narrow a dataset that has no unit column would otherwise
+        // succeed and return the whole hospital — a file that looks like the
+        // one that was asked for and is not. Refusing is the only honest
+        // answer available.
+        ApiError::ensure(
+            ds.scoped,
+            ApiError::BadRequest,
+            format!("`{name}` is a hospital-wide dataset and cannot be narrowed to a unit"),
+        )?;
+        let outside: Vec<String> = asked
+            .iter()
+            .filter(|u| visible.as_ref().map(|v| !v.contains(u)).unwrap_or(false))
+            .map(|u| u.to_string())
+            .collect();
+        ApiError::ensure(
+            outside.is_empty(),
+            ApiError::Forbidden,
+            format!("these units are outside your scope: {}", outside.join(", ")),
+        )?;
+        visible = Some(asked);
+    }
+
+    let rows = rows_for(&name, &ds, &state.pool, visible.as_deref()).await?;
 
     let body = render(ds.headers, &rows);
     let mut h = axum::http::HeaderMap::new();
@@ -620,4 +1203,170 @@ pub(crate) fn is_valid_code(code: &str) -> bool {
         && code
             .chars()
             .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_')
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Every name the registry advertises must resolve to a real query.
+    ///
+    /// Without this, a typo in `DATASETS` is a button in the admin tab that
+    /// 400s on click, and nothing short of a human pressing it finds out.
+    #[test]
+    fn every_listed_dataset_resolves() {
+        for name in DATASETS {
+            assert!(
+                dataset(name).is_ok(),
+                "`{name}` is listed in DATASETS but dataset() does not know it"
+            );
+        }
+    }
+
+    #[test]
+    fn dataset_list_has_no_duplicates() {
+        let mut seen = std::collections::HashSet::new();
+        for name in DATASETS {
+            assert!(seen.insert(name), "`{name}` appears twice in DATASETS");
+        }
+    }
+
+    /// An importable dataset that is not exportable is a dead end: the admin
+    /// has no way to see what is already there before pushing a file into it.
+    #[test]
+    fn every_importable_dataset_is_also_exportable() {
+        for name in crate::api::import::IMPORTABLE {
+            assert!(
+                DATASETS.contains(name),
+                "`{name}` can be imported but not exported"
+            );
+        }
+    }
+
+    #[test]
+    fn every_dataset_has_a_known_group() {
+        const KNOWN: &[&str] = &["referentiel", "activite", "comptes", "plan_blanc"];
+        for name in DATASETS {
+            assert!(
+                KNOWN.contains(&group_of(name)),
+                "`{name}` maps to the unknown group `{}`",
+                group_of(name)
+            );
+        }
+    }
+
+    /// The plan blanc datasets are not unit-scoped, so the module grant is
+    /// the only thing standing between an account and the recall list. If a
+    /// `pb_` dataset ever stopped mapping to a module, that would be a hole
+    /// this test closes rather than a note someone has to remember.
+    #[test]
+    fn plan_blanc_datasets_are_module_gated() {
+        for name in DATASETS {
+            if name.starts_with("pb_") {
+                assert_eq!(
+                    module_of(name),
+                    Some("plan-blanc"),
+                    "`{name}` looks like a plan blanc dataset but is not gated"
+                );
+                assert!(
+                    !dataset(name).unwrap().scoped,
+                    "`{name}` is hospital-wide by design; scoping it would hide rows the \
+                     crisis screen shows"
+                );
+            } else {
+                assert_eq!(module_of(name), None, "`{name}` is not a module dataset");
+            }
+        }
+    }
+
+    /// The users export is the file that gets emailed. It must not carry
+    /// the columns that would turn a leak into a breach.
+    #[test]
+    fn users_export_omits_credentials() {
+        let ds = dataset("users").unwrap();
+        assert!(ds.admin, "the user list must stay admin-only");
+        for forbidden in ["password", "hash", "failed", "locked", "token"] {
+            for h in ds.headers {
+                assert!(
+                    !h.to_lowercase().contains(forbidden),
+                    "`{h}` should not appear in the users export"
+                );
+            }
+        }
+    }
+
+    /// Every dataset must select exactly as many columns as it declares
+    /// headers, or the rendered CSV shifts one column left from the header
+    /// row and every consumer reads surnames out of the first-name column.
+    #[test]
+    fn header_count_matches_selected_columns() {
+        for name in DATASETS {
+            let ds = dataset(name).unwrap();
+            // The Rust-produced datasets have no SQL to parse; their shape is
+            // fixed by the code that builds the rows.
+            if ds.sql.is_empty() {
+                continue;
+            }
+            let list = select_list(ds.sql);
+
+            let mut depth = 0i32;
+            let mut cols = 1usize;
+            for c in list.chars() {
+                match c {
+                    '(' => depth += 1,
+                    ')' => depth -= 1,
+                    ',' if depth == 0 => cols += 1,
+                    _ => {}
+                }
+            }
+            assert_eq!(
+                cols,
+                ds.headers.len(),
+                "`{name}` declares {} headers but selects {} columns\n  list: {list}",
+                ds.headers.len(),
+                cols
+            );
+        }
+    }
+
+    /// The SELECT list of a dataset query: everything between the leading
+    /// `SELECT` and the *top-level* `FROM`.
+    ///
+    /// Top-level is the whole point. Several datasets carry a correlated
+    /// `(SELECT count(*) FROM bed_blocks ...)` inside their column list, and
+    /// a naive search for `" FROM "` stops inside that subquery — which is
+    /// how this test first reported six declared headers as one column.
+    fn select_list(sql: &str) -> &str {
+        let upper = sql.to_uppercase();
+        let bytes = upper.as_bytes();
+        let mut depth = 0i32;
+        let mut from = None;
+
+        for i in 0..bytes.len() {
+            match bytes[i] {
+                b'(' => depth += 1,
+                b')' => depth -= 1,
+                b'F' if depth == 0 => {
+                    if !upper[i..].starts_with("FROM") {
+                        continue;
+                    }
+                    let before_ok = i == 0 || !bytes[i - 1].is_ascii_alphabetic();
+                    let after = i + 4;
+                    let after_ok = after >= bytes.len() || !bytes[after].is_ascii_alphabetic();
+                    if before_ok && after_ok {
+                        from = Some(i);
+                        break;
+                    }
+                }
+                _ => {}
+            }
+        }
+
+        let from = from.expect("dataset SQL has no top-level FROM");
+        let start = sql[..from]
+            .find("SELECT")
+            .expect("dataset SQL has no SELECT")
+            + "SELECT".len();
+        sql[start..from].trim()
+    }
 }

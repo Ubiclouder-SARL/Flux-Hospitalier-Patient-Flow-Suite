@@ -39,6 +39,7 @@ import { CheckDialog } from '../components/CheckDialog';
 import { FilterBar } from '../components/FilterBar';
 import { MobilityBadge, MobilitySelect } from '../components/MobilitySelect';
 import { ScopePicker, scopeUnitIds } from '../components/ScopePicker';
+import { ExportButton } from '../components/ExportButton';
 import { SummaryStrip } from '../components/SummaryStrip';
 import { inputToIso, zonedInputValue } from '../hospitalTime';
 import { atLeast } from '../roles';
@@ -466,6 +467,7 @@ export function EntriesPage({ boot, user }: Props) {
           if (bedMode === 'manual') void loadManualBeds();
         }}
         busy={busy || manualLoading}
+        actions={<ExportButton dataset="patients" />}
       >
         <ScopePicker boot={boot} value={scope} onChange={setScope} id="ent-scope" />
       </FilterBar>

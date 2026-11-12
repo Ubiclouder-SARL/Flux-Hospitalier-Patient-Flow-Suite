@@ -14,6 +14,7 @@ import { liveMatcher } from '../../modules';
 import { Icon } from '../../components/Icon';
 import type { Bootstrap, VehicleLoad } from '../../types';
 import { FilterBar } from '../../components/FilterBar';
+import { ExportButton } from '../../components/ExportButton';
 import { SummaryStrip } from '../../components/SummaryStrip';
 
 interface Props {
@@ -104,7 +105,10 @@ export function TransportFleetPage({ boot }: Props) {
         <h1>{t('transport.fleet.title')}</h1>
       </div>
 
-      <FilterBar onRefresh={() => void load()} />
+      <FilterBar
+        onRefresh={() => void load()}
+        actions={<ExportButton dataset="vehicles" />}
+      />
 
       {error && <p className="error-text">{error}</p>}
       {note && <p className="save-note">{note}</p>}

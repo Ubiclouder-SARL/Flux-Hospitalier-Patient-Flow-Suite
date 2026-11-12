@@ -96,6 +96,21 @@ export function unitInScope(scope: Scope, unitId: string | null | undefined, boo
   }
 }
 
+/**
+ * The units an export should be narrowed to, given the screen's scope.
+ *
+ * `undefined` means "do not narrow" — the server then applies the caller's
+ * own visible scope, which is right when the screen is showing everything.
+ *
+ * The empty scope deliberately yields `undefined` rather than every unit id:
+ * `scopeUnitIds('')` returns the whole hospital, and sending a few hundred
+ * ids to mean "no filter" would put a ceiling on how big a hospital this
+ * can ever be.
+ */
+export function exportUnits(scope: Scope, boot: Bootstrap): string[] | undefined {
+  return scope ? scopeUnitIds(scope, boot) : undefined;
+}
+
 interface Props {
   boot: Bootstrap;
   value: Scope;

@@ -27,7 +27,8 @@ import { liveMatcher } from '../modules';
 import { useBedIndex } from '../hooks/useBedIndex';
 import { foldQuery } from '../components/StayPicker';
 import { FilterBar } from '../components/FilterBar';
-import { ScopePicker, unitInScope } from '../components/ScopePicker';
+import { ScopePicker, unitInScope, exportUnits } from '../components/ScopePicker';
+import { ExportButton } from '../components/ExportButton';
 import { SummaryStrip } from '../components/SummaryStrip';
 import { inputToIso, zonedInputValue } from '../hospitalTime';
 import type { BlockRow, Bootstrap } from '../types';
@@ -205,7 +206,10 @@ export function BlocksPage({ boot }: Props) {
       </div>
       <p className="muted">{t('blocks.intro')}</p>
 
-      <FilterBar onRefresh={() => void load()}>
+      <FilterBar
+        onRefresh={() => void load()}
+        actions={<ExportButton dataset="blocks" units={exportUnits(scope, boot)} />}
+      >
         <ScopePicker boot={boot} value={scope} onChange={setScope} id="block-scope" />
         <div className="filter-group search-group">
           <label htmlFor="block-q">{t('common.search')}</label>

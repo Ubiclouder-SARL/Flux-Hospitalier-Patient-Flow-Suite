@@ -14,7 +14,8 @@ import { useLive } from '../../hooks/useLive';
 import { liveMatcher } from '../../modules';
 import type { Bootstrap, HkUnitBoard } from '../../types';
 import { FilterBar } from '../../components/FilterBar';
-import { ScopePicker, unitInScope } from '../../components/ScopePicker';
+import { ScopePicker, unitInScope, exportUnits } from '../../components/ScopePicker';
+import { ExportButton } from '../../components/ExportButton';
 import { SummaryStrip } from '../../components/SummaryStrip';
 
 const COLUMNS = [
@@ -88,7 +89,10 @@ export function HkStatusPage({ boot }: Props) {
         </div>
       </div>
 
-      <FilterBar onRefresh={() => void load()}>
+      <FilterBar
+        onRefresh={() => void load()}
+        actions={<ExportButton dataset="turnovers" units={exportUnits(scope, boot)} />}
+      >
         <ScopePicker boot={boot} value={scope} onChange={setScope} id="hks-scope" />
       </FilterBar>
 

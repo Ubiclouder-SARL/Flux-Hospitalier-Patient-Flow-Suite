@@ -64,6 +64,8 @@ import type {
   ProposeResult,
   RequestBreakdown,
   CatalogItem,
+  ExportDataset,
+  ImportReport,
 } from './types';
 
 const TOKEN_KEY = 'pm.token';
@@ -92,8 +94,9 @@ async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
   headers.set('accept', 'application/json');
   // FormData must not be given a content-type: the browser has to write the
   // multipart boundary itself, and overriding it makes the body unreadable
-  // server-side.
-  if (init.body && !(init.body instanceof FormData)) {
+  // server-side. A caller that set a content-type deliberately keeps it —
+  // the CSV import posts `text/csv` and would otherwise be labelled JSON.
+  if (init.body && !(init.body instanceof FormData) && !headers.has('content-type')) {
     headers.set('content-type', 'application/json');
   }
   const token = getToken();
@@ -1007,5 +1010,63 @@ export const api = {
         { method: 'DELETE' },
       ),
     audit: (limit = 100) => request<unknown[]>(`/api/admin/audit?limit=${limit}`),
+  },
+
+  /**
+   * Export and import.
+   *
+   * The download cannot be an `<a href="/api/export/patients">`. An anchor
+   * sends no `authorization` header, so the request arrives anonymous and
+   * comes back 401 — which the browser shows as a broken link, not as a
+   * missing credential. The bytes are pulled with the normal header and
+   * handed to the DOM as an object URL, exactly as `photoBlobUrl` does.
+   */
+  data: {
+    /** What this caller may export, with row counts. */
+    registry: () => request<ExportDataset[]>('/api/export'),
+
+    /**
+     * Pull one dataset and hand back the bytes.
+     *
+     * `units` narrows to a set of units on top of the caller's own scope.
+     * `undefined` means no narrowing: the server applies the caller's
+     * visible units, which is what an unfiltered screen means.
+     */
+    exportBlobUrl: async (dataset: string, units?: string[]): Promise<Blob> => {
+      const res = await fetch(
+        `/api/export/${encodeURIComponent(dataset)}${qs({
+          units: units && units.length > 0 ? units.join(',') : undefined,
+        })}`,
+        { headers: { authorization: `Bearer ${getToken() ?? ''}` } },
+      );
+      if (res.status === 401) {
+        setToken(null);
+        throw new ApiError(401, 'unauthenticated', 'Your session has expired.');
+      }
+      if (!res.ok) {
+        // The body is a JSON error, not a CSV; surface its message rather
+        // than letting the caller download a file full of an error string.
+        let message = `HTTP ${res.status}`;
+        try {
+          const j = JSON.parse(await res.text());
+          message = j?.message ?? message;
+        } catch {
+          /* not JSON — keep the status */
+        }
+        throw new ApiError(res.status, 'export_error', message);
+      }
+      return res.blob();
+    },
+
+    /**
+     * Import a registry CSV. Dry run unless told otherwise, matching the
+     * server's own default: a forgotten parameter must not write.
+     */
+    importCsv: (dataset: string, csv: string, dryRun = true) =>
+      request<ImportReport>(`/api/import/${encodeURIComponent(dataset)}?dry_run=${dryRun}`, {
+        method: 'POST',
+        body: csv,
+        headers: { 'content-type': 'text/csv; charset=utf-8' },
+      }),
   },
 };

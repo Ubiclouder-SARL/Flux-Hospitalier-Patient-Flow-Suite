@@ -17,7 +17,8 @@ import { useLive } from '../../hooks/useLive';
 import { liveMatcher } from '../../modules';
 import { Icon } from '../../components/Icon';
 import { FilterBar } from '../../components/FilterBar';
-import { ScopePicker, unitInScope } from '../../components/ScopePicker';
+import { ScopePicker, unitInScope, exportUnits } from '../../components/ScopePicker';
+import { ExportButton } from '../../components/ExportButton';
 import { SummaryStrip } from '../../components/SummaryStrip';
 import type { Asset, AssetStatus, Bootstrap } from '../../types';
 
@@ -107,7 +108,10 @@ export function AssetRegisterPage({ boot }: Props) {
       {error && <p className="error-text">{error}</p>}
       {savedNote && <p className="save-note">{savedNote}</p>}
 
-      <FilterBar onRefresh={() => void load()}>
+      <FilterBar
+        onRefresh={() => void load()}
+        actions={<ExportButton dataset="assets" units={exportUnits(scope, boot)} />}
+      >
         <div className="filter-group search-group">
           <label htmlFor="asset-q">{t('common.search')}</label>
           <input

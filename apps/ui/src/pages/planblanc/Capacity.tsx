@@ -19,6 +19,7 @@ import { useLive } from '../../hooks/useLive';
 import { liveMatcher } from '../../modules';
 import { PrintButton, printStamp } from '../../print';
 import { FilterBar } from '../../components/FilterBar';
+import { ExportButton } from '../../components/ExportButton';
 import { ScopePicker, unitInScope } from '../../components/ScopePicker';
 import { SummaryStrip } from '../../components/SummaryStrip';
 import type { Bootstrap, CurrentUser, ModuleView, PbActivation, PbCapacity, PbOpenedBedRow } from '../../types';
@@ -170,7 +171,7 @@ export function PbCapacityPage({ boot, user, module }: Props) {
               landscape: true,
               tables: [
                 {
-                  caption: t('pb.capacity.byUnit'),
+                  heading: t('pb.capacity.byUnit'),
                   columns: [
                     t('common.unit'),
                     t('pb.capacity.wardBeds'),
@@ -195,7 +196,7 @@ export function PbCapacityPage({ boot, user, module }: Props) {
                   ]),
                 },
                 {
-                  caption: t('pb.capacity.expansions'),
+                  heading: t('pb.capacity.expansions'),
                   columns: [
                     t('pb.trigger.room'),
                     t('pb.capacity.previous'),
@@ -219,7 +220,7 @@ export function PbCapacityPage({ boot, user, module }: Props) {
         </div>
       </div>
 
-      <FilterBar onRefresh={() => void load()} busy={busy}>
+      <FilterBar onRefresh={() => void load()} busy={busy} actions={<ExportButton dataset="pb_beds" />}>
         <div className="filter-group">
           <label htmlFor="pb-cap-act">{t('pb.capacity.activation')}</label>
           <select id="pb-cap-act" value={activeId} onChange={(e) => setActiveId(e.target.value)}>

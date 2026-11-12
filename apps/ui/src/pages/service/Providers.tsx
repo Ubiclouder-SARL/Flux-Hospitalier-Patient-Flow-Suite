@@ -25,6 +25,7 @@ import { useLive } from '../../hooks/useLive';
 import { liveMatcher } from '../../modules';
 import { FilterBar } from '../../components/FilterBar';
 import { ScopePicker, unitInScope } from '../../components/ScopePicker';
+import { ExportButton } from '../../components/ExportButton';
 import { SummaryStrip } from '../../components/SummaryStrip';
 import type { Bootstrap, CatalogItem, PlanningProvider, ProviderView } from '../../types';
 
@@ -258,7 +259,11 @@ export function ServiceProvidersPage({ boot }: Props) {
         <p className="muted">{t('service.providers.subtitle')}</p>
       </div>
 
-      <FilterBar onRefresh={() => void load()} busy={busy}>
+      <FilterBar
+        onRefresh={() => void load()}
+        busy={busy}
+        actions={<ExportButton dataset="providers" />}
+      >
         <ScopePicker boot={boot} value={scope} onChange={setScope} id="pv-scope" />
         <div className="filter-group search-group">
           <label htmlFor="pv-q">{t('common.search')}</label>

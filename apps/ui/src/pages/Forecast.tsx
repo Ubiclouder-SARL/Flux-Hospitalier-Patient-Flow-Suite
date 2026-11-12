@@ -18,7 +18,8 @@ import { useTranslation } from 'react-i18next';
 import { api } from '../api';
 import type { Bootstrap, ForecastResponse, ForecastUnit } from '../types';
 import { FilterBar } from '../components/FilterBar';
-import { ScopePicker, scopeUnitIds } from '../components/ScopePicker';
+import { ScopePicker, scopeUnitIds, exportUnits } from '../components/ScopePicker';
+import { ExportButton } from '../components/ExportButton';
 
 interface Props {
   boot: Bootstrap;
@@ -117,7 +118,10 @@ export function ForecastPage({ boot }: Props) {
 
       {error && <p className="error-text">{error}</p>}
 
-      <FilterBar onRefresh={() => void load()}>
+      <FilterBar
+        onRefresh={() => void load()}
+        actions={<ExportButton dataset="stays" units={exportUnits(scope, boot)} />}
+      >
         <div className="filter-group">
           <label htmlFor="fc-horizon">{t('forecast.horizon')}</label>
           <select id="fc-horizon" value={days} onChange={(e) => setDays(Number(e.target.value))}>

@@ -11,7 +11,8 @@ import { useTranslation } from 'react-i18next';
 import { api } from '../api';
 import type { AvailabilityResponse, Bootstrap } from '../types';
 import { FilterBar } from '../components/FilterBar';
-import { ScopePicker, scopeUnitIds } from '../components/ScopePicker';
+import { ScopePicker, scopeUnitIds, exportUnits } from '../components/ScopePicker';
+import { ExportButton } from '../components/ExportButton';
 import { inputToIso, zonedInputValue } from '../hospitalTime';
 
 interface Props {
@@ -66,7 +67,10 @@ export function AvailabilityPage({ boot }: Props) {
 
       {error && <p className="error-text">{error}</p>}
 
-      <FilterBar onRefresh={() => void load()}>
+      <FilterBar
+        onRefresh={() => void load()}
+        actions={<ExportButton dataset="beds" units={exportUnits(scope, boot)} />}
+      >
         <div className="filter-group">
           <label htmlFor="av-from">{t('common.from')}</label>
           <input

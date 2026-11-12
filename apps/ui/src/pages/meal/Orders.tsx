@@ -21,7 +21,8 @@ import { MEALS, defaultMeal, hospitalClock } from './shared';
 import type { Bootstrap, Cockpit, Meal, MealMenu, MealOrder, MenuOption, StayView } from '../../types';
 import { FilterBar } from '../../components/FilterBar';
 import { SummaryStrip } from '../../components/SummaryStrip';
-import { ScopePicker, unitInScope } from '../../components/ScopePicker';
+import { ScopePicker, unitInScope, exportUnits } from '../../components/ScopePicker';
+import { ExportButton } from '../../components/ExportButton';
 
 interface Props {
   boot: Bootstrap;
@@ -372,7 +373,10 @@ export function MealOrdersPage({ boot }: Props) {
         <h1>{t('meal.orders.title')}</h1>
       </div>
 
-      <FilterBar onRefresh={() => void load()}>
+      <FilterBar
+        onRefresh={() => void load()}
+        actions={<ExportButton dataset="meal_orders" units={exportUnits(unitFilter, boot)} />}
+      >
         <div className="filter-group">
           <label htmlFor="ord-date">{t('common.date')}</label>
           <input

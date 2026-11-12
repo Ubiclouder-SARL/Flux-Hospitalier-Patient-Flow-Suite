@@ -24,7 +24,8 @@ import { useLive } from '../../hooks/useLive';
 import { liveMatcher } from '../../modules';
 import { Icon } from '../../components/Icon';
 import { FilterBar } from '../../components/FilterBar';
-import { ScopePicker, scopeUnitIds, unitInScope } from '../../components/ScopePicker';
+import { ScopePicker, scopeUnitIds, unitInScope, exportUnits } from '../../components/ScopePicker';
+import { ExportButton } from '../../components/ExportButton';
 import { SummaryStrip } from '../../components/SummaryStrip';
 import type { Asset, Bootstrap, WorkOrder, WorkOrderPhoto, WorkOrderStatus } from '../../types';
 
@@ -413,7 +414,10 @@ export function AssetWorkordersPage({ boot }: Props) {
         )}
       </div>
 
-      <FilterBar onRefresh={() => void load()}>
+      <FilterBar
+        onRefresh={() => void load()}
+        actions={<ExportButton dataset="work_orders" units={exportUnits(unitFilter, boot)} />}
+      >
         <div className="filter-group">
           <label htmlFor="wo-state">{t('common.state')}</label>
           <select id="wo-state" value={statusFilter} onChange={(e) => setStatusFilter(e.target.value)}>

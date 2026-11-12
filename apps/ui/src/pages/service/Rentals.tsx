@@ -26,7 +26,8 @@ import { MobilityBadge } from '../../components/MobilitySelect';
 import { useBedIndex } from '../../hooks/useBedIndex';
 import type { Bootstrap, MobilityLevel, PoolLine, PoolUnit, ServiceLoan, StayView } from '../../types';
 import { FilterBar } from '../../components/FilterBar';
-import { ScopePicker, unitInScope } from '../../components/ScopePicker';
+import { ScopePicker, unitInScope, exportUnits } from '../../components/ScopePicker';
+import { ExportButton } from '../../components/ExportButton';
 import { SummaryStrip } from '../../components/SummaryStrip';
 
 interface Props {
@@ -387,7 +388,10 @@ export function ServiceRentalsPage({ boot }: Props) {
         <h1>{t('service.rentals.title')}</h1>
       </div>
 
-      <FilterBar onRefresh={() => void load()}>
+      <FilterBar
+        onRefresh={() => void load()}
+        actions={<ExportButton dataset="rentals" units={exportUnits(scope, boot)} />}
+      >
         <ScopePicker boot={boot} value={scope} onChange={setScope} id="rnt-scope" />
         <div className="filter-group">
           <label htmlFor="rnt-state">{t('common.state')}</label>

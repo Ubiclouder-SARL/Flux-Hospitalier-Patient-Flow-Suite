@@ -24,7 +24,8 @@ import { useBedIndex } from '../../hooks/useBedIndex';
 import { timeInZone } from '../../hospitalTime';
 import type { Bootstrap, Lobby, StayView, Visit } from '../../types';
 import { FilterBar } from '../../components/FilterBar';
-import { ScopePicker, unitInScope } from '../../components/ScopePicker';
+import { ScopePicker, unitInScope, exportUnits } from '../../components/ScopePicker';
+import { ExportButton } from '../../components/ExportButton';
 import { SummaryStrip } from '../../components/SummaryStrip';
 
 interface Props {
@@ -188,7 +189,10 @@ export function VisitLobbyPage({ boot }: Props) {
         </div>
       </div>
 
-      <FilterBar onRefresh={() => void load()}>
+      <FilterBar
+        onRefresh={() => void load()}
+        actions={<ExportButton dataset="visits" units={exportUnits(unitFilter, boot)} />}
+      >
         <ScopePicker boot={boot} value={unitFilter} onChange={setUnitFilter} id="lob-scope" />
         <div className="filter-group">
           <label htmlFor="lob-departed">{t('visit.lobby.showDeparted')}</label>

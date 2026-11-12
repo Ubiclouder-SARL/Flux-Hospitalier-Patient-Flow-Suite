@@ -18,6 +18,7 @@ import { liveMatcher } from '../../modules';
 import { hospitalClock } from '../../hospitalTime';
 import type { Bootstrap, VisitingHours } from '../../types';
 import { FilterBar } from '../../components/FilterBar';
+import { ExportButton } from '../../components/ExportButton';
 
 interface Props {
   boot: Bootstrap;
@@ -126,7 +127,10 @@ export function VisitHoursPage({ boot }: Props) {
         <h1>{t('visit.hours.title')}</h1>
       </div>
 
-      <FilterBar onRefresh={() => void load()} />
+      <FilterBar
+        onRefresh={() => void load()}
+        actions={<ExportButton dataset="visit_hours" />}
+      />
 
       {error && <p className="error-text">{error}</p>}
       {note && <p className="save-note">{note}</p>}
