@@ -1,0 +1,36 @@
+# Normalise les fins de ligne en LF dans le dépôt.
+#
+# Le développement est sous Windows et le dépôt est déjà intégralement en LF
+# (vérifié : 201/201 fichiers texte). Cette règle empêche un clone sous Windows
+# avec `core.autocrlf=true` de convertir les fichiers en CRLF au checkout et de
+# produire un diff de bruit sur chaque fichier touché.
+* text=auto eol=lf
+
+# Binaires explicites — aucune normalisation, aucune diffusion par diff.
+*.png binary
+*.jpg binary
+*.jpeg binary
+*.gif binary
+*.ico binary
+*.icns binary
+*.webp binary
+*.woff binary
+*.woff2 binary
+*.ttf binary
+*.pdf binary
+*.zip binary
+*.gz binary
+*.exe binary
+*.dll binary
+*.pdb binary
+*.pfx binary
+*.db binary
+*.dump binary
+
+# Aucun export CSV ou JSON n'est versionné : ils sont générés à la demande.
+*.csv export-ignore
+*.dump export-ignore
+
+# Ces chemins sont hors du tarball d'archive source (git archive).
+.github/ export-ignore
+docs/license-analysis.md export-ignore

@@ -1,0 +1,92 @@
+name: Rapport de bug
+description: Un comportement qui n'est pas celui attendu
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: >-
+        **Sécurité ?** N'ouvrez pas d'issue publique — voyez `SECURITY.md`.
+
+
+        Avant de remplir : est-ce que ce comportement contredit une des conventions
+        documentées (`CONTRIBUTING.md` — pas de seconde source de vérité, retirer
+        pas supprimer, export à la portée de l'écran) ? Si oui, précisez laquelle,
+        cela accélère beaucoup le diagnostic.
+
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: Ce qui s'est passé
+      description: Description factuelle, sans interprétation.
+      placeholder: |
+        Le mur d'hygiène affiche 3 chambres en attente sur CAR. En ouvrant la
+        tournée, les 3 lits sont en fait déjà libérés.
+    validations:
+      required: true
+
+  - type: textarea
+    id: expected
+    attributes:
+      label: Ce qui aurait dû se passer
+    validations:
+      required: true
+
+  - type: textarea
+    id: repro
+    attributes:
+      label: Étapes pour reproduire
+      placeholder: |
+        1. En tant que `cleaning`, ouvrir /hygiene/board
+        2. Filtrer sur l'unité CAR
+        3. Compter les chambres affichées
+        4. Comparer avec /api/hygiene/turnovers?unit=...
+    validations:
+      required: true
+
+  - type: dropdown
+    id: area
+    attributes:
+      label: Zone concernée
+      options:
+        - Lits
+        - Repas
+        - Transports
+        - Services
+        - Hygiène
+        - Matériel
+        - Visites
+        - Plan blanc
+        - Administration / politique
+        - Export / import
+        - i18n
+        - Build / packaging
+        - Autre
+    validations:
+      required: true
+
+  - type: input
+    id: version
+    attributes:
+      label: Version
+      description: "`git rev-parse --short HEAD`, ou la version du binaire déployé."
+    validations:
+      required: true
+
+  - type: textarea
+    id: gates
+    attributes:
+      label: Résultat des portes de vérification
+      description: >-
+        Utile si vous proposez un correctif. `cargo test --workspace`,
+        `node scripts/i18n-audit.mjs`, `npx tsc -b --force`.
+      render: shell
+
+  - type: checkboxes
+    id: confirm
+    attributes:
+      label: Confirmations
+      options:
+        - label: Ce n'est pas un problème de sécurité (sinon : `SECURITY.md`)
+          required: true
+        - label: Je n'ai inclus aucune donnée réelle de patient dans ce rapport
+          required: true

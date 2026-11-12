@@ -1,0 +1,96 @@
+name: Demande d'évolution
+description: Une fonction à ajouter ou à faire évoluer
+labels: [enhancement]
+body:
+  - type: markdown
+    attributes:
+      value: >-
+        ## La frontière, d'abord
+
+
+        Ce produit est **strictement non médical**. Aucun diagnostic, aucun soin,
+        aucune constante vitale. La spécialité du service est le seul champ
+        soin-adjacent, et elle sert à ordonner les flux.
+
+
+        Ne sont **pas** acceptés, et ne seront pas implémentés : facturation
+        clinique / GHM-DRG, pharmacie, imagerie, paie et RH, CSSD, maintenance
+        biomédicale, tout ce qui ferait d'un champ logistique un dossier médical.
+
+
+        Si votre demande touche à la santé du patient plutôt qu'au mouvement d'un
+        lit, d'un plateau, d'un véhicule ou d'un visiteur, elle sort du cadre.
+        Mieux vaut le savoir avant d'écrire.
+
+  - type: textarea
+    id: problem
+    attributes:
+      label: Le problème, pas la solution
+      description: >-
+        Quelqu'un, dans un service, ne peut pas faire quelque chose. Racontez ce
+        quelqu'un et ce moment. Une solution proposée sans problème décrit est une
+        solution qu'on ne pourra pas évaluer.
+      placeholder: |
+        Le lundi matin, la coordinatrice appelle six unités pour savoir combien de
+        lits seront libres à 14h. Elle le fait au téléphone parce que l'outil ne
+        le dit pas.
+    validations:
+      required: true
+
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Ce que vous proposez
+      description: >-
+        En une ou deux phrases. Les détails d'implémentation sont les bienvenus
+        mais ne sont pas requis.
+    validations:
+      required: true
+
+  - type: textarea
+    id: boundary
+    attributes:
+      label: Pourquoi cela reste dans le cadre non médical
+      description: >-
+        Si vous ne pouvez pas répondre à cette question, la demande est
+        probablement hors périmètre — et c'est utile de le savoir tout de suite.
+    validations:
+      required: true
+
+  - type: dropdown
+    id: area
+    attributes:
+      label: Zone concernée
+      options:
+        - Lits
+        - Repas
+        - Transports
+        - Services
+        - Hygiène
+        - Matériel
+        - Visites
+        - Plan blanc
+        - Administration / politique
+        - Export / import
+        - Impression
+        - i18n
+        - Build / packaging
+        - Nouvelle module
+    validations:
+      required: true
+
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Solutions de contournement actuelles
+      description: Comment les services s'en passent-ils aujourd'hui ?
+
+  - type: checkboxes
+    id: confirm
+    attributes:
+      label: Confirmations
+      options:
+        - label: Cette évolution reste du côté logistique de la frontière
+          required: true
+        - label: Je n'ai inclus aucune donnée réelle de patient dans cette demande
+          required: true

@@ -1,0 +1,116 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  rust:
+    name: Rust — tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Build
+        run: cargo build --workspace
+
+      - name: Tests (143)
+        run: cargo test --workspace
+
+      # Gating: the tree was reformatted with `cargo fmt --all` in a dedicated
+      # commit, so this check is expected to stay green.
+      - name: Formatting
+        run: cargo fmt --all --check
+
+      - name: Clippy
+        continue-on-error: true
+        run: cargo clippy --workspace --all-targets
+
+  ui:
+    name: Frontend — types and build
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: apps/ui
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: apps/ui/package-lock.json
+
+      - name: Install
+        run: npm ci
+
+      - name: Typecheck
+        run: npx tsc -b --force
+
+      - name: Build
+        run: npx vite build
+
+  i18n:
+    name: i18n — coverage gate
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: apps/ui/package-lock.json
+
+      # The audit script resolves esbuild through apps/ui/package.json in order
+      # to load i18n.ts as data, so the UI dependencies have to be installed
+      # even though this job never builds the UI.
+      - name: Install (esbuild)
+        run: npm ci
+        working-directory: apps/ui
+
+      - name: Audit fr / en / de
+        run: node scripts/i18n-audit.mjs
+
+  licenses:
+    name: Third-party licenses
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - name: Install cargo-license
+        run: cargo install cargo-license
+
+      - name: Inventory
+        run: cargo license > third-party-licenses.txt
+
+      # The tree is currently 100% permissive (MIT / Apache-2.0 / BSD / ISC /
+      # Zlib / Unlicense / BSL / 0BSD / Unicode-3.0). A copyleft component
+      # arriving in the graph is a licensing decision, not a merge detail, so it
+      # fails the build rather than passing quietly. See docs/license-analysis.md.
+      - name: Fail on copyleft dependency
+        run: |
+          if grep -Eq '(AGPL|LGPL|GPL|MPL|EUPL|CPOL|SSPL|Nonstandard)' third-party-licenses.txt; then
+            echo "::error::A copyleft or unlisted license appeared in the dependency graph."
+            grep -Eo '(AGPL|LGPL|GPL|MPL|EUPL|CPOL|SSPL|Nonstandard)[A-Za-z0-9.+-]*' third-party-licenses.txt | sort -u
+            exit 1
+          fi
+          echo "Dependency graph is permissive."
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: third-party-licenses
+          path: third-party-licenses.txt

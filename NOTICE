@@ -1,0 +1,70 @@
+Poinsignon Care — Non Medical Patient Management
+Copyright (c) 2026 ubiclouder
+
+Licensed under the EUPL, version 1.2 (the "Licence").
+See the LICENSE file for the full text, and Article 5 for the attribution,
+copyleft, compatibility and source-provision obligations that apply to any
+distribution or communication of this Work.
+
+This product includes third-party software components whose own license terms
+apply and are listed below. The notices for those components must be preserved in
+any distribution of this product, including compiled binaries.
+
+-----------------------------------------------------------------------------
+ATTRIBUTION NOTICES FOR THIRD-PARTY COMPONENTS
+-----------------------------------------------------------------------------
+
+The authoritative, machine-generated inventory of every dependency and its
+license is produced by CI (see `.github/workflows/ci.yml`, job `licenses`)
+and is regenerated on every push. The summary below is a human-readable
+orientation, not the legal record.
+
+Rust backend (crates/pm-core, crates/pm-server)
+    All direct dependencies are permissively licensed — MIT, Apache-2.0, or a
+    dual MIT/Apache-2.0 grant. This includes axum, tokio, tower-http, sqlx,
+    argon2, sha2, clap, rust-embed, rustls, image, serde, chrono, uuid and
+    thiserror.
+
+    Components requiring a preserved notice:
+
+      Unicode-3.0
+        ~21 transitive crates (Unicode normalisation, case folding, IDNA and
+        related tables) are distributed under the Unicode License Agreement
+        v3. Their license text must accompany any redistribution.
+
+      Unlicense / 0BSD / BSL-1.0 / Zlib / ISC / BSD-2-Clause / BSD-3-Clause
+        A small number of transitive crates fall under these permissive terms.
+        Each requires retention of its copyright notice.
+
+Frontend (apps/ui)
+    React, React DOM, i18next, react-i18next and react-router-dom — MIT.
+    Vite — MIT. TypeScript — Apache-2.0.
+
+    `apps/ui/package-lock.json` is the authoritative list of versions and
+    licenses for the bundled UI.
+
+Desktop shell (apps/desktop)
+    Tauri 2.x — MIT or Apache-2.0. The Tauri runtime additionally bundles the
+    operating system's WebView (WebView2 on Windows, WebKitGTK on Linux), whose
+    own license terms are those of the operating system component and are not
+    redistributed by this project.
+
+-----------------------------------------------------------------------------
+NO COPYPRIGHT DEPENDENCIES
+-----------------------------------------------------------------------------
+
+As measured across the 253 extracted Rust crates and the npm dependency tree,
+this project contains no GPL, LGPL, AGPL or MPL component. The choice of this
+project's own license is therefore not constrained by its dependencies in
+either direction. See `docs/license-analysis.md` for the reasoning.
+
+-----------------------------------------------------------------------------
+HOW TO REGENERATE THIS INVENTORY
+-----------------------------------------------------------------------------
+
+    cargo install cargo-license
+    cargo license --direct > third-party-licenses.txt
+
+For the frontend:
+
+    cd apps/ui && npx license-checker --summary

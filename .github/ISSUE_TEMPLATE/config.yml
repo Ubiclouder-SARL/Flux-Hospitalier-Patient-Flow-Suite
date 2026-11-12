@@ -1,0 +1,7 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Signalement de vulnérabilité de sécurité
+    url: https://github.com/ubiclouder/PatientManagement/blob/main/SECURITY.md
+    about: >-
+      Ne pas ouvrir d'issue publique pour un problème de sécurité.
+      SECURITY.md donne le canal privé de signalement et le modèle de menace.

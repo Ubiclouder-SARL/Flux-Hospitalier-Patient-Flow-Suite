@@ -4,7 +4,7 @@ version = "0.1.0"
 description = "Native Tauri 2 desktop kiosk shell for the Patient Management board."
 edition = "2021"
 authors = ["PatientManagement"]
-license = "MIT"
+license = "EUPL-1.2"
 
 # Standalone workspace root. This crate is deliberately NOT a member of the repo
 # root workspace: the root cross-compiles the Linux/Windows *server* in Docker,
