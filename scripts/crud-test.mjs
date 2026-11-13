@@ -7,11 +7,11 @@
  *   docker exec pm-dev-db psql -U pm -d postgres \
  *     -c "DROP DATABASE IF EXISTS pm_crud_test;" -c "CREATE DATABASE pm_crud_test OWNER pm;"
  *   docker run --rm -v pm-cargo-target:/target pm-builder \
- *     /target/x86_64-unknown-linux-gnu/debug/patient-management \
+ *     /target/x86_64-unknown-linux-gnu/debug/flux-hospitalier \
  *     --database-url postgres://pm:pm-dev@host.docker.internal:5433/pm_crud_test \
  *     seed --demo --force
  *   docker run -d --name pm-crud-test -p 8446:8446 -v pm-cargo-target:/target pm-builder \
- *     /target/x86_64-unknown-linux-gnu/debug/patient-management \
+ *     /target/x86_64-unknown-linux-gnu/debug/flux-hospitalier \
  *     --database-url postgres://pm:pm-dev@host.docker.internal:5433/pm_crud_test \
  *     --bind 0.0.0.0:8446 serve --no-migrate --http
  *   node scripts/crud-test.mjs

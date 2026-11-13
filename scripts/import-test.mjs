@@ -9,11 +9,11 @@
  *   docker exec pm-dev-db psql -U pm -d postgres \
  *     -c "DROP DATABASE IF EXISTS pm_import_test;" -c "CREATE DATABASE pm_import_test OWNER pm;"
  *   docker run --rm -v pm-cargo-target:/target pm-builder \
- *     /target/x86_64-unknown-linux-gnu/debug/patient-management \
+ *     /target/x86_64-unknown-linux-gnu/debug/flux-hospitalier \
  *     --database-url postgres://pm:pm-dev@host.docker.internal:5433/pm_import_test \
  *     seed --demo --force
  *   docker run -d --name pm-import-test -p 8447:8447 -v pm-cargo-target:/target pm-builder \
- *     /target/x86_64-unknown-linux-gnu/debug/patient-management \
+ *     /target/x86_64-unknown-linux-gnu/debug/flux-hospitalier \
  *     --database-url postgres://pm:pm-dev@host.docker.internal:5433/pm_import_test \
  *     --bind 0.0.0.0:8447 serve --no-migrate --http
  *   node scripts/import-test.mjs

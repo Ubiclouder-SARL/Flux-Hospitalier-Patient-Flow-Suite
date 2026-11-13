@@ -7,8 +7,8 @@ import type { Messages } from './fr';
 const es: Messages = {
   translation: {
     app: {
-      title: 'Gestión no médica de pacientes',
-      subtitle: 'Flujo de pacientes — no clínico',
+      title: 'Flux Hospitalier',
+      subtitle: 'Gestión no médica de pacientes',
     },
     nav: {
       cockpit: 'Cockpit',

@@ -6,7 +6,7 @@
 # `openssl s_client` speaking a hand-written request over the TLS channel.
 # Each call is wrapped in `timeout` because s_client can otherwise linger on a
 # keep-alive socket instead of exiting when the response is complete.
-BIN=/target/debug/patient-management
+BIN=/target/debug/flux-hospitalier
 export PM_DATA_DIR=/tmp/pmembed
 rm -rf "$PM_DATA_DIR"
 LOG=/tmp/serve.log
@@ -52,5 +52,5 @@ grep -o '"total":[0-9]*,"free":[0-9]*,"occupied":[0-9]*' /tmp/cockpit | head -1
 
 kill -9 $SRV 2>/dev/null || true
 "$BIN" db stop >/dev/null 2>&1 || true
-pkill -9 -f patient-management 2>/dev/null || true
+pkill -9 -f flux-hospitalier 2>/dev/null || true
 echo "EMBEDDED DEPLOYMENT PROOF PASSED"

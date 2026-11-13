@@ -80,10 +80,10 @@ New-Item -ItemType Directory -Force -Path $outDir | Out-Null
 
 # The build output lives in a Linux-named volume, so copy it out through a
 # container rather than trying to reach into the VM's filesystem from Windows.
-& docker run @common cp /target/x86_64-pc-windows-gnu/release/patient-management.exe /src/release/patient-management.exe
+& docker run @common cp /target/x86_64-pc-windows-gnu/release/flux-hospitalier.exe /src/release/flux-hospitalier.exe
 if ($LASTEXITCODE -ne 0) { Fail 'could not copy the executable out of the build volume' }
 
-$exe = Join-Path $outDir 'patient-management.exe'
+$exe = Join-Path $outDir 'flux-hospitalier.exe'
 if (-not (Test-Path $exe)) { Fail 'the executable did not appear in release\' }
 
 $size = [math]::Round((Get-Item $exe).Length / 1MB, 1)

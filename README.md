@@ -142,13 +142,13 @@ docker run --rm -v "${PWD}:/src" \
 # Schéma + jeu de démonstration
 docker run --rm --add-host=host.docker.internal:host-gateway \
   -v "${PWD}:/src" -v pm-cargo-target:/target -w /src pm-builder \
-  /target/x86_64-unknown-linux-gnu/debug/patient-management \
-  --database-url "postgres://pm:pm-dev@host.docker.internal:5433/patientmgmt" \
+  /target/x86_64-unknown-linux-gnu/debug/flux-hospitalier \
+  --database-url "postgres://pm:pm-dev@host.docker.internal:5433/fluxhospitalier" \
   migrate && \
 docker run --rm --add-host=host.docker.internal:host-gateway \
   -v "${PWD}:/src" -v pm-cargo-target:/target -w /src pm-builder \
-  /target/x86_64-unknown-linux-gnu/debug/patient-management \
-  --database-url "postgres://pm:pm-dev@host.docker.internal:5433/patientmgmt" \
+  /target/x86_64-unknown-linux-gnu/debug/flux-hospitalier \
+  --database-url "postgres://pm:pm-dev@host.docker.internal:5433/fluxhospitalier" \
   seed --demo --force
 ```
 
@@ -162,8 +162,8 @@ viennent de là, rien n'est simulé pour la galerie.
 > déployer une base seedée en démo dans un hôpital. Voir `SECURITY.md`.
 
 ⚠️ `--target x86_64-unknown-linux-gnu` change le chemin de sortie :
-`target/x86_64-unknown-linux-gnu/debug/patient-management`, **pas**
-`target/debug/patient-management`. Lancer le second exécute un binaire périmé.
+`target/x86_64-unknown-linux-gnu/debug/flux-hospitalier`, **pas**
+`target/debug/flux-hospitalier`. Lancer le second exécute un binaire périmé.
 
 ## Organisation
 

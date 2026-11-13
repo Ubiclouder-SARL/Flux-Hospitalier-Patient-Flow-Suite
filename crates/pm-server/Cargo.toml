@@ -6,7 +6,7 @@ license.workspace = true
 description = "LAN server: REST + WebSocket API, auth, persistence, single-executable packaging."
 
 [[bin]]
-name = "patient-management"
+name = "flux-hospitalier"
 path = "src/main.rs"
 
 [dependencies]

@@ -2,7 +2,7 @@
 # Bundled-Postgres lifecycle smoke test, run inside a real postgres:16 image
 # so initdb / pg_ctl / psql are available on PATH.
 set -e
-BIN=/target/debug/patient-management
+BIN=/target/debug/flux-hospitalier
 export PM_DATA_DIR=/tmp/pmdata
 rm -rf "$PM_DATA_DIR"
 
@@ -27,7 +27,7 @@ echo "$URL"
 
 echo "== connect with psql and create a table via the app URL =="
 PW=$(cat "$PM_DATA_DIR/db_password")
-psql "postgres://pm_admin:${PW}@127.0.0.1:15433/patientmgmt" -c "CREATE TABLE smoke_probe(x int); INSERT INTO smoke_probe VALUES (42); SELECT * FROM smoke_probe;"
+psql "postgres://pm_admin:${PW}@127.0.0.1:15433/fluxhospitalier" -c "CREATE TABLE smoke_probe(x int); INSERT INTO smoke_probe VALUES (42); SELECT * FROM smoke_probe;"
 
 echo "== db stop =="
 "$BIN" db stop

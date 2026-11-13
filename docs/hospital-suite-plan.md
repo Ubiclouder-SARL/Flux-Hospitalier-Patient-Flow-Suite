@@ -448,7 +448,7 @@ Deux leçons de sonde, à garder : `select[0]` est le sélecteur d'intervalle du
 
 Le blocage annoncé (« il faut MSVC et une signature, et Smart App Control bloque ») a été vérifié. Il est **moitié faux**, et la moitié fausse est la moitié qui comptait.
 
-**Le build Windows existe déjà et il marche.** `docker/Dockerfile.build` ne cible *pas* `x86_64-unknown-linux-gnu` : il cible **`x86_64-pc-windows-gnu`** avec `gcc-mingw-w64-x86-64-posix` et un override de linker (`docker/cargo.cross.toml`). `release/patient-management.exe` est un binaire Windows natif, produit aujourd'hui, **non signé**, et qui **s'exécute sur une machine où Smart App Control est `On`** (vérifié : `Get-AuthenticodeSignature` → `NotSigned`, `--version` → exit 0).
+**Le build Windows existe déjà et il marche.** `docker/Dockerfile.build` ne cible *pas* `x86_64-unknown-linux-gnu` : il cible **`x86_64-pc-windows-gnu`** avec `gcc-mingw-w64-x86-64-posix` et un override de linker (`docker/cargo.cross.toml`). `release/flux-hospitalier.exe` est un binaire Windows natif, produit aujourd'hui, **non signé**, et qui **s'exécute sur une machine où Smart App Control est `On`** (vérifié : `Get-AuthenticodeSignature` → `NotSigned`, `--version` → exit 0).
 
 Ce qui rend la compilation croisée facile, et pourquoi elle ne se discute pas :
 
@@ -467,7 +467,7 @@ Ce qui rend la compilation croisée facile, et pourquoi elle ne se discute pas :
 .\scripts\build.ps1                                        # UI + exe Windows croisé, dans Docker
 .\scripts\package.ps1 -PostgresBin C:\portable\pgsql\bin   # dossier de déploiement
 # sur le serveur du service :
-patient-management.exe serve --embedded --host wardserver
+flux-hospitalier.exe serve --embedded --host wardserver
 # par client : install-trust.ps1 -Ca ca.pem   (sans admin)
 ```
 

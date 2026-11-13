@@ -14,7 +14,7 @@ apps/ui/dist/
 apps/desktop/dist/
 *.tsbuildinfo
 
-# Built executables. `release/patient-management.exe` is an output, not a
+# Built executables. `release/flux-hospitalier.exe` is an output, not a
 # source; it belongs on a file share or in a release, not in history.
 /release/
 *.exe

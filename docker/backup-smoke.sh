@@ -1,6 +1,6 @@
 #!/bin/sh
 # Backup/restore against the bundled cluster, using the bundled pg_dump/psql.
-BIN=/target/debug/patient-management
+BIN=/target/debug/flux-hospitalier
 
 echo "== init + start + seed cluster 1 =="
 PM_DATA_DIR=/tmp/pmbk "$BIN" db init

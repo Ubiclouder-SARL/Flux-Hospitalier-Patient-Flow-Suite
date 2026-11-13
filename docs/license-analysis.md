@@ -1,4 +1,4 @@
-# Analyse de licence — Poinsignon Care
+# Analyse de licence — Flux Hospitalier
 
 **Résultat : EUPL-1.2 retenue et installée** (`LICENSE`, `Cargo.toml`, `NOTICE`).
 Ce document conserve le raisonnement qui a conduit à ce choix.

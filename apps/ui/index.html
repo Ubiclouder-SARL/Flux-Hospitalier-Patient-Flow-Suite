@@ -3,7 +3,17 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>Gestion non médicale des patients</title>
+    <!-- Static shell values. i18n overwrites <title> on init and on every
+         language change, so what is written here is only what a browser sees
+         before the bundle runs, and what a crawler or a bookmark service sees
+         without executing JavaScript. French, because that is the default
+         locale. -->
+    <title>Flux Hospitalier — Gestion non médicale des patients</title>
+    <meta
+      name="description"
+      content="Flux Hospitalier — gestion non médicale des patients et des flux de lits en établissement de santé. Cockpit, admissions, blocages, ménage, plan blanc. Aucun donnée clinique, aucun dispositif médical."
+    />
+    <meta name="application-name" content="Flux Hospitalier" />
   </head>
   <body>
     <div id="root"></div>

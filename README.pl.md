@@ -145,13 +145,13 @@ docker run --rm -v "${PWD}:/src" \
 # Schemat + zestaw demonstracyjny
 docker run --rm --add-host=host.docker.internal:host-gateway \
   -v "${PWD}:/src" -v pm-cargo-target:/target -w /src pm-builder \
-  /target/x86_64-unknown-linux-gnu/debug/patient-management \
-  --database-url "postgres://pm:pm-dev@host.docker.internal:5433/patientmgmt" \
+  /target/x86_64-unknown-linux-gnu/debug/flux-hospitalier \
+  --database-url "postgres://pm:pm-dev@host.docker.internal:5433/fluxhospitalier" \
   migrate && \
 docker run --rm --add-host=host.docker.internal:host-gateway \
   -v "${PWD}:/src" -v pm-cargo-target:/target -w /src pm-builder \
-  /target/x86_64-unknown-linux-gnu/debug/patient-management \
-  --database-url "postgres://pm:pm-dev@host.docker.internal:5433/patientmgmt" \
+  /target/x86_64-unknown-linux-gnu/debug/flux-hospitalier \
+  --database-url "postgres://pm:pm-dev@host.docker.internal:5433/fluxhospitalier" \
   seed --demo --force
 ```
 
@@ -165,8 +165,8 @@ pochodzą stamtąd, nic nie jest symulowane na potrzeby galerii.
 > Nigdy nie wdrażaj bazy z danymi demo w szpitalu. Zobacz `SECURITY.md`.
 
 ⚠️ `--target x86_64-unknown-linux-gnu` zmienia ścieżkę wyjściową:
-`target/x86_64-unknown-linux-gnu/debug/patient-management`, **nie**
-`target/debug/patient-management`. Uruchomienie tej drugiej to uruchomienie
+`target/x86_64-unknown-linux-gnu/debug/flux-hospitalier`, **nie**
+`target/debug/flux-hospitalier`. Uruchomienie tej drugiej to uruchomienie
 przestarzałego pliku binarnego.
 
 ## Organizacja

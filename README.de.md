@@ -145,13 +145,13 @@ docker run --rm -v "${PWD}:/src" \
 # Schema + Demo-Datensatz
 docker run --rm --add-host=host.docker.internal:host-gateway \
   -v "${PWD}:/src" -v pm-cargo-target:/target -w /src pm-builder \
-  /target/x86_64-unknown-linux-gnu/debug/patient-management \
-  --database-url "postgres://pm:pm-dev@host.docker.internal:5433/patientmgmt" \
+  /target/x86_64-unknown-linux-gnu/debug/flux-hospitalier \
+  --database-url "postgres://pm:pm-dev@host.docker.internal:5433/fluxhospitalier" \
   migrate && \
 docker run --rm --add-host=host.docker.internal:host-gateway \
   -v "${PWD}:/src" -v pm-cargo-target:/target -w /src pm-builder \
-  /target/x86_64-unknown-linux-gnu/debug/patient-management \
-  --database-url "postgres://pm:pm-dev@host.docker.internal:5433/patientmgmt" \
+  /target/x86_64-unknown-linux-gnu/debug/flux-hospitalier \
+  --database-url "postgres://pm:pm-dev@host.docker.internal:5433/fluxhospitalier" \
   seed --demo --force
 ```
 
@@ -166,8 +166,8 @@ Screenshots oben stammen daher, nichts ist für die Galerie simuliert.
 > `SECURITY.md`.
 
 ⚠️ `--target x86_64-unknown-linux-gnu` ändert den Ausgabepfad:
-`target/x86_64-unknown-linux-gnu/debug/patient-management`, **nicht**
-`target/debug/patient-management`. Wer das zweite startet, führt ein veraltetes
+`target/x86_64-unknown-linux-gnu/debug/flux-hospitalier`, **nicht**
+`target/debug/flux-hospitalier`. Wer das zweite startet, führt ein veraltetes
 Binary aus.
 
 ## Organisation

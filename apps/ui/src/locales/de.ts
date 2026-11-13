@@ -7,8 +7,8 @@ import type { Messages } from './fr';
 const de: Messages = {
   translation: {
     app: {
-      title: 'Nicht-klinisches Patientenmanagement',
-      subtitle: 'Patientenfluss — nicht medizinisch',
+      title: 'Flux Hospitalier',
+      subtitle: 'Nicht-klinisches Patientenmanagement',
     },
     nav: {
       cockpit: 'Cockpit',

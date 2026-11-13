@@ -145,13 +145,13 @@ docker run --rm -v "${PWD}:/src" \
 # Schema + dataset dimostrativo
 docker run --rm --add-host=host.docker.internal:host-gateway \
   -v "${PWD}:/src" -v pm-cargo-target:/target -w /src pm-builder \
-  /target/x86_64-unknown-linux-gnu/debug/patient-management \
-  --database-url "postgres://pm:pm-dev@host.docker.internal:5433/patientmgmt" \
+  /target/x86_64-unknown-linux-gnu/debug/flux-hospitalier \
+  --database-url "postgres://pm:pm-dev@host.docker.internal:5433/fluxhospitalier" \
   migrate && \
 docker run --rm --add-host=host.docker.internal:host-gateway \
   -v "${PWD}:/src" -v pm-cargo-target:/target -w /src pm-builder \
-  /target/x86_64-unknown-linux-gnu/debug/patient-management \
-  --database-url "postgres://pm:pm-dev@host.docker.internal:5433/patientmgmt" \
+  /target/x86_64-unknown-linux-gnu/debug/flux-hospitalier \
+  --database-url "postgres://pm:pm-dev@host.docker.internal:5433/fluxhospitalier" \
   seed --demo --force
 ```
 
@@ -165,8 +165,8 @@ vengono da lì, nulla è simulato per la galleria.
 > in ospedale un database popolato in demo. Vedi `SECURITY.md`.
 
 ⚠️ `--target x86_64-unknown-linux-gnu` cambia il percorso di output:
-`target/x86_64-unknown-linux-gnu/debug/patient-management`, **non**
-`target/debug/patient-management`. Lanciare il secondo significa eseguire un
+`target/x86_64-unknown-linux-gnu/debug/flux-hospitalier`, **non**
+`target/debug/flux-hospitalier`. Lanciare il secondo significa eseguire un
 file obsoleto.
 
 ## Organizzazione

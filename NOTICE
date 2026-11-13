@@ -1,4 +1,4 @@
-Poinsignon Care — Non Medical Patient Management
+Flux Hospitalier — Patient Flow Suite
 Copyright (c) 2026 ubiclouder
 
 Licensed under the EUPL, version 1.2 (the "Licence").
@@ -50,7 +50,7 @@ Desktop shell (apps/desktop)
     redistributed by this project.
 
 -----------------------------------------------------------------------------
-NO COPYPRIGHT DEPENDENCIES
+NO COPYLEFT DEPENDENCIES
 -----------------------------------------------------------------------------
 
 As measured across the 253 extracted Rust crates and the npm dependency tree,

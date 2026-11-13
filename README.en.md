@@ -132,13 +132,13 @@ docker run --rm -v "${PWD}:/src" \
 # Schema + demo dataset
 docker run --rm --add-host=host.docker.internal:host-gateway \
   -v "${PWD}:/src" -v pm-cargo-target:/target -w /src pm-builder \
-  /target/x86_64-unknown-linux-gnu/debug/patient-management \
-  --database-url "postgres://pm:pm-dev@host.docker.internal:5433/patientmgmt" \
+  /target/x86_64-unknown-linux-gnu/debug/flux-hospitalier \
+  --database-url "postgres://pm:pm-dev@host.docker.internal:5433/fluxhospitalier" \
   migrate && \
 docker run --rm --add-host=host.docker.internal:host-gateway \
   -v "${PWD}:/src" -v pm-cargo-target:/target -w /src pm-builder \
-  /target/x86_64-unknown-linux-gnu/debug/patient-management \
-  --database-url "postgres://pm:pm-dev@host.docker.internal:5433/patientmgmt" \
+  /target/x86_64-unknown-linux-gnu/debug/flux-hospitalier \
+  --database-url "postgres://pm:pm-dev@host.docker.internal:5433/fluxhospitalier" \
   seed --demo --force
 ```
 
@@ -152,8 +152,8 @@ is staged for the gallery.
 > database in a hospital. See `SECURITY.md`.
 
 ⚠️ `--target x86_64-unknown-linux-gnu` changes the output path:
-`target/x86_64-unknown-linux-gnu/debug/patient-management`, **not**
-`target/debug/patient-management`. Running the second one runs a stale binary.
+`target/x86_64-unknown-linux-gnu/debug/flux-hospitalier`, **not**
+`target/debug/flux-hospitalier`. Running the second one runs a stale binary.
 
 ## Layout
 

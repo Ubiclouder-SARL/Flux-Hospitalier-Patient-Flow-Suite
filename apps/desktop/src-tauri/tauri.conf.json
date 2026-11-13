@@ -1,8 +1,8 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "Patient Management Kiosk",
+  "productName": "Flux Hospitalier Kiosk",
   "version": "0.1.0",
-  "identifier": "app.patientmgmt.kiosk",
+  "identifier": "com.ubiclouder.fluxhospitalier.kiosk",
   "build": {
     "frontendDist": "../dist"
   },

@@ -7,8 +7,8 @@ import type { Messages } from './fr';
 const pl: Messages = {
   translation: {
     app: {
-      title: 'Pozamedyczna obsługa pacjentów',
-      subtitle: 'Obieg pacjentów — poza medycznym',
+      title: 'Flux Hospitalier',
+      subtitle: 'Pozamedyczna obsługa pacjentów',
     },
     nav: {
       cockpit: 'Kokpit',

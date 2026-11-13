@@ -2,7 +2,7 @@
 
 ## Ce que ce produit n'est pas
 
-**Poinsignon Care n'est pas un dispositif médical.** La frontière est produit, pas
+**Flux Hospitalier n'est pas un dispositif médical.** La frontière est produit, pas
 cosmétique : aucun diagnostic, aucun soin, aucune constante vitale. Le champ le
 plus proche des soins est la spécialité du service, et il sert à ordonner les
 flux logistiques, pas à traiter des patients.
@@ -17,7 +17,7 @@ données personnelles de santé *par proximité*, pas par contenu.
 
 **Ne pas ouvrir d'issue publique pour un problème de sécurité.**
 
-- Écrivez à **info@ubiclouder.com** en précisant « Poinsignon Care » en objet.
+- Écrivez à **info@ubiclouder.com** en précisant « Flux Hospitalier » en objet.
 - Si vous ne pouvez pas atteindre cette adresse, ouvrez une issue intitulée
   uniquement `Security contact` et demandez un canal privé — ne décrivez pas la
   faille dans le corps ni dans les commentaires.

@@ -3,21 +3,21 @@
 # build is never touched.
 set -e
 mkdir -p /tmp/pmtest/update
-cp /target/debug/patient-management /tmp/pmtest/patient-management
-printf 'FAKE-NEW-BUILD-9999' > /tmp/pmtest/update/patient-management
+cp /target/debug/flux-hospitalier /tmp/pmtest/flux-hospitalier
+printf 'FAKE-NEW-BUILD-9999' > /tmp/pmtest/update/flux-hospitalier
 export PM_DATA_DIR=/tmp/pmtest
 
 echo "== check (expect staged + differs) =="
-/tmp/pmtest/patient-management update check
+/tmp/pmtest/flux-hospitalier update check
 
 echo "== apply =="
-/tmp/pmtest/patient-management update apply
+/tmp/pmtest/flux-hospitalier update apply
 
 echo "== after apply =="
-echo "current exe is now: $(cat /tmp/pmtest/patient-management)"
-if [ -f /tmp/pmtest/patient-management.old ]; then
+echo "current exe is now: $(cat /tmp/pmtest/flux-hospitalier)"
+if [ -f /tmp/pmtest/flux-hospitalier.old ]; then
   echo "rollback .old exists: yes"
-  echo "rollback .old starts with: $(head -c2 /tmp/pmtest/patient-management.old)"
+  echo "rollback .old starts with: $(head -c2 /tmp/pmtest/flux-hospitalier.old)"
 else
   echo "rollback .old exists: NO"
 fi

@@ -143,13 +143,13 @@ docker run --rm -v "${PWD}:/src" \
 # Schema + demodataset
 docker run --rm --add-host=host.docker.internal:host-gateway \
   -v "${PWD}:/src" -v pm-cargo-target:/target -w /src pm-builder \
-  /target/x86_64-unknown-linux-gnu/debug/patient-management \
-  --database-url "postgres://pm:pm-dev@host.docker.internal:5433/patientmgmt" \
+  /target/x86_64-unknown-linux-gnu/debug/flux-hospitalier \
+  --database-url "postgres://pm:pm-dev@host.docker.internal:5433/fluxhospitalier" \
   migrate && \
 docker run --rm --add-host=host.docker.internal:host-gateway \
   -v "${PWD}:/src" -v pm-cargo-target:/target -w /src pm-builder \
-  /target/x86_64-unknown-linux-gnu/debug/patient-management \
-  --database-url "postgres://pm:pm-dev@host.docker.internal:5433/patientmgmt" \
+  /target/x86_64-unknown-linux-gnu/debug/flux-hospitalier \
+  --database-url "postgres://pm:pm-dev@host.docker.internal:5433/fluxhospitalier" \
   seed --demo --force
 ```
 
@@ -163,8 +163,8 @@ daarvandaan, er wordt niets gesimuleerd voor de galerij.
 > demo-geseede database in een ziekenhuis. Zie `SECURITY.md`.
 
 ⚠️ `--target x86_64-unknown-linux-gnu` verandert het uitvoerpad:
-`target/x86_64-unknown-linux-gnu/debug/patient-management`, **niet**
-`target/debug/patient-management`. Wie de tweede start, draait een verouderde
+`target/x86_64-unknown-linux-gnu/debug/flux-hospitalier`, **niet**
+`target/debug/flux-hospitalier`. Wie de tweede start, draait een verouderde
 binary.
 
 ## Indeling

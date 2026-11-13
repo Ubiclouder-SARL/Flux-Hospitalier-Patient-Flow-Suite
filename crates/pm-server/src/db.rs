@@ -69,7 +69,7 @@ impl DbLayout {
             port: config.pg_port,
             superuser: "pm_admin".to_string(),
             password: config.pg_password(),
-            database: "patientmgmt".to_string(),
+            database: "fluxhospitalier".to_string(),
         }
     }
 

@@ -78,7 +78,11 @@ void i18n.use(initReactI18next).init({
 const applyDocumentLanguage = (lng: string) => {
   const code = lng.split('-')[0];
   document.documentElement.lang = code;
-  document.title = i18n.t('app.title');
+  // Brand plus descriptor, not the brand alone. A ward admin keeps several of
+  // these tabs open beside their own tools; "Flux Hospitalier" on its own says
+  // nothing about which of their systems it is, and the descriptor is what
+  // carries that. Mirrors the static <title> in index.html.
+  document.title = `${i18n.t('app.title')} — ${i18n.t('app.subtitle')}`;
 };
 applyDocumentLanguage(i18n.resolvedLanguage || i18n.language);
 i18n.on('languageChanged', applyDocumentLanguage);

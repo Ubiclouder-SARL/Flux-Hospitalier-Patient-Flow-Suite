@@ -6,7 +6,7 @@
     Produces a single folder you can copy to a ward server:
 
         release/
-          patient-management.exe      the server (REST + WebSocket + embedded UI)
+          flux-hospitalier.exe      the server (REST + WebSocket + embedded UI)
           runtime/postgres/bin/       a portable PostgreSQL 16 (see -PostgresBin)
           install-trust.ps1         run on each client to trust the internal CA
           update/                   drop a new exe here for an offline update
@@ -40,7 +40,7 @@ $PSNativeCommandUseErrorActionPreference = $false
 $root = Split-Path -Parent $PSScriptRoot
 Set-Location $root
 
-$exeSrc = "target\x86_64-pc-windows-gnu\release\patient-management.exe"
+$exeSrc = "target\x86_64-pc-windows-gnu\release\flux-hospitalier.exe"
 
 if (-not (Test-Path $PostgresBin)) {
     Write-Error "Postgres bin directory not found: $PostgresBin"
@@ -64,7 +64,7 @@ if (-not $SkipExe) {
         exit 1
     }
     Write-Host "    copying server exe"
-    Copy-Item $exeSrc (Join-Path $OutDir "patient-management.exe") -Force
+    Copy-Item $exeSrc (Join-Path $OutDir "flux-hospitalier.exe") -Force
 }
 
 Write-Host "    copying portable PostgreSQL (this can take a moment)"
@@ -103,7 +103,7 @@ PATIENT MANAGEMENT - WARD DEPLOYMENT
 This folder is the whole system. Copy it to the ward server and run it.
 
 START THE SERVER
-  patient-management.exe serve --embedded --host <lan-hostname-or-ip>
+  flux-hospitalier.exe serve --embedded --host <lan-hostname-or-ip>
 
   --embedded  starts the bundled PostgreSQL (initialises it on first run),
               runs migrations, and serves the app over HTTPS.
@@ -127,18 +127,18 @@ FIRST LOGIN
   immediately. For a clean install, create an admin via the documented flow.
 
 BACKUP
-  patient-management.exe backup
+  flux-hospitalier.exe backup
   Writes a dated .sql dump into backups\. The bundled pg_dump is used, so no
   extra install is needed. Schedule this nightly.
 
 RESTORE
-  patient-management.exe restore --file backups\<dump>.sql --yes
+  flux-hospitalier.exe restore --file backups\<dump>.sql --yes
 
 UPDATE (offline)
-  1. Copy the new patient-management.exe into the update\ folder here.
+  1. Copy the new flux-hospitalier.exe into the update\ folder here.
   2. The running server notices and says so at startup.
-  3. When convenient:  patient-management.exe update apply
-  4. Restart. The previous exe is kept as patient-management.exe.old (rollback).
+  3. When convenient:  flux-hospitalier.exe update apply
+  4. Restart. The previous exe is kept as flux-hospitalier.exe.old (rollback).
 
 STOPPING
   Ctrl+C in the console, or the service wrapper's stop. The database shuts down
@@ -153,4 +153,4 @@ Set-Content -Path (Join-Path $OutDir "README.txt") -Value $readme -Encoding UTF8
 
 Write-Host ""
 Write-Host "Packaged to: $((Resolve-Path $OutDir).Path)"
-Write-Host "  patient-management.exe  runtime\postgres\bin  install-trust.ps1  update\  README.txt"
+Write-Host "  flux-hospitalier.exe  runtime\postgres\bin  install-trust.ps1  update\  README.txt"

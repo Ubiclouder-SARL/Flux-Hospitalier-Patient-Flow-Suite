@@ -38,7 +38,7 @@ function Fail($msg) { Write-Host "!! $msg" -ForegroundColor Red; exit 1 }
 
 $dbName = 'pm_crud_test'
 $dbUrl = "postgres://pm:pm-dev@host.docker.internal:5433/$dbName"
-$bin = '/target/x86_64-unknown-linux-gnu/debug/patient-management'
+$bin = '/target/x86_64-unknown-linux-gnu/debug/flux-hospitalier'
 $ctr = 'pm-crud-test'
 
 function Down {

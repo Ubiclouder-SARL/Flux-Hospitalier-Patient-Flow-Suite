@@ -33,7 +33,7 @@ use crate::state::AppState;
 
 #[derive(Parser)]
 #[command(
-    name = "patient-management",
+    name = "flux-hospitalier",
     about = "Non-medical patient and bed flow manager",
     version = pm_core::VERSION
 )]
@@ -179,7 +179,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     match cli.command {
         Command::Version => {
-            println!("patient-management {}", pm_core::VERSION);
+            println!("flux-hospitalier {}", pm_core::VERSION);
             Ok(())
         }
         Command::Ca { action } => {
@@ -247,7 +247,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 let stamp = chrono::Utc::now().format("%Y%m%d-%H%M%S");
                 config
                     .backups_dir()
-                    .join(format!("patientmgmt-{stamp}.sql"))
+                    .join(format!("fluxhospitalier-{stamp}.sql"))
             });
             backup(&config, &dest).await?;
             println!("backup written to {}", dest.display());

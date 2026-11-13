@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use serde::Deserialize;
 
 pub const DEFAULT_BIND: &str = "0.0.0.0:8443";
-pub const DEFAULT_DATABASE_URL: &str = "postgres://pm:pm-dev@localhost:5433/patientmgmt";
+pub const DEFAULT_DATABASE_URL: &str = "postgres://pm:pm-dev@localhost:5433/fluxhospitalier";
 
 #[derive(Debug, Clone)]
 pub struct Config {
@@ -213,7 +213,7 @@ fn toml_like(text: &str) -> Option<FileConfig> {
 pub fn write_default_config(path: &Path) -> std::io::Result<()> {
     let body = "# Patient Management server configuration\n\
                # All keys are optional; these are the defaults.\n\
-               database_url = \"postgres://pm:pm-dev@localhost:5433/patientmgmt\"\n\
+               database_url = \"postgres://pm:pm-dev@localhost:5433/fluxhospitalier\"\n\
                bind_addr = \"0.0.0.0:8443\"\n\
                session_ttl_hours = 12\n\
                max_failed_logins = 8\n\

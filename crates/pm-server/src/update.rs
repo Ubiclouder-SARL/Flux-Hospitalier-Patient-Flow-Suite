@@ -2,7 +2,7 @@
 //!
 //! The ward server is air-gapped: it will not phone home for a new build. So an
 //! update arrives the way everything else here does — someone drops a file in a
-//! folder. The operator copies a fresh `patient-management.exe` into
+//! folder. The operator copies a fresh `flux-hospitalier.exe` into
 //! `<data_dir>/update/`, the running server notices and says so, and the swap
 //! happens on the operator's terms, not mid-shift.
 //!
@@ -40,7 +40,7 @@ pub struct UpdateStatus {
 /// The staged binary's path for this platform.
 pub fn staged_path(data_dir: &Path) -> PathBuf {
     data_dir.join("update").join(format!(
-        "patient-management{}",
+        "flux-hospitalier{}",
         std::env::consts::EXE_SUFFIX
     ))
 }

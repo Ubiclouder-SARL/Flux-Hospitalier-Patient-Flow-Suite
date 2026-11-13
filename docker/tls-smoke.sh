@@ -2,8 +2,8 @@
 # End-to-end TLS smoke test for the native (linux) build.
 # Starts the server with TLS against the dev DB, then verifies the chain.
 set -e
-BIN=/target/debug/patient-management
-DB="postgres://pm:pm-dev@host.docker.internal:5433/patientmgmt"
+BIN=/target/debug/flux-hospitalier
+DB="postgres://pm:pm-dev@host.docker.internal:5433/fluxhospitalier"
 
 cd /target/debug
 

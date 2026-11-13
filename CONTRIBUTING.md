@@ -35,8 +35,8 @@ docker run --rm -v "${PWD}:/src" `
 ```
 
 ⚠️ `--target x86_64-unknown-linux-gnu` **change le chemin de sortie** :
-`target/x86_64-unknown-linux-gnu/debug/patient-management`, et **non**
-`target/debug/patient-management`. Lancer le second exécute un binaire périmé
+`target/x86_64-unknown-linux-gnu/debug/flux-hospitalier`, et **non**
+`target/debug/flux-hospitalier`. Lancer le second exécute un binaire périmé
 sans aucun message.
 
 Si le bundle front change mais que le back ne s'est pas recompilé, forcer :

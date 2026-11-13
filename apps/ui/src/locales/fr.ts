@@ -10,8 +10,8 @@
 const fr = {
   translation: {
     app: {
-      title: 'Gestion non médicale des patients',
-      subtitle: 'Flux patients — hors médical',
+      title: 'Flux Hospitalier',
+      subtitle: 'Gestion non médicale des patients',
     },
     nav: {
       cockpit: 'Cockpit',
