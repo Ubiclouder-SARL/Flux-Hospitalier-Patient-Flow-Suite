@@ -12,7 +12,7 @@ transportes, servicios, higiene, equipamiento, visitas y plan blanc — un solo
 binario en el servidor del servicio.*
 
 ![licencia EUPL-1.2](https://img.shields.io/badge/licencia-EUPL--1.2-blue)
-![CI](https://github.com/Ubiclouder-SARL/Flux-Hospitalier---Patient-Flow-Suite/actions/workflows/ci.yml/badge.svg)
+![CI](https://github.com/Ubiclouder-SARL/Flux-Hospitalier-Patient-Flow-Suite/actions/workflows/ci.yml/badge.svg)
 ![locales](https://img.shields.io/badge/locales-fr%20en%20de%20es%20it%20nl%20pl-blue)
 ![dependencias](https://img.shields.io/badge/dependencias-100%25%20permisivas-green)
 ![telemetría](https://img.shields.io/badge/telemetr%C3%ADa-ninguna-green)
@@ -226,7 +226,7 @@ modificando el núcleo: esa es la prueba de aceptación de que la plataforma cum
 lo que promete. Las convenciones de código, los gates y el porqué de cada uno están
 en [`CONTRIBUTING.md`](CONTRIBUTING.md).
 
-- Idea, pregunta, bug: abra un [issue](https://github.com/Ubiclouder-SARL/Flux-Hospitalier---Patient-Flow-Suite/issues)
+- Idea, pregunta, bug: abra un [issue](https://github.com/Ubiclouder-SARL/Flux-Hospitalier-Patient-Flow-Suite/issues)
 - Seguridad: **`info@ubiclouder.com`**, ver [`SECURITY.md`](SECURITY.md)
 
 ## El software es libre. Mantenerlo en producción cuesta.

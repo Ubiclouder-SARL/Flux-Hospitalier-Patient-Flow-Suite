@@ -11,7 +11,7 @@ transports, services, hygiène, matériel, visites et plan blanc — un seul bin
 sur le serveur du service.*
 
 ![EUPL-1.2 licence](https://img.shields.io/badge/license-EUPL--1.2-blue)
-![CI](https://github.com/Ubiclouder-SARL/Flux-Hospitalier---Patient-Flow-Suite/actions/workflows/ci.yml/badge.svg)
+![CI](https://github.com/Ubiclouder-SARL/Flux-Hospitalier-Patient-Flow-Suite/actions/workflows/ci.yml/badge.svg)
 ![locales](https://img.shields.io/badge/locales-fr%20en%20de%20es%20it%20nl%20pl-blue)
 ![dependencies](https://img.shields.io/badge/dependencies-100%25%20permissive-green)
 ![telemetry](https://img.shields.io/badge/telemetry-none-green)
@@ -210,7 +210,7 @@ modifying the core: that is the acceptance test for whether the platform keeps i
 promises. Code conventions, the gates and the reason for each are in
 [`CONTRIBUTING.md`](CONTRIBUTING.md).
 
-- Idea, question, bug: open an [issue](https://github.com/Ubiclouder-SARL/Flux-Hospitalier---Patient-Flow-Suite/issues)
+- Idea, question, bug: open an [issue](https://github.com/Ubiclouder-SARL/Flux-Hospitalier-Patient-Flow-Suite/issues)
 - Security: **`info@ubiclouder.com`**, see [`SECURITY.md`](SECURITY.md)
 
 ## The software is free. Keeping it running is not.

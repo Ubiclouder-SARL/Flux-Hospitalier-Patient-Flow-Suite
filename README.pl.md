@@ -12,7 +12,7 @@ posiłki, transport, usługi, higiena, sprzęt, wizyty i planowanie nadwyżki ł
 serwerze oddziału.*
 
 ![licencja EUPL-1.2](https://img.shields.io/badge/licencja-EUPL--1.2-blue)
-![CI](https://github.com/Ubiclouder-SARL/Flux-Hospitalier---Patient-Flow-Suite/actions/workflows/ci.yml/badge.svg)
+![CI](https://github.com/Ubiclouder-SARL/Flux-Hospitalier-Patient-Flow-Suite/actions/workflows/ci.yml/badge.svg)
 ![języki interfejsu](https://img.shields.io/badge/j%C4%99zyki-fr%20en%20de%20es%20it%20nl%20pl-blue)
 ![zależności](https://img.shields.io/badge/zale%C5%BCno%C5%9Bci-100%25%20permisywne-green)
 ![telemetria](https://img.shields.io/badge/telemetria-brak-green)
@@ -225,7 +225,7 @@ przez modyfikację rdzenia: to jest test odbiorowy tego, czy platforma dotrzymuj
 obietnic. Konwencje kodowe, bramki i powód każdej z nich są w
 [`CONTRIBUTING.md`](CONTRIBUTING.md).
 
-- Pomysł, pytanie, błąd: otwórz [issue](https://github.com/Ubiclouder-SARL/Flux-Hospitalier---Patient-Flow-Suite/issues)
+- Pomysł, pytanie, błąd: otwórz [issue](https://github.com/Ubiclouder-SARL/Flux-Hospitalier-Patient-Flow-Suite/issues)
 - Bezpieczeństwo: **`info@ubiclouder.com`**, zobacz [`SECURITY.md`](SECURITY.md)
 
 ## Oprogramowanie jest wolne. Utrzymanie go w produkcji kosztuje.

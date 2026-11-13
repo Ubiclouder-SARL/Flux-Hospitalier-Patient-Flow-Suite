@@ -10,7 +10,7 @@ Echtzeit, auf der TV-Wand der Station wie auf dem Telefon der Koordinatorin.
 hygiene, equipment, visits and surge planning — one binary on the ward server.*
 
 ![Lizenz EUPL-1.2](https://img.shields.io/badge/Lizenz-EUPL--1.2-blue)
-![CI](https://github.com/Ubiclouder-SARL/Flux-Hospitalier---Patient-Flow-Suite/actions/workflows/ci.yml/badge.svg)
+![CI](https://github.com/Ubiclouder-SARL/Flux-Hospitalier-Patient-Flow-Suite/actions/workflows/ci.yml/badge.svg)
 ![UI-Sprachen fr en de es it nl pl](https://img.shields.io/badge/UI--Sprachen-fr%20en%20de%20es%20it%20nl%20pl-blue)
 ![Abhängigkeiten 100 % permissiv](https://img.shields.io/badge/Abh%C3%A4ngigkeiten-100%25%20permissiv-green)
 ![Telemetrie keine](https://img.shields.io/badge/Telemetrie-keine-green)
@@ -226,7 +226,7 @@ durch Änderung des Kerns: Das ist der Abnahmetest dafür, ob die Plattform ihre
 Versprechen hält. Die Code-Konventionen, die Gates und das Warum zu jedem stehen
 in [`CONTRIBUTING.md`](CONTRIBUTING.md).
 
-- Idee, Frage, Bug: ein [Issue](https://github.com/Ubiclouder-SARL/Flux-Hospitalier---Patient-Flow-Suite/issues) eröffnen
+- Idee, Frage, Bug: ein [Issue](https://github.com/Ubiclouder-SARL/Flux-Hospitalier-Patient-Flow-Suite/issues) eröffnen
 - Sicherheit: **`info@ubiclouder.com`**, siehe [`SECURITY.md`](SECURITY.md)
 
 ## Die Software ist frei. Sie am Laufen zu halten nicht.

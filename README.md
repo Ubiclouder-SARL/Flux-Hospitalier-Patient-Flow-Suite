@@ -10,7 +10,7 @@ téléphone de la coordinatrice.
 hygiene, equipment, visits and surge planning — one binary on the ward server.*
 
 ![licence EUPL-1.2](https://img.shields.io/badge/licence-EUPL--1.2-blue)
-![CI](https://github.com/Ubiclouder-SARL/Flux-Hospitalier---Patient-Flow-Suite/actions/workflows/ci.yml/badge.svg)
+![CI](https://github.com/Ubiclouder-SARL/Flux-Hospitalier-Patient-Flow-Suite/actions/workflows/ci.yml/badge.svg)
 ![locales](https://img.shields.io/badge/locales-fr%20en%20de%20es%20it%20nl%20pl-blue)
 ![dépendances](https://img.shields.io/badge/d%C3%A9pendances-100%25%20permissives-green)
 ![télémétrie](https://img.shields.io/badge/t%C3%A9l%C3%A9m%C3%A9trie-aucune-green)
@@ -222,7 +222,7 @@ en modifiant le cœur : c'est le test d'acceptation que la plateforme tient ses
 promesses. Les conventions de code, les gates et le pourquoi de chacune sont dans
 [`CONTRIBUTING.md`](CONTRIBUTING.md).
 
-- Idée, question, bug : ouvrez une [issue](https://github.com/Ubiclouder-SARL/Flux-Hospitalier---Patient-Flow-Suite/issues)
+- Idée, question, bug : ouvrez une [issue](https://github.com/Ubiclouder-SARL/Flux-Hospitalier-Patient-Flow-Suite/issues)
 - Sécurité : **`info@ubiclouder.com`**, voir [`SECURITY.md`](SECURITY.md)
 
 ## Le logiciel est libre. Le garder en production a un prix.

@@ -11,7 +11,7 @@ igiene, attrezzature, visite e Plan Blanc (il piano di emergenza per la
 sovracapacità) — un solo eseguibile sul server del reparto.*
 
 ![licenza EUPL-1.2](https://img.shields.io/badge/licenza-EUPL--1.2-blue)
-![CI](https://github.com/Ubiclouder-SARL/Flux-Hospitalier---Patient-Flow-Suite/actions/workflows/ci.yml/badge.svg)
+![CI](https://github.com/Ubiclouder-SARL/Flux-Hospitalier-Patient-Flow-Suite/actions/workflows/ci.yml/badge.svg)
 ![lingue](https://img.shields.io/badge/lingue-fr%20en%20de%20es%20it%20nl%20pl-blue)
 ![dipendenze](https://img.shields.io/badge/dipendenze-100%25%20permissive-green)
 ![telemetria](https://img.shields.io/badge/telemetria-nessuna-green)
@@ -226,7 +226,7 @@ modificando il core: è questo il test di accettazione con cui la piattaforma
 mantiene le sue promesse. Le convenzioni di codice, i gate e il perché di ciascuno
 sono in [`CONTRIBUTING.md`](CONTRIBUTING.md).
 
-- Idea, domanda, bug: aprite una [issue](https://github.com/Ubiclouder-SARL/Flux-Hospitalier---Patient-Flow-Suite/issues)
+- Idea, domanda, bug: aprite una [issue](https://github.com/Ubiclouder-SARL/Flux-Hospitalier-Patient-Flow-Suite/issues)
 - Sicurezza: **`info@ubiclouder.com`**, vedi [`SECURITY.md`](SECURITY.md)
 
 ## Il software è libero. Mantenerlo in produzione costa.

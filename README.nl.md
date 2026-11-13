@@ -11,7 +11,7 @@ transporten, diensten, hygiëne, materieel, bezoeken en Plan Blanc (het noodplan
 voor overcapaciteit) — één binary op de server van de afdeling.*
 
 ![licentie EUPL-1.2](https://img.shields.io/badge/licentie-EUPL--1.2-blue)
-![CI](https://github.com/Ubiclouder-SARL/Flux-Hospitalier---Patient-Flow-Suite/actions/workflows/ci.yml/badge.svg)
+![CI](https://github.com/Ubiclouder-SARL/Flux-Hospitalier-Patient-Flow-Suite/actions/workflows/ci.yml/badge.svg)
 ![talen](https://img.shields.io/badge/talen-fr%20en%20de%20es%20it%20nl%20pl-blue)
 ![afhankelijkheden](https://img.shields.io/badge/afhankelijkheden-100%25%20permissief-green)
 ![telemetrie](https://img.shields.io/badge/telemetrie-geen-green)
@@ -224,7 +224,7 @@ door het hart te wijzigen: dat is de acceptatietest of het platform zijn
 beloften houdt. De codeconventies, de gates en het waarom van elk staan in
 [`CONTRIBUTING.md`](CONTRIBUTING.md).
 
-- Idee, vraag, bug: open een [issue](https://github.com/Ubiclouder-SARL/Flux-Hospitalier---Patient-Flow-Suite/issues)
+- Idee, vraag, bug: open een [issue](https://github.com/Ubiclouder-SARL/Flux-Hospitalier-Patient-Flow-Suite/issues)
 - Beveiliging: **`info@ubiclouder.com`**, zie [`SECURITY.md`](SECURITY.md)
 
 ## De software is vrij. Hem in productie houden kost geld.
