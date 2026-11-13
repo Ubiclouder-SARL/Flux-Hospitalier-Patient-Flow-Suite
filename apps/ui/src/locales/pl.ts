@@ -83,10 +83,16 @@ const pl: Messages = {
         liveSurge: 'Aktywne łóżka kryzysowe',
         report: 'Raport',
         openedN_one: '{{count}} otwarte łóżko',
+        openedN_few: '{{count}} otwarte łóżka',
+        openedN_many: '{{count}} otwartych łóżek',
         openedN_other: '{{count}} otwartych łóżek',
         reactivatedN_one: '{{count}} reaktywowane łóżko',
+        reactivatedN_few: '{{count}} reaktywowane łóżka',
+        reactivatedN_many: '{{count}} reaktywowanych łóżek',
         reactivatedN_other: '{{count}} reaktywowanych łóżek',
         expandedN_one: '{{count}} powiększona sala',
+        expandedN_few: '{{count}} powiększone sale',
+        expandedN_many: '{{count}} powiększonych sal',
         expandedN_other: '{{count}} powiększonych sal',
         openMore: 'Otwórz kolejne łóżka',
         plan: 'Plan nadwyżkowy',
@@ -97,8 +103,12 @@ const pl: Messages = {
         overLimit: '{{room}}: maksymalnie {{max}} łóżek w tej sali.',
         needCrisisManager: 'Ta akcja wymaga roli « crisis_manager ».',
         openBeds_one: 'Otwórz {{count}} łóżko',
+        openBeds_few: 'Otwórz {{count}} łóżka',
+        openBeds_many: 'Otwórz {{count}} łóżek',
         openBeds_other: 'Otwórz {{count}} łóżek',
         activate_one: 'Aktywuj z {{count}} łóżkiem',
+        activate_few: 'Aktywuj z {{count}} łóżkami',
+        activate_many: 'Aktywuj z {{count}} łóżkami',
         activate_other: 'Aktywuj z {{count}} łóżkami',
         readOnly: 'Tylko do odczytu — Twoja rola w tym module to « {{role}} ».',
         none: 'żaden',
@@ -110,14 +120,24 @@ const pl: Messages = {
         button: 'Znieś plan biały',
         report: 'Co dało zniesienie',
         removed_one: '{{count}} łóżko usunięte',
+        removed_few: '{{count}} łóżka usunięte',
+        removed_many: '{{count}} usuniętych łóżek',
         removed_other: '{{count}} usuniętych łóżek',
         retired_one: '{{count}} łóżko wycofane (historia zachowana)',
+        retired_few: '{{count}} łóżka wycofane (historia zachowana)',
+        retired_many: '{{count}} wycofanych łóżek (historia zachowana)',
         retired_other: '{{count}} wycofanych łóżek (historia zachowana)',
         restored_one: '{{count}} łóżko z powrotem wycofane z użytku',
+        restored_few: '{{count}} łóżka z powrotem wycofane z użytku',
+        restored_many: '{{count}} łóżek z powrotem wycofanych z użytku',
         restored_other: '{{count}} łóżek z powrotem wycofanych z użytku',
         left_one: '{{count}} łóżko pozostawione na miejscu',
+        left_few: '{{count}} łóżka pozostawione na miejscu',
+        left_many: '{{count}} pozostawionych łóżek na miejscu',
         left_other: '{{count}} pozostawionych łóżek na miejscu',
         held_one: 'Nie udało się zamknąć {{count}} łóżka',
+        held_few: 'Nie udało się zamknąć {{count}} łóżka',
+        held_many: 'Nie udało się zamknąć {{count}} łóżek',
         held_other: 'Nie udało się zamknąć {{count}} łóżek',
       },
       capacity: {
@@ -1490,18 +1510,32 @@ const pl: Messages = {
         apply: 'Zastosuj',
         fixBeforeApply_one:
           'Do poprawy jeszcze {{count}} wiersz przed zastosowaniem',
+        fixBeforeApply_few:
+          'Do poprawy jeszcze {{count}} wiersze przed zastosowaniem',
+        fixBeforeApply_many:
+          'Do poprawy jeszcze {{count}} wierszy przed zastosowaniem',
         fixBeforeApply_other:
           'Do poprawy jeszcze {{count}} wierszy przed zastosowaniem',
         readFailed: 'Nie udało się odczytać pliku.',
         dryRunSummary_one:
           'Kontrola: wczytano {{total}} wiersz, {{created}} do utworzenia, {{updated}} do zaktualizowania, odrzucono {{rejected}}. Nic jeszcze nie zapisano.',
+        dryRunSummary_few:
+          'Kontrola: wczytano {{total}} wiersze, {{created}} do utworzenia, {{updated}} do zaktualizowania, odrzucono {{rejected}}. Nic jeszcze nie zapisano.',
+        dryRunSummary_many:
+          'Kontrola: wczytano {{total}} wierszy, {{created}} do utworzenia, {{updated}} do zaktualizowania, odrzucono {{rejected}}. Nic jeszcze nie zapisano.',
         dryRunSummary_other:
           'Kontrola: wczytano {{total}} wierszy, {{created}} do utworzenia, {{updated}} do zaktualizowania, odrzucono {{rejected}}. Nic jeszcze nie zapisano.',
         appliedSummary_one:
           'Import zastosowany: utworzono {{created}}, zaktualizowano {{updated}}, odrzucono {{rejected}}.',
+        appliedSummary_few:
+          'Import zastosowany: utworzono {{created}}, zaktualizowano {{updated}}, odrzucono {{rejected}}.',
+        appliedSummary_many:
+          'Import zastosowany: utworzono {{created}}, zaktualizowano {{updated}}, odrzucono {{rejected}}.',
         appliedSummary_other:
           'Import zastosowany: utworzono {{created}}, zaktualizowano {{updated}}, odrzucono {{rejected}}.',
         moreRejects_one: '… i jeszcze {{count}} odrzucony wiersz (niewyświetlony).',
+        moreRejects_few: '… i jeszcze {{count}} odrzucone wiersze (niewyświetlone).',
+        moreRejects_many: '… i jeszcze {{count}} odrzuconych wierszy (niewyświetlone).',
         moreRejects_other: '… i jeszcze {{count}} odrzuconych wierszy (niewyświetlone).',
         applied: 'Zaimportowano « {{dataset}} »: utworzono {{created}}, zaktualizowano {{updated}}.',
         col: {

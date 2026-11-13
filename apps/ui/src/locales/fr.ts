@@ -1810,5 +1810,30 @@ const fr = {
   },
 };
 
-export type Messages = typeof fr;
+/**
+ * Plural categories a locale may need beyond the ones French renders.
+ *
+ * `typeof fr` on its own cannot express this. French resolves plurals through
+ * `one`/`other`, so the canonical literal never carries the others — but
+ * Polish needs `few` (2–4) and `many` (5+), and without those forms a Polish
+ * coordinator at count=2 does not get an error: i18next looks up
+ * `key_few`, misses, looks for the bare key, misses, and falls back out of the
+ * locale entirely. The screen goes French mid-sentence while `<html lang>`
+ * still says `pl`.
+ *
+ * So the canonical type keeps requiring every form French declares, and
+ * additionally permits the plural siblings another language might need.
+ * Permitted, not required: demanding `_few` of German or Dutch would only add
+ * dead keys nobody renders, which is the same mistake pointed at the other
+ * end of the telescope.
+ */
+type PluralSiblings<T> = T extends object
+  ? { [K in keyof T]: PluralSiblings<T[K]> } & {
+      [K in keyof T as K extends `${infer Base}_one`
+        ? `${Base}_zero` | `${Base}_two` | `${Base}_few` | `${Base}_many` | `${Base}_other`
+        : never]?: string;
+    }
+  : T;
+
+export type Messages = PluralSiblings<typeof fr>;
 export default fr;

@@ -122,6 +122,60 @@ function isObject(tree, key) {
 }
 
 /**
+ * Plural-category coverage — the check `resolveKey` cannot make.
+ *
+ * `resolveKey` accepts a key when `_one` and `_other` are present. That is
+ * the shape French needs, and treating it as the shape every language needs
+ * is what let a real defect ship: i18next resolves plurals through
+ * `Intl.PluralRules`, Polish declares one/few/many/other, and a Polish
+ * locale carrying only `_one`/`_other` has no key for the suffix i18next
+ * asks for at count=2. The lookup does not stop and error — it walks past
+ * the whole locale and lands on `fallbackLng`, so a Polish coordinator
+ * reads a French crisis report and a French import summary, mid-screen,
+ * with `<html lang>` still saying `pl`.
+ *
+ * So: for every plural family in a locale, ask `Intl` which categories it
+ * will actually be asked for across a representative range of counts, and
+ * require each of those to be present.
+ *
+ * Reachable, not merely declared. Spanish, Italian and French all declare a
+ * `many` category, but `select()` never returns it for plain integers — it
+ * is for compact formatting like « 100 mil » — so demanding `_many` there
+ * would only add dead keys nobody renders.
+ */
+const PLURAL_PROBE = Array.from({ length: 201 }, (_, n) => n);
+
+function pluralGaps(code, tree) {
+  const rules = new Intl.PluralRules(code);
+
+  // base dotted path -> suffixes present at that path
+  const families = new Map();
+  const walk = (node, trail) => {
+    for (const [k, v] of Object.entries(node)) {
+      if (v !== null && typeof v === 'object') {
+        walk(v, [...trail, k]);
+        continue;
+      }
+      const m = /^(.*)_(zero|one|two|few|many|other)$/.exec(k);
+      if (!m) continue;
+      const base = [...trail, m[1]].join('.');
+      if (!families.has(base)) families.set(base, new Set());
+      families.get(base).add(m[2]);
+    }
+  };
+  walk(tree, []);
+
+  const gaps = [];
+  for (const [base, present] of families) {
+    for (const n of PLURAL_PROBE) {
+      const cat = rules.select(n);
+      if (!present.has(cat)) gaps.push(`${base}_${cat}`);
+    }
+  }
+  return [...new Set(gaps)].sort();
+}
+
+/**
  * Resolving a template key's interpolated value, where the source allows it.
  *
  * A template key used to be checked only as far as its static prefix, which
@@ -386,4 +440,41 @@ if (missing.length) {
   process.exitCode = 1;
 } else {
   console.log(`\nEvery translation call resolves in ${LOCALES.join(', ')}.`);
+}
+
+/**
+ * Plural coverage runs over the shipped trees, not over the call sites: the
+ * defect it catches is a locale that resolves every key the app asks for and
+ * still renders the wrong language, because the suffix i18next appends is
+ * the one that is missing.
+ */
+const pluralByLocale = new Map(LOCALES.map((l) => [l, pluralGaps(l, locales[l])]));
+const reachable = (code) =>
+  [...new Set(PLURAL_PROBE.map((n) => new Intl.PluralRules(code).select(n)))]
+    .sort()
+    .join(',');
+
+console.log('\nPlural categories reachable per locale:');
+for (const l of LOCALES) {
+  const gaps = pluralByLocale.get(l);
+  const status = gaps.length ? `MISSING ${gaps.length}` : 'complete';
+  console.log(`  ${l}  [${reachable(l)}]  ${status}`);
+}
+
+const pluralGapsTotal = [...pluralByLocale.values()].reduce((n, g) => n + g.length, 0);
+if (pluralGapsTotal) {
+  console.error(`\n${pluralGapsTotal} plural form(s) the runtime will ask for and not find:`);
+  for (const l of LOCALES) {
+    const gaps = pluralByLocale.get(l);
+    if (!gaps.length) continue;
+    console.error(`  ${l}: ${gaps.join(', ')}`);
+  }
+  console.error(
+    '\n  i18next looks up `<key>_<category>`, then `<key>`, then falls back to French.\n' +
+      '  A missing category is not an error at runtime — the lookup leaves the locale\n' +
+      '  entirely and renders French under a `<html lang>` that still says otherwise.\n' +
+      '  Add the missing suffix(es); `_many` may copy `_other` where the genitive is\n' +
+      '  the same form.',
+  );
+  process.exitCode = 1;
 }
