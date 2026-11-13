@@ -211,7 +211,7 @@ fn toml_like(text: &str) -> Option<FileConfig> {
 /// Used by tests and the setup wizard.
 #[allow(dead_code)]
 pub fn write_default_config(path: &Path) -> std::io::Result<()> {
-    let body = "# Patient Management server configuration\n\
+    let body = "# Flux Hospitalier server configuration\n\
                # All keys are optional; these are the defaults.\n\
                database_url = \"postgres://pm:pm-dev@localhost:5433/fluxhospitalier\"\n\
                bind_addr = \"0.0.0.0:8443\"\n\

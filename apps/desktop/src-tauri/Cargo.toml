@@ -1,7 +1,7 @@
 [package]
 name = "pm-kiosk"
 version = "0.1.0"
-description = "Native Tauri 2 desktop kiosk shell for the Patient Management board."
+description = "Native Tauri 2 desktop kiosk shell for the Flux Hospitalier board."
 edition = "2021"
 authors = ["ubiclouder <info@ubiclouder.com>"]
 license = "EUPL-1.2"

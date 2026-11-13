@@ -91,10 +91,10 @@ fn ca_params() -> Result<CertificateParams, TlsError> {
     params.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
     params
         .distinguished_name
-        .push(DnType::CommonName, "Patient Management Internal CA");
+        .push(DnType::CommonName, "Flux Hospitalier Internal CA");
     params
         .distinguished_name
-        .push(DnType::OrganizationName, "Patient Management");
+        .push(DnType::OrganizationName, "ubiclouder");
     params.key_usages = vec![
         KeyUsagePurpose::KeyCertSign,
         KeyUsagePurpose::CrlSign,

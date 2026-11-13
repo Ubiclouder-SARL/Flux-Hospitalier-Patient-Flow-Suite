@@ -1,4 +1,4 @@
-# Patient Management — Desktop Kiosk (Tauri 2)
+# Flux Hospitalier — Desktop Kiosk (Tauri 2)
 
 A native, chrome-less full-screen shell for the ward wall display. It is a thin
 wrapper, **not** a second client: the window loads the running ward server, so the
@@ -44,8 +44,8 @@ npm run build        # tauri build -> src-tauri/target/release/bundle/
 ```
 
 The bundle output is under `src-tauri/target/release/bundle/`:
-- `nsis/Patient Management Kiosk_0.1.0_x64-setup.exe` — installer
-- `win-x64/Patient Management Kiosk.exe` — the bare executable
+- `nsis/Flux Hospitalier Kiosk_0.1.0_x64-setup.exe` — installer
+- `win-x64/Flux Hospitalier Kiosk.exe` — the bare executable
 
 ## Point it at the ward server
 
@@ -76,7 +76,7 @@ Smart App Control. Sign the bundle with an Authenticode certificate:
 - Or sign after the build:
   ```powershell
   signtool sign /fd SHA256 /tr http://timestamp.digicert.com /td SHA256 `
-    /f your-cert.pfx /p <password> "Patient Management Kiosk.exe"
+    /f your-cert.pfx /p <password> "Flux Hospitalier Kiosk.exe"
   ```
 
 For an enterprise ward, an internal AD-CS or a public OV code-signing cert both
@@ -84,7 +84,7 @@ work. Signing is the operator's step — the cert is not part of this repo.
 
 ## Deploy to a ward PC
 
-1. Copy `Patient Management Kiosk.exe` to the kiosk machine.
+1. Copy `Flux Hospitalier Kiosk.exe` to the kiosk machine.
 2. Drop a `kiosk.json` beside it with the ward server URL (or set `PM_KIOSK_URL`).
 3. Trust the internal CA (if HTTPS) with `install-trust.ps1`.
 4. Launch. Full-screen, no chrome. `Alt+F4` to exit.

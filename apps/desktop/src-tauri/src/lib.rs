@@ -1,4 +1,4 @@
-//! The Patient Management kiosk shell.
+//! The Flux Hospitalier kiosk shell.
 //!
 //! This is deliberately a thin native wrapper, not a second client. It opens a
 //! chrome-less, full-screen window pointed at the running ward server. Because
@@ -52,7 +52,7 @@ pub fn run() {
             // A single full-screen, undecorated window is the whole kiosk. No
             // address bar, no resize grips - this is a wall display.
             WebviewWindowBuilder::new(app, "kiosk", WebviewUrl::External(url.clone()))
-                .title("Patient Management")
+                .title("Flux Hospitalier")
                 .fullscreen(true)
                 .decorations(false)
                 .resizable(false)
@@ -61,5 +61,5 @@ pub fn run() {
             Ok(())
         })
         .run(tauri::generate_context!())
-        .expect("error while running the Patient Management kiosk");
+        .expect("error while running the Flux Hospitalier kiosk");
 }

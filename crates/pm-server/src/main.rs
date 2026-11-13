@@ -395,7 +395,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 let tls_config = tls::server_config(&material)?;
 
                 eprintln!();
-                eprintln!("  Patient Management {version}", version = pm_core::VERSION);
+                eprintln!("  Flux Hospitalier {version}", version = pm_core::VERSION);
                 eprintln!("  this machine : https://{local}");
                 eprintln!(
                     "  on the LAN   : https://<this host's address>:{}",
@@ -420,7 +420,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 let listener = tokio::net::TcpListener::bind(addr).await?;
                 tracing::info!(%addr, "listening (plain http)");
                 eprintln!();
-                eprintln!("  Patient Management {version}", version = pm_core::VERSION);
+                eprintln!("  Flux Hospitalier {version}", version = pm_core::VERSION);
                 eprintln!("  this machine : http://{local}");
                 eprintln!(
                     "  on the LAN   : http://<this host's address>:{}",
@@ -584,19 +584,27 @@ fn write_trust_script(
 ) -> Result<(), Box<dyn std::error::Error>> {
     let ca_path = paths.ca_cert.display().to_string();
     let script = format!(
-        r#"# Installs the Patient Management internal CA into the current user's trust store.
+        r#"# Installs the Flux Hospitalier internal CA into the current user's trust store.
 # Run once per client machine. No administrator rights required.
 $ErrorActionPreference = 'Stop'
 $ca = '{ca_path}'
 if (-not (Test-Path $ca)) {{ Write-Error "CA certificate not found at $ca"; exit 1 }}
 
 $store = 'Cert:\CurrentUser\Root'
-$existing = Get-ChildItem $store | Where-Object {{ $_.Subject -like '*Patient Management Internal CA*' }}
+# Match the current name and the pre-rename one: a machine that trusted the CA
+# while the product was still called Patient Management would otherwise end up
+# with two trusted internal CAs and a false "already trusted" report.
+$legacy = Get-ChildItem $store | Where-Object {{ $_.Subject -like '*Patient Management Internal CA*' }}
+if ($legacy) {{
+    Write-Host "Removing the pre-rename CA (thumbprint $($legacy.Thumbprint)); the Flux Hospitalier CA replaces it."
+    Remove-Item $legacy.PSPath -Recurse
+}}
+$existing = Get-ChildItem $store | Where-Object {{ $_.Subject -like '*Flux Hospitalier Internal CA*' }}
 if ($existing) {{
     Write-Host "Internal CA is already trusted (thumbprint $($existing.Thumbprint))."
 }} else {{
     Import-Certificate -FilePath $ca -CertStoreLocation $store | Out-Null
-    Write-Host "Installed Patient Management Internal CA into $store."
+    Write-Host "Installed Flux Hospitalier Internal CA into $store."
 }}
 Write-Host "Restart your browser for the change to take effect."
 "#

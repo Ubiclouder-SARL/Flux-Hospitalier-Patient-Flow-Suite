@@ -135,7 +135,7 @@ export function applyBranding(b: Branding | null | undefined, force = false): vo
   // The name and tagline are read by the shell through `useBranding` rather
   // than stuffed into CSS, because they are text and belong in the DOM.
   if (b.name_override?.trim()) {
-    document.title = `${b.name_override.trim()} — Patient Management`;
+    document.title = `${b.name_override.trim()} — Flux Hospitalier`;
   }
 }
 

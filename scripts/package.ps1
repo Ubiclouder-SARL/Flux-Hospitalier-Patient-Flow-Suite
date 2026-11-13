@@ -1,6 +1,6 @@
 <#
 .SYNOPSIS
-    Assembles the deployable folder for the Patient Management server.
+    Assembles the deployable folder for the Flux Hospitalier server.
 
 .DESCRIPTION
     Produces a single folder you can copy to a ward server:
@@ -74,7 +74,7 @@ Copy-Item (Join-Path $PostgresBin "*") (Join-Path $OutDir "runtime\postgres\bin"
 # Client-side: import the internal CA into the current user's trust store so the
 # browser stops warning. Run once per machine. No admin rights needed.
 $trust = @'
-# Trust the Patient Management internal CA on this machine (current user only).
+# Trust the Flux Hospitalier internal CA on this machine (current user only).
 # The CA file is created by the server on its first run at <data>\tls\ca.pem.
 # Copy that file here, or point -Ca at it, then run this once.
 param([string]$Ca = "$PSScriptRoot\ca.pem")
@@ -84,12 +84,19 @@ if (-not (Test-Path $Ca)) {
     exit 1
 }
 $store = 'Cert:\CurrentUser\Root'
-$existing = Get-ChildItem $store | Where-Object { $_.Subject -like '*Patient Management Internal CA*' }
+# Remove the pre-rename CA first: a machine that trusted it under the old product
+# name would otherwise keep two trusted internal CAs side by side.
+$legacy = Get-ChildItem $store | Where-Object { $_.Subject -like '*Patient Management Internal CA*' }
+if ($legacy) {
+    Write-Host "Removing the pre-rename CA (thumbprint $($legacy.Thumbprint)); the Flux Hospitalier CA replaces it."
+    Remove-Item $legacy.PSPath -Recurse
+}
+$existing = Get-ChildItem $store | Where-Object { $_.Subject -like '*Flux Hospitalier Internal CA*' }
 if ($existing) {
     Write-Host "Internal CA already trusted (thumbprint $($existing.Thumbprint))."
 } else {
     Import-Certificate -FilePath $Ca -CertStoreLocation $store | Out-Null
-    Write-Host "Installed Patient Management Internal CA into $store."
+    Write-Host "Installed Flux Hospitalier Internal CA into $store."
 }
 Write-Host "Restart your browser for the change to take effect."
 '@
@@ -97,7 +104,7 @@ Set-Content -Path (Join-Path $OutDir "install-trust.ps1") -Value $trust -Encodin
 
 # --- README -------------------------------------------------------------------
 $readme = @'
-PATIENT MANAGEMENT - WARD DEPLOYMENT
+FLUX HOSPITALIER - WARD DEPLOYMENT
 ===================================
 
 This folder is the whole system. Copy it to the ward server and run it.

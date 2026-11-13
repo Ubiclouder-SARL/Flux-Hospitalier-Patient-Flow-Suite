@@ -1,6 +1,6 @@
 <#
 .SYNOPSIS
-    Launch the Patient Management board as a full-screen ward kiosk.
+    Launch the Flux Hospitalier board as a full-screen ward kiosk.
 
 .DESCRIPTION
     A zero-build desktop shell. It opens the ward server in a chrome-less,
