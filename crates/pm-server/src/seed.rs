@@ -45,12 +45,15 @@ pub async fn seed(pool: &PgPool, opts: SeedOptions) -> Result<SeedReport, String
     seed_reason_codes(pool, &mut report).await?;
     seed_settings(pool, &mut report).await?;
     seed_structure(pool, &mut report).await?;
+    seed_crisis_structure(pool, &mut report).await?;
     seed_users(pool, &mut report).await?;
     seed_module_access(pool, &mut report).await?;
     seed_module_reference(pool, &mut report).await?;
+    seed_form_templates(pool, &mut report).await?;
 
     if opts.demo_data {
         seed_patients(pool, &mut report).await?;
+        seed_pb_pool(pool, &mut report).await?;
         seed_stays(pool, &mut report).await?;
     }
 
@@ -86,6 +89,12 @@ async fn wipe(pool: &PgPool) -> Result<(), sqlx::Error> {
                 service_items, service_bookings, rental_loans,
                 service_providers, provider_hours,
                 visiting_hours, visits,
+                pb_activations, pb_opened_beds, pb_room_expansions,
+                pb_unit_targets, pb_recalls, pb_delegations, pb_journal,
+                pb_destination_rules, pb_triage_records,
+                pb_supervision_requests, pb_identity_corrections,
+                pb_consultations, pb_consultation_acts,
+                form_templates, form_responses,
                 age_bands, age_band_translations,
                 specialties, specialty_translations,
                 profile_tags, profile_tag_translations, profile_compatibility,
@@ -626,6 +635,283 @@ fn pole_name(pole: &str) -> &'static str {
 }
 
 // ---------------------------------------------------------------------------
+// Plan Blanc: crisis structure
+// ---------------------------------------------------------------------------
+
+/// Crisis units and crisis targets, as plain `units` rows.
+///
+/// A crisis unit is not a new kind of thing — that is the whole design.
+/// The organisation declares a gymnasium the way it declares a ward; what
+/// makes it crisis-capable is a destination rule, not a flag. Crisis
+/// units are seeded with rooms and no beds: the surge opens beds into that
+/// headroom and the lift takes them back out. Targets are the receiving
+/// end — real wards with real beds, so a crisis admission lands somewhere
+/// that is not itself surge.
+///
+/// (code, name, specialty, rooms, has_beds)
+const CRISIS_UNITS: [(&str, &str, &str, i32, bool); 6] = [
+    ("U1", "Unité de crise U1", "urg", 2, false),
+    ("U2A", "Unité de crise U2A", "urg", 2, false),
+    ("U2P", "Unité de crise U2P", "urg", 2, false),
+    ("U3A", "Unité de crise U3A", "cardio", 2, false),
+    ("U3P", "Unité de crise U3P", "pedia", 2, false),
+    ("IMPLIQUE", "Cellule impliqués", "med_int", 2, false),
+];
+
+const CRISIS_TARGETS: [(&str, &str, &str, i32, bool); 3] = [
+    ("U33", "Unité 33 / ARH", "urg", 3, true),
+    ("PUP", "PUP – accueil ambulatoire", "urg", 2, false),
+    ("PSY", "Psychiatrie", "med_int", 3, true),
+];
+
+/// The CHL mapping, seeded as data.
+///
+/// This is one hospital's answer to "where do U3A victims go". It is a
+/// row in a table, editable at runtime, because the platform must not
+/// encode one organisation's routing as if it were physics.
+///
+/// (crisis unit, admission kind, target unit)
+const PB_DESTINATION_RULES: [(&str, &str, Option<&str>); 6] = [
+    ("U1", "stationnaire", Some("U33")),
+    ("U2A", "none", None),
+    ("U2P", "ambulatoire", Some("PUP")),
+    ("U3A", "stationnaire", Some("CAR")),
+    ("U3P", "stationnaire", Some("PED")),
+    ("IMPLIQUE", "stationnaire", Some("PSY")),
+];
+
+async fn seed_crisis_structure(pool: &PgPool, report: &mut SeedReport) -> Result<(), String> {
+    let building = id("building:a");
+    sqlx::query(
+        "INSERT INTO poles (id, building_id, code, name, color, sort_order)
+         VALUES ($1,$2,'CRISIS','Plan blanc / Plan blanc / Plan weiss',NULL,99)
+         ON CONFLICT (id) DO NOTHING",
+    )
+    .bind(id("pole:CRISIS"))
+    .bind(building)
+    .execute(pool)
+    .await
+    .map_err(|e| e.to_string())?;
+
+    for (idx, (code, name, specialty, rooms, has_beds)) in
+        CRISIS_UNITS.iter().chain(CRISIS_TARGETS.iter()).enumerate()
+    {
+        let unit_id = id(&format!("unit:{code}"));
+        sqlx::query(
+            "INSERT INTO units (id, pole_id, code, name, primary_specialty_id,
+                              allowed_overflow_specialty_ids, allowed_band_codes,
+                              is_active, sort_order, profile_code)
+             VALUES ($1,$2,$3,$4,$5,'{}',NULL,true,$6,'general')
+             ON CONFLICT (id) DO NOTHING",
+        )
+        .bind(unit_id)
+        .bind(id("pole:CRISIS"))
+        .bind(code)
+        .bind(name)
+        .bind(Some(id(&format!("specialty:{specialty}"))))
+        .bind(idx as i32)
+        .execute(pool)
+        .await
+        .map_err(|e| e.to_string())?;
+
+        // 900-series room numbers so crisis rooms never collide with the
+        // 100-series the regular wards use.
+        for r in 0..*rooms {
+            let room_num = 900 + r;
+            let room_id = id(&format!("room:{code}:{room_num}"));
+            sqlx::query(
+                "INSERT INTO rooms (id, unit_id, label, capacity, gender_policy, is_active)
+                 VALUES ($1,$2,$3,4,'any',true) ON CONFLICT (id) DO NOTHING",
+            )
+            .bind(room_id)
+            .bind(unit_id)
+            .bind(format!("{code}{room_num}"))
+            .execute(pool)
+            .await
+            .map_err(|e| e.to_string())?;
+
+            if *has_beds {
+                for b in 0..4 {
+                    let bed_id = id(&format!("bed:{code}:{room_num}:{}", b + 1));
+                    let suffix = (b as u8 + b'A') as char;
+                    sqlx::query(
+                        "INSERT INTO beds (id, room_id, label, grade_adjust, is_active)
+                         VALUES ($1,$2,$3,0,true) ON CONFLICT (id) DO NOTHING",
+                    )
+                    .bind(bed_id)
+                    .bind(room_id)
+                    .bind(format!("{code}{room_num}{suffix}"))
+                    .execute(pool)
+                    .await
+                    .map_err(|e| e.to_string())?;
+                }
+            }
+        }
+    }
+
+    for (crisis, kind, target) in PB_DESTINATION_RULES.iter() {
+        sqlx::query(
+            "INSERT INTO pb_destination_rules (id, crisis_unit_id, admission_kind, target_unit_id)
+             VALUES ($1,$2,$3,$4) ON CONFLICT (crisis_unit_id) DO NOTHING",
+        )
+        .bind(id(&format!("pbdest:{crisis}")))
+        .bind(id(&format!("unit:{crisis}")))
+        .bind(kind)
+        .bind(target.map(|t| id(&format!("unit:{t}"))))
+        .execute(pool)
+        .await
+        .map_err(|e| e.to_string())?;
+    }
+
+    report.note(format!(
+        "crisis structure: {} units, {} destination rules",
+        CRISIS_UNITS.len() + CRISIS_TARGETS.len(),
+        PB_DESTINATION_RULES.len()
+    ));
+    Ok(())
+}
+
+/// The PB4 pool: 110 placeholder identities, PB4-001 through PB4-110.
+///
+/// The pool is seeded rather than minted on demand because the codes are
+/// printed on physical bracelets before the crisis — the app mirrors the
+/// printed reality, it does not replace it. Every pool member shares the
+/// procedure's placeholder identity: born 11.11.1911, female, unknown
+/// name. `birth_name` carries the PB code from the start and keeps it
+/// forever; that is the thread reconciliation deliberately leaves behind.
+async fn seed_pb_pool(pool: &PgPool, report: &mut SeedReport) -> Result<(), String> {
+    let birth = NaiveDate::from_ymd_opt(1911, 11, 11).expect("procedure placeholder date");
+    for n in 1..=110 {
+        let code = format!("PB4-{n:03}");
+        let pid = id(&format!("patient:{code}"));
+        sqlx::query(
+            "INSERT INTO patients (id, external_ref, first_name, last_name, sex, birth_date,
+                                 identity_status, pb_code, birth_name)
+             VALUES ($1,$2,'Inconnu',$3,'female',$4,'pb',$5,$5)
+             ON CONFLICT (id) DO NOTHING",
+        )
+        .bind(pid)
+        .bind(&code)
+        .bind(&code)
+        .bind(birth)
+        .bind(&code)
+        .execute(pool)
+        .await
+        .map_err(|e| e.to_string())?;
+    }
+    report.note("PB pool: 110 placeholder identities (PB4-001..PB4-110)".to_string());
+    Ok(())
+}
+
+/// A few starter fiches so the form engine opens onto something real.
+///
+/// The Braden diagram is the common core every organisation gets; the autism
+/// admission section shows the composition axis — same `code`, a named
+/// `industry`, so the renderer layers it over the common intake form. These
+/// are seeded active; authoring more is an admin job through the API.
+async fn seed_form_templates(pool: &PgPool, report: &mut SeedReport) -> Result<(), String> {
+    // (code, industry, title, schema)
+    let braden = serde_json::json!({
+        "sections": [{
+            "key": "braden",
+            "label": "Risque d'escarre (Braden)",
+            "fields": [
+                {"key": "sensory", "label": "Sensibilité perçue", "type": "choice", "options": [
+                    {"value": 1, "label": "Complètement limité"},
+                    {"value": 2, "label": "Sérieusement limité"},
+                    {"value": 3, "label": "Légèrement limité"},
+                    {"value": 4, "label": "Sans altération"}]},
+                {"key": "moisture", "label": "Humidité", "type": "choice", "options": [
+                    {"value": 1, "label": "Constante"},
+                    {"value": 2, "label": "Fréquente"},
+                    {"value": 3, "label": "Occasionnelle"},
+                    {"value": 4, "label": "Rare"}]},
+                {"key": "activity", "label": "Activité", "type": "choice", "options": [
+                    {"value": 1, "label": "Alité"},
+                    {"value": 2, "label": "Fauteuil"},
+                    {"value": 3, "label": "Marche occasionnel"},
+                    {"value": 4, "label": "Marche fréquent"}]},
+                {"key": "mobility", "label": "Mobilité", "type": "choice", "options": [
+                    {"value": 1, "label": "Immobile"},
+                    {"value": 2, "label": "Très limité"},
+                    {"value": 3, "label": "Légèrement limité"},
+                    {"value": 4, "label": "Aucune limitation"}]},
+                {"key": "nutrition", "label": "Nutrition", "type": "choice", "options": [
+                    {"value": 1, "label": "Très pauvre"},
+                    {"value": 2, "label": "Inadéquate"},
+                    {"value": 3, "label": "Adequate"},
+                    {"value": 4, "label": "Optimale"}]},
+                {"key": "friction", "label": "Frottement / cisaillement", "type": "choice", "options": [
+                    {"value": 1, "label": "Problème"},
+                    {"value": 2, "label": "Potentiel"},
+                    {"value": 3, "label": "Peu ou pas"}]}
+            ]
+        }],
+        "scoring": {
+            "fields": ["sensory", "moisture", "activity", "mobility", "nutrition", "friction"],
+            "bands": [
+                {"min": 6, "max": 9, "label": "haut"},
+                {"min": 10, "max": 12, "label": "modere"},
+                {"min": 13, "max": 14, "label": "leger"},
+                {"min": 15, "max": 23, "label": "aucun"}
+            ]
+        }
+    });
+
+    let admission_core = serde_json::json!({
+        "sections": [{
+            "key": "identity",
+            "label": "Admission",
+            "fields": [
+                {"key": "motif", "label": "Motif d'admission", "type": "text", "required": true},
+                {"key": "reference_medecin", "label": "Médecin référent", "type": "text"},
+                {"key": "personne_contact", "label": "Personne à contacter", "type": "text"}
+            ]
+        }]
+    });
+
+    let admission_autisme = serde_json::json!({
+        "sections": [{
+            "key": "profil",
+            "label": "Profil (fédération autisme)",
+            "fields": [
+                {"key": "capacites_communication", "label": "Communication", "type": "choice", "options": [
+                    {"value": 1, "label": "Non verbale"},
+                    {"value": 2, "label": "Peu fonctionnelle"},
+                    {"value": 3, "label": "Fonctionnelle"}]},
+                {"key": "declencheurs", "label": "Déclencheurs sensoriels connus", "type": "text"},
+                {"key": "besoin_calme", "label": "Besoin d'environnement calme", "type": "boolean"}
+            ]
+        }]
+    });
+
+    let templates: [(&str, Option<&str>, &str, serde_json::Value); 3] = [
+        ("diagramme_soins", None, "Diagramme de soins (Braden)", braden),
+        ("admission", None, "Fiche d'admission", admission_core),
+        ("admission", Some("autisme"), "Admission — fédération autisme", admission_autisme),
+    ];
+
+    for (code, industry, title, schema) in templates.iter() {
+        sqlx::query(
+            "INSERT INTO form_templates (id, code, version, industry, title, schema, status)
+             VALUES ($1,$2,1,$3,$4,$5,'active')
+             ON CONFLICT (id) DO NOTHING",
+        )
+        .bind(id(&format!("formtpl:{code}:{}", industry.unwrap_or("core"))))
+        .bind(code)
+        .bind(industry)
+        .bind(title)
+        .bind(schema.clone())
+        .execute(pool)
+        .await
+        .map_err(|e| e.to_string())?;
+    }
+
+    report.note(format!("{} form templates", templates.len()));
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
 // Users
 // ---------------------------------------------------------------------------
 
@@ -634,7 +920,7 @@ fn pole_name(pole: &str) -> &'static str {
 /// The last four are the trades. They sit at the bottom of the base ladder on
 /// purpose: a cook should read the ward board to know where the beds are, and
 /// nothing more. What opens their own module is the grant below, not the ladder.
-const USERS: [(&str, &str, &str, &str, &[&str]); 14] = [
+const USERS: [(&str, &str, &str, &str, &[&str]); 16] = [
     ("admin", "Admin", "admin-libre-2026", "admin", &[]),
     (
         "lit-manager",
@@ -723,6 +1009,24 @@ const USERS: [(&str, &str, &str, &str, &[&str]); 14] = [
         "unit_coordinator",
         &[],
     ),
+    // The two approval gates of the victim chain. Both hospital-wide on
+    // purpose: a deviation raised in one ward can be approved by a
+    // supervision officer standing in another, and the four-eyes rule is
+    // about the person, not the location.
+    (
+        "supervision",
+        "Cellule Supervision",
+        "supervision-libre-2026",
+        "viewer",
+        &[],
+    ),
+    (
+        "recoupement",
+        "Cellule Recoupement",
+        "recoupement-libre-2026",
+        "viewer",
+        &[],
+    ),
     // The other half of the split inside the module: granted the module, but
     // not the `crisis_manager` role. This account can work the phone list and
     // read the surge, and cannot stand up a single bed. Without it the
@@ -743,7 +1047,7 @@ const USERS: [(&str, &str, &str, &str, &[&str]); 14] = [
 /// Every module these point at is now built, so a grant is the difference
 /// between a cook seeing the kitchen and a cook seeing a locked door — the
 /// base ladder no longer decides it.
-const MODULE_GRANTS: [(&str, &str, &str, &[&str]); 8] = [
+const MODULE_GRANTS: [(&str, &str, &str, &[&str]); 10] = [
     ("catering", "repas", "catering", &[]),
     ("cleaning", "hygiene", "housekeeping", &["PED", "GER"]),
     ("driver", "transports", "crew", &[]),
@@ -756,6 +1060,12 @@ const MODULE_GRANTS: [(&str, &str, &str, &[&str]); 8] = [
     ("crisis", "plan-blanc", "crisis_manager", &[]),
     // Same module, different role, and the difference is the whole point.
     ("recall", "plan-blanc", "recall_worker", &[]),
+    // The two gates. Neither can activate a plan nor open a bed: they sign
+    // off on other people's decisions, which is a different job — and the
+    // write paths check these role strings by name, so a crisis_manager
+    // cannot approve their own deviation and a supervisor cannot admit.
+    ("supervision", "plan-blanc", "supervision_approver", &[]),
+    ("recoupement", "plan-blanc", "recoupement_officer", &[]),
 ];
 
 /// One line of the demo-account printout.
@@ -1113,6 +1423,71 @@ const CHECKLISTS: &[(&str, &str, &str, bool, i32)] = &[
         "Ligne de contrôle vérifiée / Control line checked",
         true,
         70,
+    ),
+    // A discharge turnover used to have no template at all: `cleaned` could
+    // then be signed with nothing ticked, which is precisely the "it probably
+    // got cleaned" bed this module exists to prevent. `scheduled` likewise.
+    // Kinds share item codes where the work is the same, so a crew moving
+    // between job types reads the same words.
+    (
+        "discharge",
+        "linen",
+        "Linge sale mis en sac / Soiled linen bagged",
+        true,
+        10,
+    ),
+    (
+        "discharge",
+        "surfaces",
+        "Surfaces désinfectées / Surfaces disinfected",
+        true,
+        20,
+    ),
+    ("discharge", "bed_make", "Lit refait / Bed remade", true, 30),
+    (
+        "discharge",
+        "bathroom",
+        "Salle de bain nettoyée / Bathroom cleaned",
+        true,
+        40,
+    ),
+    ("discharge", "floors", "Sols lavés / Floors mopped", true, 50),
+    (
+        "discharge",
+        "waste",
+        "Déchets évacués / Waste emptied",
+        true,
+        60,
+    ),
+    (
+        "discharge",
+        "supplies",
+        "Consommables réapprovisionnés / Supplies restocked",
+        false,
+        70,
+    ),
+    (
+        "scheduled",
+        "surfaces",
+        "Surfaces dépoussiérées / Surfaces dusted",
+        true,
+        10,
+    ),
+    (
+        "scheduled",
+        "bathroom",
+        "Salle de bain nettoyée / Bathroom cleaned",
+        true,
+        20,
+    ),
+    ("scheduled", "floors", "Sols lavés / Floors mopped", true, 30),
+    ("scheduled", "ventilate", "Aération / Ventilated", false, 40),
+    (
+        "scheduled",
+        "waste",
+        "Déchets évacués / Waste emptied",
+        false,
+        50,
     ),
 ];
 

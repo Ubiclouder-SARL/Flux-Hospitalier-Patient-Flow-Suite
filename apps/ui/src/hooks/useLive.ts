@@ -41,7 +41,11 @@ export function useLive(onEvent: (ev: WsEvent) => void, onReconnect?: () => void
 
     const socketUrl = () => {
       const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-      return `${proto}//${window.location.host}/ws`;
+      // Browsers cannot set an Authorization header on a WebSocket handshake,
+      // so the server verifies the session token from the query string. The
+      // server's access log carries the path only, never this query.
+      const token = encodeURIComponent(getToken() ?? '');
+      return `${proto}//${window.location.host}/ws?token=${token}`;
     };
 
     const scheduleReconnect = () => {

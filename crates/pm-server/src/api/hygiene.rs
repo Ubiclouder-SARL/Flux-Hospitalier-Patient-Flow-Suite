@@ -265,6 +265,20 @@ async fn create(
     // Seed the checklist so the crew sees what they owe before they start.
     seed_checks(&mut *tx, id, &kind).await?;
 
+    // A kind without a template is a job that can be signed off with nothing
+    // ticked — the exact failure this module exists to prevent. Refusing at
+    // creation is louder and safer than a zero-item list that trains the crew
+    // to sign blank pages.
+    ApiError::ensure(
+        sqlx::query("SELECT 1 FROM hk_checklist_items WHERE kind = $1 LIMIT 1")
+            .bind(&kind)
+            .fetch_optional(&mut *tx)
+            .await?
+            .is_some(),
+        ApiError::BadRequest,
+        format!("no checklist is defined for turnover kind `{kind}` — define its items first"),
+    )?;
+
     tx.commit().await?;
 
     for bed_id in &bed_ids {
@@ -326,13 +340,21 @@ async fn start(
     let t = load_turnover(&state.pool, id).await?;
     guard(&user, &state.pool, t.room_id).await?;
 
-    sqlx::query(
+    let started = sqlx::query(
         "UPDATE hk_turnovers SET state = 'in_progress', started_at = COALESCE(started_at, now())
          WHERE id = $1 AND state = 'dirty'",
     )
     .bind(id)
     .execute(&state.pool)
     .await?;
+
+    // A second cleaner racing for the same room must hear "already taken",
+    // not a success that would publish a false turnover.started event.
+    ApiError::ensure(
+        started.rows_affected() == 1,
+        ApiError::Conflict,
+        "this turnover has already been started by someone else",
+    )?;
 
     publish(&state, MODULE, "turnover.started", id);
     Ok(Json(serde_json::json!({ "ok": true })))
@@ -411,13 +433,21 @@ async fn cleaned(
         ),
     )?;
 
-    sqlx::query(
+    let cleaned = sqlx::query(
         "UPDATE hk_turnovers SET state = 'cleaned', cleaned_at = now()
          WHERE id = $1 AND state IN ('dirty','in_progress')",
     )
     .bind(id)
     .execute(&state.pool)
     .await?;
+
+    // The state guard is the lock: zero rows means someone already released
+    // or aborted this turnover while we were checking the list.
+    ApiError::ensure(
+        cleaned.rows_affected() == 1,
+        ApiError::Conflict,
+        "this turnover is no longer open — reload and check its state",
+    )?;
 
     publish(&state, MODULE, "turnover.cleaned", id);
     Ok(Json(serde_json::json!({ "ok": true })))

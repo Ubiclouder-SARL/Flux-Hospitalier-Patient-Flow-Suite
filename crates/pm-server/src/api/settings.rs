@@ -23,7 +23,7 @@
 //! three deliberate departures rather than as silence.
 
 use axum::extract::{Path, State};
-use axum::routing::{delete, get, put};
+use axum::routing::{get, put};
 use axum::{Json, Router};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;

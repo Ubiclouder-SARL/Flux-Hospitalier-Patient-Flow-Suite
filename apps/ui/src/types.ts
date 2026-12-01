@@ -1509,6 +1509,165 @@ export interface PbJournalEntry {
   text: string;
 }
 
+// ---------------------------------------------------------------------------
+// Plan Blanc — the victim chain
+// ---------------------------------------------------------------------------
+
+/**
+ * One triage (relevé). The routing columns are a snapshot of the rule as it
+ * stood when the victim was triaged, not a live join — the map can be retuned
+ * mid-crisis and the record must still say what was true then.
+ */
+export interface PbTriageRecord {
+  id: string;
+  patient_id: string;
+  patient_name: string;
+  crisis_unit: string;
+  severity: 'critical' | 'urgent' | 'standard' | 'minor';
+  status: 'triaged' | 'activated' | 'not_taken' | 'cancelled';
+  admission_kind: 'stationnaire' | 'ambulatoire' | 'none' | null;
+  target_unit_label: string | null;
+  approval_state: 'routed' | 'pending' | 'approved' | 'refused';
+  recorded_at: string;
+  note: string | null;
+}
+
+/** The result of placing a victim through the triage endpoint. */
+export interface PbTriageResult {
+  triage_id: string;
+  status: string;
+  admission_kind: string | null;
+  approval_state: string;
+  placed_unit_id: string | null;
+  placed_unit_label: string | null;
+  stay_id: string | null;
+  consultation_id: string | null;
+  supervision_request_id: string | null;
+}
+
+/** An off-rule placement awaiting the Supervision cell. */
+export interface PbSupervisionRequest {
+  id: string;
+  patient_id: string;
+  patient_name: string;
+  kind: 'placement' | 'move';
+  unit_label: string | null;
+  reason: string;
+  status: 'pending' | 'approved' | 'refused' | 'withdrawn';
+  requested_by_name: string | null;
+  requested_at: string;
+  decided_by_name: string | null;
+  decided_at: string | null;
+}
+
+/** A proposed real identity for a PB victim, pending the Recoupement cell. */
+export interface PbCorrection {
+  id: string;
+  patient_id: string;
+  pb_code: string | null;
+  proposed_first_name: string;
+  proposed_last_name: string;
+  proposed_sex: string | null;
+  proposed_birth_date: string | null;
+  status: 'pending' | 'approved' | 'refused' | 'withdrawn';
+  requested_by_name: string | null;
+  requested_at: string;
+  approved_by_name: string | null;
+  approved_at: string | null;
+}
+
+/**
+ * The return-to-normal checklist. Every figure is derived from the tables, so
+ * `ready` cannot drift from reality the way a hand-ticked box can.
+ */
+export interface PbReconciliation {
+  activation_id: string;
+  pending_supervision: number;
+  pending_corrections: number;
+  active_crisis_stays: number;
+  open_consultations: number;
+  pb_victims_unreconciled: number;
+  ready: boolean;
+}
+
+/**
+ * What the triage screen needs to draw its pickers in one round trip: the
+ * crisis units that actually have a destination rule (with the rule's default
+ * target visible), and the printed PB bracelet pool.
+ */
+export interface PbVictimDirectory {
+  crisis_units: {
+    unit_id: string;
+    code: string;
+    name: string;
+    admission_kind: 'stationnaire' | 'ambulatoire' | 'none';
+    target_unit_id: string | null;
+    target_unit_code: string | null;
+    target_unit_name: string | null;
+  }[];
+  pb_pool: { patient_id: string; pb_code: string }[];
+}
+
+// ---------------------------------------------------------------------------
+// The form engine (dynamic fiches)
+// ---------------------------------------------------------------------------
+
+/**
+ * A form definition. The `schema` is the load-bearing part: sections of typed
+ * fields plus an optional `scoring` block. The renderer reads this and draws
+ * whatever form the data describes — nothing about a given fiche is hardcoded.
+ */
+export interface FormTemplate {
+  id: string;
+  code: string;
+  version: number;
+  industry: string | null;
+  title: string;
+  status: 'draft' | 'active' | 'retired';
+  schema: FormSchema;
+}
+
+export interface FormSchema {
+  sections?: FormSection[];
+  scoring?: FormScoring;
+}
+
+export interface FormSection {
+  key: string;
+  label: string;
+  fields: FormField[];
+}
+
+export interface FormField {
+  key: string;
+  label: string;
+  type: 'text' | 'number' | 'choice' | 'boolean' | 'date';
+  required?: boolean;
+  /** Only for `choice`. Each option carries the value that gets summed if it is a scored field. */
+  options?: { value: number | string; label: string }[];
+}
+
+export interface FormScoring {
+  fields: string[];
+  bands?: { min?: number; max?: number; label: string }[];
+}
+
+/** A submitted fiche. It carries its own schema snapshot, so it renders and
+ * scores on its own even if the template is retired tomorrow. */
+export interface FormResponse {
+  id: string;
+  template_code: string;
+  template_version: number;
+  patient_id: string | null;
+  patient_name: string | null;
+  activation_id: string | null;
+  answers: Record<string, unknown>;
+  score: number | null;
+  score_band: string | null;
+  filled_by_name: string | null;
+  filled_at: string;
+}
+
 /**
  * One row of the export registry — what this caller may pull, and how much
  * of it there is.

@@ -7,9 +7,12 @@
 //! During development the Vite dev server proxies `/api` here instead, and this
 //! module is not used.
 
+use axum::extract::State;
 use axum::http::{header, HeaderValue, StatusCode, Uri};
 use axum::response::{Html, IntoResponse, Response};
 use rust_embed::Embed;
+
+use crate::state::AppState;
 
 #[derive(Embed)]
 #[folder = "../../apps/ui/dist"]
@@ -20,15 +23,12 @@ struct Assets;
 ///
 /// Any path that is not an API route belongs to the single-page app: unknown paths
 /// return `index.html` so client-side routing works after a refresh.
-pub async fn serve_frontend(uri: Uri) -> Response {
+pub async fn serve_frontend(State(state): State<AppState>, uri: Uri) -> Response {
     let path = uri.path().trim_start_matches('/');
 
     // The root and any extension-less path is a client-side route.
     if path.is_empty() {
-        return match Assets::get("index.html") {
-            Some(file) => html_response(file.data),
-            None => shell_missing(),
-        };
+        return shell_response(&state);
     }
 
     if let Some(file) = Assets::get(path) {
@@ -50,9 +50,51 @@ pub async fn serve_frontend(uri: Uri) -> Response {
     }
 
     // Not a file: hand the SPA shell over and let the router decide.
+    shell_response(&state)
+}
+
+/// The SPA shell, with the Google Tag Manager bootstrap injected when the
+/// operator configured `gtm_id`. With no id configured — the shipped default
+/// — the served HTML is exactly what Vite built, and nothing third-party is
+/// loaded.
+fn shell_response(state: &AppState) -> Response {
     match Assets::get("index.html") {
-        Some(file) => html_response(file.data),
+        Some(file) => {
+            let html = String::from_utf8_lossy(&file.data).into_owned();
+            let html = match state.config.gtm_id.as_deref() {
+                Some(id) => inject_gtm(&html, id),
+                None => html,
+            };
+            (
+                StatusCode::OK,
+                [(header::CACHE_CONTROL, HeaderValue::from_static("no-cache"))],
+                Html(html),
+            )
+                .into_response()
+        }
         None => shell_missing(),
+    }
+}
+
+/// Insert the Google Tag Manager bootstrap just before `</head>`.
+///
+/// `gtm_id` is validated at config load (`GTM-` plus uppercase alphanumerics),
+/// so it goes into the URL without escaping. A shell without `</head>` is
+/// returned untouched rather than appended somewhere unpredictable.
+fn inject_gtm(html: &str, gtm_id: &str) -> String {
+    let snippet = format!(
+        r#"<script async src="https://www.googletagmanager.com/gtm.js?id={id}"></script>
+<script>
+  window.dataLayer = window.dataLayer || [];
+  function gtag(){{dataLayer.push(arguments);}}
+  gtag('js', new Date());
+</script>
+"#,
+        id = gtm_id
+    );
+    match html.find("</head>") {
+        Some(idx) => format!("{}{}{}", &html[..idx], snippet, &html[idx..]),
+        None => html.to_owned(),
     }
 }
 
@@ -84,26 +126,39 @@ fn cache_for(path: &str) -> &'static str {
     }
 }
 
-fn html_response(data: std::borrow::Cow<'static, [u8]>) -> Response {
-    (
-        StatusCode::OK,
-        [(header::CACHE_CONTROL, HeaderValue::from_static("no-cache"))],
-        Html(String::from_utf8_lossy(&data).into_owned()),
-    )
-        .into_response()
-}
-
 fn shell_missing() -> Response {
     (
         StatusCode::SERVICE_UNAVAILABLE,
         Html(
             "<html lang=\"en\"><body style=\"font-family:system-ui;padding:3rem;max-width:40rem;margin:auto\">\
-             <h1>The interface has not been built</h1>\
+             <h1>The interface has not been built</h1>\n\
              <p>This server was compiled without the web UI embedded. Build it with\n\
-             <code>npm --prefix apps/ui run build</code> and rebuild the server.</p>\
-             <p>The API is still reachable under <code>/api</code>.</p>\
+             <code>npm --prefix apps/ui run build</code> and rebuild the server.</p>\n\
+             <p>The API is still reachable under <code>/api</code>.</p>\n\
              </body></html>",
         ),
     )
         .into_response()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn inject_gtm_lands_before_head_close() {
+        let html = "<html><head><title>x</title></head><body></body></html>";
+        let out = inject_gtm(html, "GTM-NP4GB99M");
+        let tag = out.find("gtm.js").expect("gtm bootstrap present");
+        let close = out.find("</head>").expect("head still closes");
+        assert!(tag < close, "snippet must sit inside <head>");
+        assert_eq!(out.matches("googletagmanager").count(), 1);
+        assert!(out.ends_with("<body></body></html>"));
+    }
+
+    #[test]
+    fn inject_gtm_without_head_is_unchanged() {
+        let html = "<html><body>no head</body></html>";
+        assert_eq!(inject_gtm(html, "GTM-ABC123"), html);
+    }
 }

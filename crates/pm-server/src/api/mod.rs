@@ -6,6 +6,7 @@ pub mod blocks;
 pub mod board;
 pub mod export;
 pub mod forecast;
+pub mod forms;
 pub mod hygiene;
 pub mod import;
 pub mod materiel;
@@ -20,6 +21,7 @@ pub mod settings;
 pub mod stays;
 pub mod structure;
 pub mod transports;
+pub mod victim;
 pub mod visites;
 pub mod vocab;
 
@@ -229,6 +231,10 @@ pub fn router(state: AppState) -> Router {
         // so nothing here can be a bare `/recalls/{id}` — that would collide
         // with `/{id}/lift` at the same depth.
         .nest("/api/plan-blanc", plan_blanc::routes())
+        // The form engine is its own namespace: templates and responses are
+        // not surge-specific even though a crisis fills them, so they sit at
+        // /api/forms rather than under the plan-blanc module.
+        .nest("/api", forms::routes())
         .nest("/api/admin", admin::routes())
         .nest("/api/admin", settings::admin_routes())
         // Both must sit above the /api/{*rest} catch-all below, or every

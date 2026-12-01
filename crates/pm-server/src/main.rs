@@ -362,8 +362,20 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             let state = AppState::new(pool, Arc::new(config.clone()), Arc::new(ws::Hub::new()));
             let app = api::router(state.clone())
                 .layer(
+                    // Path only, no query string: /ws authenticates with a
+                    // `?token=` parameter (browsers cannot set a header on a
+                    // WebSocket handshake), and the stock DefaultMakeSpan logs
+                    // the full URI — that would put a live session token in
+                    // the access log.
                     tower_http::trace::TraceLayer::new_for_http().make_span_with(
-                        tower_http::trace::DefaultMakeSpan::new().level(tracing::Level::INFO),
+                        |request: &axum::http::Request<_>| {
+                            tracing::info_span!(
+                                "request",
+                                method = %request.method(),
+                                uri = %request.uri().path(),
+                                version = ?request.version(),
+                            )
+                        },
                     ),
                 )
                 .layer(

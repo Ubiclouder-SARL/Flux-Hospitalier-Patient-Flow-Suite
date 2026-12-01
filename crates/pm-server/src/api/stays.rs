@@ -167,6 +167,19 @@ fn decide(checks: &[Check], user: &AuthUser, acknowledged: &[String]) -> Evaluat
     }
 }
 
+/// Coordinators only touch their own wards. `AuthUser::can_access_unit`
+/// documents the rule; the placement rules engine only carries it as an
+/// advisory flag (`actor_owns_target`), so the handler enforces it outright:
+/// a PED coordinator must not be able to admit, move, activate or discharge
+/// anybody in CARDIOLOGY, whatever the placement checks say about the bed.
+fn guard_unit(user: &AuthUser, unit_id: Uuid) -> ApiResult<()> {
+    ApiError::ensure(
+        user.can_access_unit(unit_id),
+        ApiError::Forbidden,
+        "this unit is outside your assigned units",
+    )
+}
+
 fn window_of(body: &PlacementBody) -> ApiResult<TimeRange> {
     let start = parse_time(&body.planned_start)?;
     let end = body
@@ -253,6 +266,7 @@ async fn admit(
     let bed = candidate.bed;
     let room = candidate.room;
     let unit = candidate.unit;
+    guard_unit(&user, unit.id)?;
     let grade = candidate.grade;
     let is_overflow = patient
         .specialty_id
@@ -350,12 +364,24 @@ async fn activate(
 ) -> ApiResult<Json<serde_json::Value>> {
     user.require(Role::UnitCoordinator)?;
 
+    let mut tx = state.pool.begin().await?;
+
+    // Same ward rule as admit: arriving a patient who is not yours is exactly
+    // as much a cross-ward write as placing them.
+    let unit_id: Option<Uuid> = sqlx::query_scalar("SELECT unit_id FROM stays WHERE id = $1")
+        .bind(id)
+        .fetch_optional(&mut *tx)
+        .await?;
+    if let Some(unit) = unit_id {
+        guard_unit(&user, unit)?;
+    }
+
     let result = sqlx::query(
         "UPDATE stays SET status = 'active', actual_start = now(), version = version + 1, updated_at = now()
           WHERE id = $1 AND status = 'planned'",
     )
     .bind(id)
-    .execute(&state.pool)
+    .execute(&mut *tx)
     .await?;
 
     ApiError::ensure(
@@ -364,13 +390,17 @@ async fn activate(
         "this stay is not in the planned state",
     )?;
 
+    // One transaction: a stay that arrived but whose admission movement stayed
+    // 'planned' would put the board and the movement ledger out of agreement.
     sqlx::query(
         "UPDATE movements SET status = 'done', executed_at = now()
           WHERE stay_id = $1 AND kind = 'admission' AND status = 'planned'",
     )
     .bind(id)
-    .execute(&state.pool)
+    .execute(&mut *tx)
     .await?;
+
+    tx.commit().await?;
 
     crate::audit::record(
         &state.pool,
@@ -452,6 +482,9 @@ async fn discharge(
         }
     };
 
+    // Discharging is a write against the ward that holds the bed.
+    guard_unit(&user, stay.unit_id)?;
+
     let mut tx = state.pool.begin().await?;
 
     // Backdated when the ward says so; otherwise now. Capped at now because a
@@ -470,7 +503,7 @@ async fn discharge(
         None => Utc::now(),
     };
 
-    sqlx::query(
+    let updated = sqlx::query(
         "UPDATE stays SET status = 'completed', actual_end = $3, version = version + 1, updated_at = now()
           WHERE id = $1 AND version = $2",
     )
@@ -479,6 +512,16 @@ async fn discharge(
     .bind(when)
     .execute(&mut *tx)
     .await?;
+
+    // Optimistic lock: a stale version means somebody else discharged or moved
+    // this stay first. Without this check the movement INSERT below commits a
+    // second discharge and a second cleaning block for a stay this request
+    // never actually changed.
+    ApiError::ensure(
+        updated.rows_affected() == 1,
+        ApiError::Conflict,
+        "this stay changed while you were working on it — reload and try again",
+    )?;
 
     sqlx::query(
         "INSERT INTO movements (id, stay_id, patient_id, kind, status, from_bed_id, scheduled_at, executed_at, reason_code)
@@ -579,15 +622,19 @@ async fn r#move(
         ));
     }
 
+    // A move is two ward writes: the ward the patient leaves and the ward
+    // they enter. Both must be the caller's.
+    guard_unit(&user, stay.unit_id)?;
+    guard_unit(&user, candidate.unit.id)?;
+
     let from_bed = stay.bed_id;
     let to_bed = candidate.bed.id;
     let is_downgrade = candidate.grade < current_grade;
 
     let mut tx = state.pool.begin().await?;
 
-    sqlx::query(
+    let updated = sqlx::query(
         "UPDATE stays SET bed_id = $1, room_id = $2, unit_id = $3,
-                         grade_at_admission = grade_at_admission,
                          move_count = move_count + 1,
                          version = version + 1, updated_at = now()
           WHERE id = $4 AND version = $5",
@@ -605,6 +652,14 @@ async fn r#move(
         }
         other => ApiError::Internal(other.to_string()),
     })?;
+
+    // Same optimistic-lock rule as `discharge`: a stale version means the
+    // movement INSERT below would describe a transfer that never happened.
+    ApiError::ensure(
+        updated.rows_affected() == 1,
+        ApiError::Conflict,
+        "this stay changed while you were working on it — reload and try again",
+    )?;
 
     sqlx::query(
         "INSERT INTO movements (id, stay_id, patient_id, kind, status, from_bed_id, to_bed_id, scheduled_at, executed_at, reason_code)

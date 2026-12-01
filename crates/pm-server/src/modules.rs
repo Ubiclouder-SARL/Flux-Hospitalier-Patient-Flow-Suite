@@ -424,6 +424,36 @@ static PLAN_BLANC: ModuleDef = ModuleDef {
             Role::Viewer,
         ),
         nav(
+            "/plan-blanc/triage",
+            "nav.pbTriage",
+            "alert",
+            Role::Viewer,
+        ),
+        nav(
+            "/plan-blanc/supervision",
+            "nav.pbSupervision",
+            "shield",
+            Role::Viewer,
+        ),
+        nav(
+            "/plan-blanc/recoupement",
+            "nav.pbRecoupement",
+            "users",
+            Role::Viewer,
+        ),
+        nav(
+            "/plan-blanc/reconciliation",
+            "nav.pbReconciliation",
+            "check",
+            Role::Viewer,
+        ),
+        nav(
+            "/plan-blanc/fiches",
+            "nav.pbFiches",
+            "save",
+            Role::Viewer,
+        ),
+        nav(
             "/plan-blanc/journal",
             "nav.pbJournal",
             "calendar-long",

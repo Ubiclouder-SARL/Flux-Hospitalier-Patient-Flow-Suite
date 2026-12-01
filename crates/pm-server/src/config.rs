@@ -24,6 +24,10 @@ pub struct Config {
     /// Serve over HTTPS with the internal CA. On by default; the deployment is
     /// expected to run encrypted even on a LAN.
     pub tls: bool,
+    /// Google Tag Manager container id (e.g. `GTM-NP4GB99M`). When set, the
+    /// GTM bootstrap is injected into the served HTML shell. Unset by
+    /// default: the shipped product loads nothing from third parties.
+    pub gtm_id: Option<String>,
     /// Where the bundled PostgreSQL binaries live. Falls back to PATH lookup.
     pub pg_bin_dir: Option<PathBuf>,
     /// Port the bundled cluster listens on (loopback only).
@@ -41,6 +45,7 @@ impl Default for Config {
             lockout_minutes: 15,
             request_sla_minutes: 45,
             tls: true,
+            gtm_id: None,
             pg_bin_dir: None,
             pg_port: 15433,
         }
@@ -58,6 +63,9 @@ struct FileConfig {
     lockout_minutes: Option<i64>,
     request_sla_minutes: Option<i64>,
     tls: Option<bool>,
+    gtm_id: Option<String>,
+    pg_bin_dir: Option<String>,
+    pg_port: Option<i64>,
 }
 
 impl Config {
@@ -90,6 +98,17 @@ impl Config {
             if let Some(v) = file.tls {
                 cfg.tls = v;
             }
+            if let Some(v) = file.gtm_id {
+                cfg.gtm_id = validate_gtm_id(v);
+            }
+            if let Some(v) = file.pg_bin_dir {
+                cfg.pg_bin_dir = Some(PathBuf::from(v));
+            }
+            if let Some(v) = file.pg_port {
+                if let Ok(p) = u16::try_from(v) {
+                    cfg.pg_port = p;
+                }
+            }
         }
 
         if let Ok(v) = std::env::var("PM_DATABASE_URL") {
@@ -106,6 +125,22 @@ impl Config {
                 v.trim().to_lowercase().as_str(),
                 "1" | "true" | "yes" | "on"
             );
+        }
+        if let Ok(v) = std::env::var("PM_GTM_ID") {
+            cfg.gtm_id = validate_gtm_id(v);
+        }
+        // The escape hatch the backup/embedded-db error messages promise: where
+        // pg_dump/psql/initdb live when they are not next to the executable
+        // and not on PATH.
+        if let Ok(v) = std::env::var("PM_PG_BIN") {
+            if !v.trim().is_empty() {
+                cfg.pg_bin_dir = Some(PathBuf::from(v.trim()));
+            }
+        }
+        if let Ok(v) = std::env::var("PM_PG_PORT") {
+            if let Ok(p) = v.trim().parse::<u16>() {
+                cfg.pg_port = p;
+            }
         }
 
         cfg
@@ -155,6 +190,24 @@ fn default_data_dir() -> PathBuf {
         .ok()
         .and_then(|p| p.parent().map(|d| d.to_path_buf()))
         .unwrap_or_else(|| PathBuf::from("."))
+}
+
+/// Accept only a bare GTM container id: `GTM-` plus uppercase alphanumerics.
+///
+/// The value ends up inside the served HTML, so this is an allowlist rather
+/// than escaping at the use site — anything else is dropped with a warning
+/// and the shell stays clean.
+fn validate_gtm_id(raw: String) -> Option<String> {
+    let v = raw.trim();
+    let rest = v.strip_prefix("GTM-")?;
+    if (1..=12).contains(&rest.len())
+        && rest.chars().all(|c| c.is_ascii_uppercase() || c.is_ascii_digit())
+    {
+        Some(v.to_owned())
+    } else {
+        tracing::warn!("ignoring invalid GTM container id, expected GTM-XXXXXXXX");
+        None
+    }
 }
 
 /// Generate a URL-safe random password from the OS CSPRNG.
@@ -218,7 +271,8 @@ pub fn write_default_config(path: &Path) -> std::io::Result<()> {
                session_ttl_hours = 12\n\
                max_failed_logins = 8\n\
                lockout_minutes = 15\n\
-               request_sla_minutes = 45\n";
+               request_sla_minutes = 45\n\
+               # gtm_id = \"GTM-XXXXXXXX\"  # optional Google Tag Manager id; unset loads nothing\n";
     std::fs::write(path, body)
 }
 
@@ -254,5 +308,33 @@ mod tests {
         assert_eq!(cfg.session_ttl_hours, 12);
         assert!(cfg.max_failed_logins > 0);
         assert!(cfg.bind_addr.contains(':'));
+        assert_eq!(cfg.gtm_id, None);
+    }
+
+    #[test]
+    fn gtm_ids_are_validated_at_the_boundary() {
+        assert_eq!(
+            validate_gtm_id("GTM-NP4GB99M".into()).as_deref(),
+            Some("GTM-NP4GB99M")
+        );
+        assert_eq!(
+            validate_gtm_id("  GTM-ABC123  ".into()).as_deref(),
+            Some("GTM-ABC123")
+        );
+        // Only a bare container id ever reaches the served HTML.
+        assert_eq!(validate_gtm_id("\"><script>alert(1)</script>".into()), None);
+        assert_eq!(validate_gtm_id("GTM-".into()), None);
+        assert_eq!(validate_gtm_id("gtm-abc123".into()), None);
+        assert_eq!(validate_gtm_id("UA-123456-7".into()), None);
+    }
+
+    #[test]
+    fn parses_gtm_id_from_file() {
+        let text = "gtm_id = \"GTM-NP4GB99M\"\n";
+        let cfg = toml_like(text).unwrap();
+        assert_eq!(
+            validate_gtm_id(cfg.gtm_id.unwrap()).as_deref(),
+            Some("GTM-NP4GB99M")
+        );
     }
 }

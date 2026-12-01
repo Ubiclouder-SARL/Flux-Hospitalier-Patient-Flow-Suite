@@ -4610,3 +4610,162 @@ tbody tr.row-broken:hover {
   margin-top: 0.6rem;
 }
 
+/* ---------------------------------------------------------------------------
+ * Plan Blanc — victim chain + dynamic fiches
+ *
+ * These screens reuse the app's tokens; the only new visual ideas are the
+ * approval pill (a deviation's state must be readable at a glance down the
+ * triage list) and the reconciliation checklist (done vs. open). Nothing here
+ * competes with the bed green/red: pending is amber, approved borrows the bed
+ * green, refused borrows the block red.
+ * ------------------------------------------------------------------------- */
+
+.pb-badge {
+  display: inline-block;
+  font-size: 0.68rem;
+  font-weight: 700;
+  padding: 0.1rem 0.45rem;
+  border-radius: 999px;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  background: var(--surface-2);
+  color: var(--text-muted);
+}
+.pb-badge-routed {
+  background: var(--bed-reserved-bg);
+  color: var(--bed-reserved);
+}
+.pb-badge-pending {
+  background: var(--severity-warn);
+  color: #fff;
+}
+.pb-badge-approved {
+  background: var(--bed-free);
+  color: #fff;
+}
+.pb-badge-refused {
+  background: var(--severity-block);
+  color: #fff;
+}
+
+/* A row still waiting on a gate gets a faint amber wash so it lifts off the
+   settled rows without shouting. */
+.pb-pending {
+  background: var(--bed-cleaning-bg);
+}
+
+.pb-hint {
+  color: var(--text-muted);
+  font-size: 0.85rem;
+  margin: 0.35rem 0 0;
+}
+.pb-hint.warn {
+  color: var(--severity-warn);
+}
+
+/* The inline approve / refuse controls beside a pending line. */
+.pb-decision {
+  display: flex;
+  gap: 0.4rem;
+  align-items: center;
+  flex-wrap: wrap;
+}
+.pb-decision input[type='text'] {
+  flex: 1 1 8rem;
+  min-width: 6rem;
+}
+
+/* Reconciliation banner: green when clear, amber when blocked. */
+.pb-recon-banner.ok {
+  border-left: 4px solid var(--bed-free);
+  background: var(--bed-free-bg);
+}
+.pb-recon-banner.warn {
+  border-left: 4px solid var(--severity-warn);
+  background: var(--bed-cleaning-bg);
+}
+
+.pb-checklist {
+  list-style: none;
+  padding: 0;
+  margin: 0;
+  display: grid;
+  gap: 0.35rem;
+}
+.pb-checklist li {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+}
+.pb-checklist li.done {
+  color: var(--bed-free);
+}
+.pb-checklist li.open {
+  color: var(--severity-warn);
+  font-weight: 600;
+}
+
+.pb-fiche-result {
+  border-left: 4px solid var(--accent);
+}
+
+/* --- The generic fiche renderer ------------------------------------------- *
+ * Nothing here knows what a given fiche is; it only lays out whatever sections
+ * and typed fields the template's schema describes. */
+.form-renderer {
+  display: grid;
+  gap: 1rem;
+}
+.form-section {
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 0.9rem 1rem 1rem;
+  margin: 0;
+}
+.form-section > legend {
+  font-weight: 700;
+  padding: 0 0.4rem;
+  color: var(--accent);
+}
+.form-field {
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+  margin-top: 0.6rem;
+}
+.form-field > label {
+  font-size: 0.82rem;
+  color: var(--text-muted);
+}
+.form-field input,
+.form-field select {
+  padding: 0.4rem 0.5rem;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  font: inherit;
+  background: var(--surface);
+  color: var(--text);
+}
+.form-field input:focus,
+.form-field select:focus {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+.form-field-inline {
+  flex-direction: row;
+  align-items: center;
+  gap: 0.5rem;
+}
+.form-field-inline > label {
+  font-size: 0.9rem;
+  color: var(--text);
+}
+
+/* A checkbox that sits inline in the filter bar (e.g. "bind to crisis"). */
+.filter-group-inline {
+  flex-direction: row;
+  align-items: center;
+  gap: 0.45rem;
+  align-self: flex-end;
+}
+

@@ -649,6 +649,65 @@ fn dataset(name: &str) -> ApiResult<Dataset> {
             scoped: false,
             admin: false,
         },
+        "pb_triage" => Dataset {
+            headers: &[
+                "activation", "patient", "pb_code", "crisis_unit", "severity", "status",
+                "admission_kind", "target_unit", "approval_state", "recorded_by", "recorded_at",
+            ],
+            sql: "SELECT a.status, p.first_name || ' ' || p.last_name, COALESCE(p.pb_code, ''), \
+                        cu.code, t.severity, t.status, COALESCE(t.admission_kind, ''), \
+                        COALESCE(t.target_unit_label, ''), t.approval_state, \
+                        COALESCE(rb.display_name, ''), to_char(t.recorded_at, 'YYYY-MM-DD HH24:MI') \
+                   FROM pb_triage_records t \
+                   JOIN pb_activations a ON a.id = t.activation_id \
+                   JOIN patients p ON p.id = t.patient_id \
+                   JOIN units cu ON cu.id = t.crisis_unit_id \
+                   LEFT JOIN users rb ON rb.id = t.recorded_by \
+                  ORDER BY a.triggered_at DESC, t.recorded_at",
+            scoped: false,
+            admin: false,
+        },
+        "pb_supervision" => Dataset {
+            headers: &[
+                "activation", "patient", "kind", "unit", "reason", "status",
+                "requested_by", "requested_at", "decided_by", "decided_at",
+            ],
+            sql: "SELECT a.status, p.first_name || ' ' || p.last_name, r.kind, \
+                        COALESCE(u.name, ''), r.reason, r.status, \
+                        COALESCE(rq.display_name, ''), to_char(r.requested_at, 'YYYY-MM-DD HH24:MI'), \
+                        COALESCE(dc.display_name, ''), \
+                        COALESCE(to_char(r.decided_at, 'YYYY-MM-DD HH24:MI'), '') \
+                   FROM pb_supervision_requests r \
+                   JOIN pb_activations a ON a.id = r.activation_id \
+                   JOIN patients p ON p.id = r.patient_id \
+                   LEFT JOIN units u ON u.id = r.unit_id \
+                   LEFT JOIN users rq ON rq.id = r.requested_by \
+                   LEFT JOIN users dc ON dc.id = r.decided_by \
+                  ORDER BY a.triggered_at DESC, r.status = 'pending' DESC, r.requested_at",
+            scoped: false,
+            admin: false,
+        },
+        "pb_corrections" => Dataset {
+            headers: &[
+                "activation", "pb_code", "proposed_first", "proposed_last", "proposed_sex",
+                "proposed_birth", "status", "requested_by", "requested_at",
+                "approved_by", "approved_at",
+            ],
+            sql: "SELECT a.status, COALESCE(p.pb_code, ''), c.proposed_first_name, \
+                        c.proposed_last_name, COALESCE(c.proposed_sex, ''), \
+                        COALESCE(c.proposed_birth_date::text, ''), c.status, \
+                        COALESCE(rq.display_name, ''), to_char(c.requested_at, 'YYYY-MM-DD HH24:MI'), \
+                        COALESCE(ap.display_name, ''), \
+                        COALESCE(to_char(c.approved_at, 'YYYY-MM-DD HH24:MI'), '') \
+                   FROM pb_identity_corrections c \
+                   JOIN pb_activations a ON a.id = c.activation_id \
+                   JOIN patients p ON p.id = c.patient_id \
+                   LEFT JOIN users rq ON rq.id = c.requested_by \
+                   LEFT JOIN users ap ON ap.id = c.approved_by \
+                  ORDER BY a.triggered_at DESC, c.status = 'pending' DESC, c.requested_at",
+            scoped: false,
+            admin: false,
+        },
         other => {
             return Err(ApiError::BadRequest(format!(
                 "unknown export `{other}` — call GET /api/export for the list of datasets \
@@ -736,6 +795,9 @@ const DATASETS: &[&str] = &[
     "pb_recalls",
     "pb_delegations",
     "pb_journal",
+    "pb_triage",
+    "pb_supervision",
+    "pb_corrections",
 ];
 
 #[derive(serde::Serialize)]
@@ -985,6 +1047,20 @@ async fn export(
         ))
         .unwrap(),
     );
+
+    // Bulk egress gets an accountability trail: who pulled which dataset and
+    // how many rows it held. The board may show patients to any authenticated
+    // user by design; an untracked full CSV export does not have to be.
+    crate::audit::record(
+        &state.pool,
+        Some(&user),
+        "export.downloaded",
+        "export",
+        None,
+        serde_json::json!({ "dataset": name, "rows": rows.len() }),
+    )
+    .await;
+
     Ok((h, body))
 }
 

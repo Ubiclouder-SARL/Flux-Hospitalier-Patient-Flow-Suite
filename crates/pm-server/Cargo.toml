@@ -43,3 +43,10 @@ rustls-pemfile = "2"
 time = { version = "0.3", features = ["std"] }
 chrono-tz = "0.10.4"
 image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
+
+[dev-dependencies]
+# Blocking HTTP client for the user-style integration tests
+# (crates/pm-server/tests/). No TLS: the harness drives the server with
+# `serve --http` on loopback. Pinned exactly because the error-variant API
+# moved in later minor releases and the harness matches it directly.
+ureq = { version = "=2.9", default-features = false }

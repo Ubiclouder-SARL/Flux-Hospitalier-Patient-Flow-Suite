@@ -81,6 +81,10 @@ pub fn routes() -> Router<AppState> {
             get(list_delegations).post(add_delegation),
         )
         .route("/{id}/journal", get(list_journal).post(add_journal))
+        // The victim chain lives in its own file but shares this module's
+        // namespace and gates, so it merges into the same router rather than
+        // nesting a second `/api/plan-blanc`.
+        .merge(crate::api::victim::routes())
 }
 
 // ---------------------------------------------------------------------------
@@ -1173,7 +1177,7 @@ async fn capacity(
     let mut total_unit_beds = 0i64;
     let mut total_unit_free = 0i64;
 
-    let mut ensure_unit = |unit_id: Uuid, units: &mut Vec<UnitCapacity>| {
+    let ensure_unit = |unit_id: Uuid, units: &mut Vec<UnitCapacity>| {
         if !units.iter().any(|u| u.unit_id == unit_id) {
             let name = snap
                 .units

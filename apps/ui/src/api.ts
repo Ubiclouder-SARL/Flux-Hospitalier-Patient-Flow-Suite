@@ -43,6 +43,14 @@ import type {
   PbRecall,
   PbSupply,
   PbTarget,
+  PbTriageRecord,
+  PbTriageResult,
+  PbSupervisionRequest,
+  PbCorrection,
+  PbReconciliation,
+  PbVictimDirectory,
+  FormTemplate,
+  FormResponse,
   PoolLine,
   PoolUnit,
   RoomType,
@@ -113,7 +121,10 @@ async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
   const payload = text ? JSON.parse(text) : null;
 
   if (!res.ok) {
-    const code = payload?.error ?? 'error';
+    // The server envelope is { code, message } (see crates/pm-server/src/
+    // error.rs); reading any other key silently degrades every stable code
+    // to 'error' and defeats localisation.
+    const code = payload?.code ?? 'error';
     const message = payload?.message ?? res.statusText;
     throw new ApiError(res.status, code, message);
   }
@@ -557,6 +568,110 @@ export const api = {
         method: 'POST',
         body: JSON.stringify({ text }),
       }),
+
+    // --- The victim chain -------------------------------------------------
+    // Triage is open to any module member: the nurse who finds the victim is
+    // not a crisis manager. The two approval gates are role-gated on the
+    // server (supervision_approver / recoupement_officer) with a four-eyes
+    // rule, so the UI shows the buttons and lets the server refuse the wrong
+    // hands rather than trying to predict them here.
+    victimDirectory: () => request<PbVictimDirectory>('/api/plan-blanc/victim-directory'),
+    triage: (id: string) => request<PbTriageRecord[]>(`/api/plan-blanc/${id}/triage`),
+    postTriage: (
+      id: string,
+      body: {
+        patient_id: string;
+        crisis_unit_id: string;
+        severity: string;
+        note?: string | null;
+        override_unit_id?: string | null;
+        bed_id?: string | null;
+      },
+    ) =>
+      request<PbTriageResult>(`/api/plan-blanc/${id}/triage`, {
+        method: 'POST',
+        body: JSON.stringify(body),
+      }),
+
+    supervision: (id: string) =>
+      request<PbSupervisionRequest[]>(`/api/plan-blanc/${id}/supervision`),
+    approveSupervision: (id: string, rid: string, note?: string | null) =>
+      request<{ status: string }>(`/api/plan-blanc/${id}/supervision/${rid}/approve`, {
+        method: 'POST',
+        body: JSON.stringify({ note }),
+      }),
+    refuseSupervision: (id: string, rid: string, note?: string | null) =>
+      request<{ status: string }>(`/api/plan-blanc/${id}/supervision/${rid}/refuse`, {
+        method: 'POST',
+        body: JSON.stringify({ note }),
+      }),
+
+    corrections: (id: string) => request<PbCorrection[]>(`/api/plan-blanc/${id}/corrections`),
+    proposeCorrection: (
+      id: string,
+      body: {
+        patient_id: string;
+        first_name: string;
+        last_name: string;
+        sex?: string | null;
+        birth_date?: string | null;
+        note?: string | null;
+      },
+    ) =>
+      request<{ correction_id: string; status: string }>(`/api/plan-blanc/${id}/corrections`, {
+        method: 'POST',
+        body: JSON.stringify(body),
+      }),
+    approveCorrection: (id: string, cid: string, note?: string | null) =>
+      request<{ status: string; patient_id: string }>(
+        `/api/plan-blanc/${id}/corrections/${cid}/approve`,
+        { method: 'POST', body: JSON.stringify({ note }) },
+      ),
+    refuseCorrection: (id: string, cid: string, note?: string | null) =>
+      request<{ status: string }>(`/api/plan-blanc/${id}/corrections/${cid}/refuse`, {
+        method: 'POST',
+        body: JSON.stringify({ note }),
+      }),
+
+    reconciliation: (id: string) =>
+      request<PbReconciliation>(`/api/plan-blanc/${id}/reconciliation`),
+  },
+
+  /**
+   * The form engine. Not module-gated the way the surge is: a fiche is a
+   * clinical record, not a crisis-only artefact, so any signed-in user can
+   * read active templates and fill one. Authoring (create/activate) is
+   * admin-only, and activation is frozen while a plan blanc runs.
+   */
+  forms: {
+    templates: (params: { industry?: string; code?: string; status?: string } = {}) =>
+      request<FormTemplate[]>(`/api/forms/templates${qs(params)}`),
+    template: (id: string) => request<FormTemplate>(`/api/forms/templates/${id}`),
+    createTemplate: (body: {
+      code: string;
+      industry?: string | null;
+      title: string;
+      schema: unknown;
+    }) =>
+      request<FormTemplate>('/api/forms/templates', {
+        method: 'POST',
+        body: JSON.stringify(body),
+      }),
+    activateTemplate: (id: string) =>
+      request<FormTemplate>(`/api/forms/templates/${id}/activate`, { method: 'POST' }),
+    responses: (params: { patient_id?: string; activation_id?: string } = {}) =>
+      request<FormResponse[]>(`/api/forms/responses${qs(params)}`),
+    submitResponse: (body: {
+      template_id: string;
+      patient_id?: string | null;
+      stay_id?: string | null;
+      activation_id?: string | null;
+      answers: Record<string, unknown>;
+    }) =>
+      request<{ response_id: string; score: number | null; score_band: string | null }>(
+        '/api/forms/responses',
+        { method: 'POST', body: JSON.stringify(body) },
+      ),
   },
 
   transports: {
