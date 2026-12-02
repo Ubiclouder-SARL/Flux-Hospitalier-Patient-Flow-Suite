@@ -486,8 +486,9 @@ async fn put_unit_policy(
         .map_err(|_| ApiError::Forbidden("admin only".into()))?;
     save_policy(&state.pool, &unit_policy_key(unit_id), &body).await?;
 
-    let global = load_policy(&state.pool, "policy:global").await?;
-    let effective = layer(layer(defaults(), &global), &body);
+    // Re-read through the same layering the rest of the module uses, rather
+    // than re-deriving it here: the effective policy is one function's job.
+    let effective = effective_for(&state.pool, unit_id).await?;
 
     crate::audit::record(
         &state.pool,

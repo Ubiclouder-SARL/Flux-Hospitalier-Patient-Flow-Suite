@@ -346,6 +346,12 @@ pub struct CreateOrder {
     pub stay_id: Uuid,
     pub date: String,
     pub meal: String,
+    /// Accepted on the wire so older clients keep parsing, but deliberately not
+    /// read: the menu is resolved server-side in `create_order` (see the note
+    /// there), so a caller can no longer pin an order to a menu it never
+    /// offered. The field stays so "received and ignored" is explicit, not a
+    /// silent serde drop.
+    #[allow(dead_code)]
     pub menu_id: Option<Uuid>,
     pub option_code: Option<String>,
     pub note: Option<String>,
