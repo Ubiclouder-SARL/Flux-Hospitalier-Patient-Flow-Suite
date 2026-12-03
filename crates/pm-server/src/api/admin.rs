@@ -34,6 +34,7 @@ pub fn routes() -> Router<AppState> {
         )
         .route("/compat/hard", put(set_hard_flag))
         .route("/users", get(list_users).post(create_user))
+        .route("/users/{id}/export", put(set_export_allowed))
         .route("/audit", get(list_audit))
 }
 
@@ -672,6 +673,9 @@ pub struct UserView {
     pub locale: String,
     pub unit_scope: Vec<Uuid>,
     pub is_active: bool,
+    /// Whether this account may take data out of the building. Shown in the
+    /// users list so the grant is visible where the account is managed.
+    pub export_allowed: bool,
     pub last_login_at: Option<String>,
 }
 
@@ -681,7 +685,7 @@ async fn list_users(
 ) -> ApiResult<Json<Vec<UserView>>> {
     user.require(Role::Admin)?;
     let rows: Vec<UserRow> = sqlx::query_as(
-        "SELECT id, username, display_name, role, locale, unit_scope, is_active, last_login_at
+        "SELECT id, username, display_name, role, locale, unit_scope, is_active, export_allowed, last_login_at
            FROM users ORDER BY display_name",
     )
     .fetch_all(&state.pool)
@@ -697,6 +701,7 @@ async fn list_users(
                 locale: r.locale,
                 unit_scope: r.unit_scope,
                 is_active: r.is_active,
+                export_allowed: r.export_allowed,
                 last_login_at: r.last_login_at.map(|d| d.to_rfc3339()),
             })
             .collect(),
@@ -713,6 +718,11 @@ pub struct CreateUser {
     pub locale: Option<String>,
     #[serde(default)]
     pub unit_scope: Vec<Uuid>,
+    /// Off unless someone says otherwise. The default is the safe one, and it
+    /// matches the column: an account created for ward work does not arrive
+    /// with bulk egress attached to it.
+    #[serde(default)]
+    pub export_allowed: bool,
 }
 
 async fn create_user(
@@ -739,8 +749,8 @@ async fn create_user(
     let id = Uuid::now_v7();
 
     sqlx::query(
-        "INSERT INTO users (id, username, display_name, password_hash, role, locale, unit_scope)
-         VALUES ($1,$2,$3,$4,$5,$6,$7)",
+        "INSERT INTO users (id, username, display_name, password_hash, role, locale, unit_scope, export_allowed)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8)",
     )
     .bind(id)
     .bind(body.username.trim().to_lowercase())
@@ -749,6 +759,7 @@ async fn create_user(
     .bind(&body.role)
     .bind(body.locale.clone().unwrap_or_else(|| "fr".into()))
     .bind(&body.unit_scope)
+    .bind(body.export_allowed)
     .execute(&state.pool)
     .await
     .map_err(|e| match e {
@@ -764,7 +775,7 @@ async fn create_user(
         "user.created",
         "user",
         Some(id),
-        serde_json::json!({ "username": body.username, "role": body.role }),
+        serde_json::json!({ "username": body.username, "role": body.role, "export_allowed": body.export_allowed }),
     )
     .await;
 
@@ -776,7 +787,87 @@ async fn create_user(
         locale: body.locale.unwrap_or_else(|| "fr".into()),
         unit_scope: body.unit_scope,
         is_active: true,
+        export_allowed: body.export_allowed,
         last_login_at: None,
+    }))
+}
+
+// ---------------------------------------------------------------------------
+// The export grant
+// ---------------------------------------------------------------------------
+
+#[derive(Deserialize)]
+pub struct ExportGrant {
+    pub allowed: bool,
+}
+
+/// Grant or revoke one account's right to export.
+///
+/// The change lands immediately rather than at next login: `AuthUser` is read
+/// from the database on every request, so there is no cached copy of this flag
+/// for a revoked account to keep riding on. A download already in flight is
+/// past the gate and cannot be recalled — but the next one is refused, and the
+/// next page refresh drops the tab.
+///
+/// Admins are refused, deliberately. They hold export implicitly, so writing
+/// `false` to their column would change nothing — and an administrator who
+/// believes they revoked a colleague's export when they in fact revoked
+/// nothing is worse off than one who never tried. If an account must not be
+/// able to export, it must not be an admin.
+async fn set_export_allowed(
+    State(state): State<AppState>,
+    actor: AuthUser,
+    Path(id): Path<Uuid>,
+    Json(body): Json<ExportGrant>,
+) -> ApiResult<Json<UserView>> {
+    actor.require(Role::Admin)?;
+
+    let row: UserRow = sqlx::query_as(
+        "SELECT id, username, display_name, role, locale, unit_scope, is_active, export_allowed, last_login_at
+           FROM users WHERE id = $1",
+    )
+    .bind(id)
+    .fetch_optional(&state.pool)
+    .await?
+    .ok_or_else(|| ApiError::NotFound("no such user".into()))?;
+
+    ApiError::ensure(
+        row.role != "admin",
+        ApiError::BadRequest,
+        "administrators hold export implicitly, so this flag cannot restrict them; \
+         change the account's role instead",
+    )?;
+
+    sqlx::query("UPDATE users SET export_allowed = $1 WHERE id = $2")
+        .bind(body.allowed)
+        .bind(id)
+        .execute(&state.pool)
+        .await?;
+
+    crate::audit::record(
+        &state.pool,
+        Some(&actor),
+        if body.allowed {
+            "user.export.granted"
+        } else {
+            "user.export.revoked"
+        },
+        "user",
+        Some(id),
+        serde_json::json!({ "username": row.username, "allowed": body.allowed }),
+    )
+    .await;
+
+    Ok(Json(UserView {
+        id: row.id,
+        username: row.username,
+        display_name: row.display_name,
+        role: row.role,
+        locale: row.locale,
+        unit_scope: row.unit_scope,
+        is_active: row.is_active,
+        export_allowed: body.allowed,
+        last_login_at: row.last_login_at.map(|d| d.to_rfc3339()),
     }))
 }
 
@@ -876,6 +967,7 @@ struct UserRow {
     locale: String,
     unit_scope: Vec<Uuid>,
     is_active: bool,
+    export_allowed: bool,
     last_login_at: Option<chrono::DateTime<chrono::Utc>>,
 }
 

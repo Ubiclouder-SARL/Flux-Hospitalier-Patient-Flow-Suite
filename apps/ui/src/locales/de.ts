@@ -1735,6 +1735,11 @@ const de: Messages = {
         active: 'Aktiv',
         scope: 'Stationen',
         add: 'Benutzer hinzufügen',
+        export: 'Export erlaubt',
+        exportHint:
+          'Diesem Konto erlauben, Daten aus der Einrichtung zu exportieren. Exporte bleiben auf die Stationen beschränkt, auf die dieses Konto zugreifen kann.',
+        exportAdminImplicit:
+          'Administratoren haben stets Exportrecht; dieser Schalter kann sie nicht einschränken. Ändern Sie die Rolle des Kontos, um es zu verweigern.',
       },
       blockReasons: {
         intro:

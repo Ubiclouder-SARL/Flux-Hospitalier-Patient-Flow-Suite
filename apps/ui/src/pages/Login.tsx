@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { api, ApiError, setToken } from '../api';
+import { api, ApiError, setCsrf } from '../api';
 import type { Bootstrap, CurrentUser } from '../types';
 import { LANGUAGES, LANGUAGE_LABELS, rememberLanguage } from '../i18n';
 import { BrandMark } from '../components/BrandMark';
@@ -29,7 +29,10 @@ export function LoginPage({ onSignedIn }: Props) {
     setError(null);
     try {
       const res = await api.login(username, password);
-      setToken(res.token);
+      // The session itself is now the browser's httpOnly cookie — unreadable by
+      // script. What we keep is the CSRF token the server wants echoed back on
+      // every write.
+      setCsrf(res.csrf_token);
       const boot = await api.bootstrap();
       onSignedIn(res.user, boot);
     } catch (err) {
@@ -40,7 +43,7 @@ export function LoginPage({ onSignedIn }: Props) {
             : t('auth.badCredentials')
           : String(err),
       );
-      setToken(null);
+      setCsrf(null);
     } finally {
       setBusy(false);
     }

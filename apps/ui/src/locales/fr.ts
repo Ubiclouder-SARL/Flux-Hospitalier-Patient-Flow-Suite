@@ -1768,6 +1768,11 @@ const fr = {
         active: 'Actif',
         scope: 'Unités',
         add: 'Ajouter un utilisateur',
+        export: 'Export autorisé',
+        exportHint:
+          'Autoriser ce compte à exporter des données hors de l’établissement. Les exports restent limités aux unités auxquelles ce compte a accès.',
+        exportAdminImplicit:
+          'Les administrateurs disposent toujours de l’export ; ce curseur ne peut pas les restreindre. Changez le rôle du compte pour le lui refuser.',
       },
       blockReasons: {
         intro:

@@ -69,26 +69,55 @@ pub async fn upgrade(ws: WebSocketUpgrade, hub: Arc<Hub>) -> Response {
     ws.on_upgrade(move |socket| handle(socket, hub))
 }
 
-/// Axum handler: verify the session, then upgrade and pull the hub from state.
+/// Axum handler: spend a handshake ticket, then upgrade and pull the hub from state.
 ///
 /// The browser WebSocket API cannot send an `Authorization` header, so the
-/// session token travels as a `?token=` query parameter. It is hashed and
-/// checked against the sessions table exactly like a Bearer token, before the
-/// socket exists: a caller without a live session gets the standard JSON
-/// error envelope, never the event stream. The access log is pinned to the
-/// path (see the TraceLayer in `main.rs`) so the token never reaches it.
+/// caller presents a short-lived single-use ticket from
+/// `POST /api/auth/ws-ticket` as `?ticket=`. The old `?token=` form is refused
+/// outright rather than silently accepted: a session token in a query string is
+/// written to every proxy log between the ward and this box and to browser
+/// history, and it stays good for the token's whole lifetime. A ticket is good
+/// for seconds and for one socket.
+///
+/// Verification happens before the socket exists, so a caller without a live
+/// session gets the standard JSON error envelope and never the event stream.
+/// The access log is pinned to the path (see the TraceLayer in `main.rs`), so
+/// even the ticket does not reach it.
 pub async fn upgrade_handler(
     ws: WebSocketUpgrade,
     axum::extract::State(state): axum::extract::State<crate::state::AppState>,
     axum::extract::Query(q): axum::extract::Query<std::collections::HashMap<String, String>>,
 ) -> Response {
-    let Some(token) = q.get("token").filter(|t| !t.is_empty()) else {
-        return ApiError::Unauthorized("missing session token".into()).into_response();
+    if q.contains_key("token") {
+        // Named distinctly so an operator can see a stale client rather than
+        // guessing at an anonymous one. This describes the API's shape, which
+        // is public; it confirms nothing about any account.
+        return ApiError::Unauthorized(
+            "a session token in the URL is not accepted; request a ticket from POST /api/auth/ws-ticket"
+                .into(),
+        )
+        .into_response();
+    }
+
+    let Some(ticket) = q.get("ticket").filter(|t| !t.is_empty()) else {
+        return ApiError::Unauthorized(
+            "a WebSocket ticket is required; request one from POST /api/auth/ws-ticket".into(),
+        )
+        .into_response();
     };
-    match crate::auth::AuthUser::load_by_token(&state.pool, token).await {
-        Ok(_user) => upgrade(ws, state.hub.clone()).await,
-        // One stable answer for absent, revoked and expired alike.
-        Err(_) => ApiError::Unauthorized("invalid or expired session token".into()).into_response(),
+
+    // Spend it first: one ticket, one socket, whatever else happens.
+    let Some(redeemed) = state.tickets.redeem(ticket) else {
+        return ApiError::Unauthorized("invalid or expired WebSocket ticket".into()).into_response();
+    };
+
+    // The ticket is only as good as the session behind it. Re-checked here so a
+    // logout or a revocation between minting and dialling closes the door
+    // rather than being ridden through on the ticket.
+    match crate::auth::AuthUser::load_by_hash(&state.pool, &redeemed.session_hash).await {
+        Ok(user) if user.id == redeemed.user_id => upgrade(ws, state.hub.clone()).await,
+        // One stable answer for absent, revoked, expired and mismatched alike.
+        _ => ApiError::Unauthorized("invalid or expired WebSocket ticket".into()).into_response(),
     }
 }
 

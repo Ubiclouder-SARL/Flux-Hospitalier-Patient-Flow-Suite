@@ -1732,6 +1732,11 @@ const en: Messages = {
         active: 'Active',
         scope: 'Units',
         add: 'Add a user',
+        export: 'Export allowed',
+        exportHint:
+          'Let this account take data out of the hospital. Exports stay limited to the units this account can access.',
+        exportAdminImplicit:
+          'Administrators always have export; this switch cannot restrict them. Change the account’s role to deny it.',
       },
       blockReasons: {
         intro:

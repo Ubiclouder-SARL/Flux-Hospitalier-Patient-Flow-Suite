@@ -14,7 +14,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import { HashRouter, Navigate, Route, Routes, useLocation, useNavigate } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
-import { api, ApiError, getToken, setToken } from './api';
+import { api, ApiError, setCsrf } from './api';
 import type { Bootstrap, CurrentUser, ModuleView } from './types';
 import { TopBar } from './components/TopBar';
 import { BrandMark } from './components/BrandMark';
@@ -60,25 +60,28 @@ export function App() {
       await api.logout();
     } catch {
       // A logout that fails server-side still has to clear the client; leaving a
-      // dead token behind would strand the next user on a shared terminal.
+      // live credential behind would strand the next user on a shared terminal.
     }
-    setToken(null);
+    setCsrf(null);
     setUser(null);
     setBoot(null);
   }, []);
 
   useEffect(() => {
-    if (!getToken()) {
-      setChecking(false);
-      return;
-    }
+    // Ask, rather than guess. The session is an httpOnly cookie, so the app
+    // cannot inspect it — the only way to know whether this terminal is signed
+    // in is to try. `/api/auth/me` is a GET, so it needs no CSRF token, which
+    // is also what lets a terminal that lost its local copy (cleared storage, a
+    // second tab) recover the token from the session it already has instead of
+    // being bounced to the login screen for nothing.
     (async () => {
       try {
         const [me, b] = await Promise.all([api.me(), api.bootstrap()]);
+        if (me.csrf_token) setCsrf(me.csrf_token);
         setUser(me);
         setBoot(b);
       } catch (e) {
-        if (e instanceof ApiError && e.status === 401) setToken(null);
+        if (e instanceof ApiError && e.status === 401) setCsrf(null);
       } finally {
         setChecking(false);
       }

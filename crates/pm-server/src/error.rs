@@ -14,6 +14,9 @@ pub enum ApiError {
     Forbidden(String),
     NotFound(String),
     Conflict(String),
+    /// Rate/throttle rejection. Distinct from `Blocked` (a business rule) so the
+    /// client can surface "too many attempts, wait" and honour `Retry-After`.
+    TooManyRequests(&'static str, String),
     /// A well-formed request refused by a rule the caller can act on. Unlike the
     /// variants above, the code is chosen by the call site rather than fixed per
     /// variant, so the client can localise the reason and point at what would
@@ -37,6 +40,7 @@ impl ApiError {
             ApiError::NotFound(_) => "not_found",
             ApiError::Conflict(_) => "conflict",
             ApiError::Blocked(code, _) => *code,
+            ApiError::TooManyRequests(code, _) => *code,
             ApiError::Internal(_) => "internal",
         }
     }
@@ -49,6 +53,7 @@ impl ApiError {
             | ApiError::NotFound(m)
             | ApiError::Conflict(m)
             | ApiError::Blocked(_, m)
+            | ApiError::TooManyRequests(_, m)
             | ApiError::Internal(m) => m,
         }
     }
@@ -80,18 +85,28 @@ impl IntoResponse for ApiError {
             ApiError::NotFound(_) => StatusCode::NOT_FOUND,
             ApiError::Conflict(_) => StatusCode::CONFLICT,
             ApiError::Blocked(_, _) => StatusCode::CONFLICT,
+            ApiError::TooManyRequests(_, _) => StatusCode::TOO_MANY_REQUESTS,
             ApiError::Internal(_) => StatusCode::INTERNAL_SERVER_ERROR,
         };
 
-        if let ApiError::Internal(msg) = &self {
-            tracing::error!(%msg, "request failed");
-        }
+        // A raw `sqlx::Error` names tables, columns, constraints and pool
+        // internals. That detail belongs in the operator's log, never in the
+        // response: it maps the schema for an attacker and carries nothing the
+        // caller can act on. The stable `internal` code still lets the client
+        // localise the reason; only the free-text detail is withheld.
+        let message = match &self {
+            ApiError::Internal(msg) => {
+                tracing::error!(%msg, "request failed");
+                "internal error".to_string()
+            }
+            other => other.message().to_owned(),
+        };
 
         (
             status,
             axum::Json(ErrorBody {
                 code: self.code(),
-                message: self.message().to_owned(),
+                message,
             }),
         )
             .into_response()
@@ -108,3 +123,45 @@ impl From<sqlx::Error> for ApiError {
 }
 
 pub type ApiResult<T> = Result<T, ApiError>;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::response::IntoResponse;
+
+    /// The whole point of the error boundary: a database failure carries raw
+    /// schema detail (table, column, constraint, pool internals) that must
+    /// never reach the client. The response keeps a stable `internal` code and
+    /// a generic message; the detail stays in the log.
+    #[tokio::test]
+    async fn internal_errors_never_leak_detail_to_the_client() {
+        let leaked = "relation \"patients\" does not exist (pool timed out)";
+        let resp = ApiError::Internal(leaked.to_string()).into_response();
+
+        assert_eq!(resp.status(), StatusCode::INTERNAL_SERVER_ERROR);
+        let body = axum::body::to_bytes(resp.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        let text = String::from_utf8(body.to_vec()).unwrap();
+
+        assert!(text.contains("\"internal\""), "stable code must survive: {text}");
+        assert!(
+            !text.contains("patients") && !text.contains("pool timed out"),
+            "raw sqlx detail leaked to the client: {text}"
+        );
+        assert!(text.contains("internal error"), "generic message expected: {text}");
+    }
+
+    /// A non-internal error keeps its actionable message — only `Internal` is
+    /// scrubbed, so a validation reason the caller can act on is preserved.
+    #[tokio::test]
+    async fn client_errors_keep_their_message() {
+        let resp = ApiError::BadRequest("the reference is required".into()).into_response();
+        assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+        let body = axum::body::to_bytes(resp.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        let text = String::from_utf8(body.to_vec()).unwrap();
+        assert!(text.contains("the reference is required"), "{text}");
+    }
+}

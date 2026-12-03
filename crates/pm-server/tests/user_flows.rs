@@ -52,7 +52,7 @@ use uuid::Uuid;
 /// run the server is where the instrumented code lives, and a SIGKILLed
 /// server never writes its coverage file. The routers then read as 0 % even
 /// though every request landed. Bump `TESTS_TOTAL` when adding a test.
-const TESTS_TOTAL: usize = 10;
+const TESTS_TOTAL: usize = 12;
 static TESTS_LEFT: AtomicUsize = AtomicUsize::new(TESTS_TOTAL);
 
 fn lock() -> TestGuard {
@@ -311,6 +311,10 @@ struct Resp {
     body: Value,
     raw: String,
     content_type: String,
+    /// Every `Set-Cookie` the server sent. Needed to assert the session cookie's
+    /// flags — `HttpOnly` and `SameSite` are the controls, and they are only
+    /// observable here.
+    set_cookie: Vec<String>,
 }
 
 impl Resp {
@@ -324,6 +328,9 @@ struct Api {
     agent: ureq::Agent,
     base: String,
     token: Option<String>,
+    /// Extra headers applied to every request — how a test drives the cookie
+    /// and CSRF paths the browser would drive.
+    extra: Vec<(String, String)>,
 }
 
 impl Api {
@@ -335,6 +342,7 @@ impl Api {
                 .build(),
             base: base.to_owned(),
             token: None,
+            extra: Vec::new(),
         }
     }
 
@@ -344,11 +352,27 @@ impl Api {
         s
     }
 
+    /// Send an extra header on every request.
+    fn with_header(&self, name: &str, value: &str) -> Self {
+        let mut s = self.clone();
+        s.extra.push((name.to_owned(), value.to_owned()));
+        s
+    }
+
+    /// A client that authenticates by cookie only — exactly what the browser
+    /// does now, with no bearer token anywhere.
+    fn with_cookie(&self, cookie_header: &str) -> Self {
+        self.with_header("cookie", cookie_header)
+    }
+
     fn request(&self, method: &str, path: &str, body: Option<Value>) -> Resp {
         let url = format!("{}{}", self.base, path);
         let mut req = self.agent.request(method, &url);
         if let Some(t) = &self.token {
             req = req.set("authorization", &format!("Bearer {t}"));
+        }
+        for (k, v) in &self.extra {
+            req = req.set(k, v);
         }
         let sent = match body {
             Some(v) => req.set("content-type", "application/json").send_string(&v.to_string()),
@@ -362,6 +386,7 @@ impl Api {
             Err(other) => panic!("HTTP {method} {url} failed: {other}"),
         };
         let content_type = resp.header("content-type").unwrap_or("").to_owned();
+        let set_cookie = resp.all("set-cookie").into_iter().map(str::to_owned).collect();
         let mut raw = String::new();
         let _ = resp.into_reader().read_to_string(&mut raw);
         let body = serde_json::from_str(&raw).unwrap_or(Value::Null);
@@ -370,6 +395,7 @@ impl Api {
             body,
             raw,
             content_type,
+            set_cookie,
         }
     }
 
@@ -381,6 +407,9 @@ impl Api {
     }
     fn post_empty(&self, path: &str) -> Resp {
         self.request("POST", path, None)
+    }
+    fn put(&self, path: &str, body: Value) -> Resp {
+        self.request("PUT", path, Some(body))
     }
 
     /// Login exactly like the UI does. Panics with the server's own message
@@ -946,18 +975,68 @@ async fn permission_doors_hold() {
         "the refused admission must not have written a stay"
     );
 
-    // The event stream authenticates before it upgrades: no session, no feed.
+    // The event stream authenticates before it upgrades: no ticket, no feed.
     assert_eq!(ws_handshake_status(srv.port, "/ws"), 401);
     assert_eq!(
-        ws_handshake_status(srv.port, "/ws?token=not-a-real-session"),
+        ws_handshake_status(srv.port, "/ws?ticket=not-a-real-ticket"),
         401
     );
+    // An anonymous caller cannot mint a ticket either — the endpoint is not a
+    // public door into the feed.
+    assert_eq!(
+        Api::anonymous(&format!("http://127.0.0.1:{}", srv.port))
+            .post_empty("/api/auth/ws-ticket")
+            .status,
+        401,
+        "minting a ticket must require a session"
+    );
+
     let admin = anon.login("admin", "admin-libre-2026");
     let token = admin.token.clone().unwrap();
+    // The raw session token in the URL is refused outright. It used to work, and
+    // it was the whole reason the long-lived credential appeared in proxy logs
+    // and browser history. A valid session is not enough here: the *form* of
+    // the credential is what is rejected.
     assert_eq!(
         ws_handshake_status(srv.port, &format!("/ws?token={token}")),
+        401,
+        "a session token in the URL must no longer open the event stream"
+    );
+
+    // A minted ticket does — and only once.
+    let minted = admin.post_empty("/api/auth/ws-ticket");
+    assert_eq!(minted.status, 200, "ticket mint failed: {}", minted.raw);
+    assert!(
+        minted.json()["expires_in"].as_i64().unwrap_or(0) > 0,
+        "the response must say how long the ticket lives"
+    );
+    let ticket = minted.json()["ticket"]
+        .as_str()
+        .expect("the endpoint mints a ticket")
+        .to_owned();
+    assert_ne!(
+        ticket, token,
+        "the ticket must not be the session token itself"
+    );
+    assert_eq!(
+        ws_handshake_status(srv.port, &format!("/ws?ticket={ticket}")),
         101,
-        "a live session must be allowed to upgrade"
+        "a live ticket must be allowed to upgrade"
+    );
+    assert_eq!(
+        ws_handshake_status(srv.port, &format!("/ws?ticket={ticket}")),
+        401,
+        "a spent ticket must not open a second socket"
+    );
+    // And the minted ticket is not usable as a bearer credential for the rest
+    // of the API: it is scoped to the handshake and nothing else.
+    assert_eq!(
+        admin
+            .with_token(&ticket)
+            .get("/api/auth/me")
+            .status,
+        401,
+        "a handshake ticket must not authenticate ordinary API calls"
     );
 
     db.close().await;
@@ -981,6 +1060,374 @@ fn ws_handshake_status(port: u16, path: &str) -> u16 {
     let line = String::from_utf8_lossy(&buf[..n]).to_owned();
     let status_word = line.split_whitespace().nth(1).unwrap_or_default();
     status_word.parse().unwrap_or(0)
+}
+
+// ---------------------------------------------------------------------------
+// Scenario 4b — the cookie session, and the CSRF check that comes with it
+// ---------------------------------------------------------------------------
+
+/// The session moved from a script-readable token to an `HttpOnly` cookie.
+/// That closes one hole (an XSS cannot read the credential) and opens another
+/// (the browser attaches the cookie to requests the page never made). So the
+/// cookie path must be proven to *require* the CSRF echo, and the Bearer path
+/// proven to still work — it has no such exposure, and it is how every
+/// non-browser client keeps running through the transition.
+#[tokio::test]
+async fn cookie_session_requires_the_csrf_echo_and_bearer_does_not() {
+    if !db_configured_or_skip("cookie_session_requires_the_csrf_echo_and_bearer_does_not") {
+        return;
+    }
+    let _serial = lock();
+    let srv = server().await;
+    let anon = Api::anonymous(&srv.base);
+
+    let login = anon.post(
+        "/api/auth/login",
+        json!({ "username": "admin", "password": "admin-libre-2026" }),
+    );
+    assert_eq!(login.status, 200, "login failed: {}", login.raw);
+
+    // --- the cookie that is handed out is the one that was specified ---
+    let cookie = login
+        .set_cookie
+        .iter()
+        .find(|c| c.starts_with("pm_session="))
+        .cloned()
+        .unwrap_or_else(|| panic!("login must set the session cookie, got {:?}", login.set_cookie));
+    // HttpOnly is the whole reason for the change: script cannot read it.
+    assert!(cookie.contains("HttpOnly"), "session cookie must be HttpOnly: {cookie}");
+    // SameSite=Strict is the first CSRF layer — a cross-site request does not
+    // carry this cookie at all.
+    assert!(
+        cookie.contains("SameSite=Strict"),
+        "session cookie must be SameSite=Strict: {cookie}"
+    );
+    assert!(cookie.contains("Path=/"), "{cookie}");
+    let lc = cookie.to_ascii_lowercase();
+    assert!(lc.contains("max-age=") && !lc.contains("max-age=0"), "{cookie}");
+    // The harness runs plain HTTP, so `Secure` must be absent: setting it there
+    // makes the browser discard the cookie and nothing works at all.
+    assert!(!cookie.contains("Secure"), "no Secure on an http run: {cookie}");
+
+    let session_value = cookie
+        .split(';')
+        .next()
+        .and_then(|s| s.strip_prefix("pm_session="))
+        .map(str::to_owned)
+        .expect("the session cookie carries a value");
+
+    let csrf = login.json()["csrf_token"]
+        .as_str()
+        .expect("login must issue a csrf token")
+        .to_owned();
+    let token = login.json()["token"].as_str().unwrap().to_owned();
+    assert!(!csrf.is_empty());
+    assert_ne!(csrf, token, "the csrf token must not be the session token");
+    assert_ne!(csrf, auth_hash(&token), "and not its bare hash either");
+
+    // A cookie-only client: exactly what the browser is now.
+    let by_cookie = anon.with_cookie(&format!("pm_session={session_value}"));
+
+    // Reads ride on the cookie alone, and re-issue the csrf token so a lost
+    // local copy is recoverable from the session itself.
+    let me = by_cookie.get("/api/auth/me");
+    assert_eq!(me.status, 200, "a cookie must authenticate a read: {}", me.raw);
+    assert_eq!(me.json()["username"].as_str(), Some("admin"));
+    assert_eq!(
+        me.json()["csrf_token"].as_str(),
+        Some(csrf.as_str()),
+        "/me must re-issue the same csrf token"
+    );
+
+    // A write with the cookie and no token is refused. This is the CSRF door,
+    // and it is the control that makes the cookie safe to send automatically.
+    let no_token = by_cookie.post_empty("/api/auth/ws-ticket");
+    assert_eq!(
+        no_token.status, 403,
+        "a cookie write without X-CSRF-Token must be refused, got {}: {}",
+        no_token.status, no_token.raw
+    );
+
+    // A wrong token is refused with the same status: the response must not tell
+    // an attacker how close they got.
+    let wrong = by_cookie
+        .with_header("x-csrf-token", "deadbeef")
+        .post_empty("/api/auth/ws-ticket");
+    assert_eq!(
+        wrong.status, 403,
+        "a wrong csrf token must be refused: {}",
+        wrong.raw
+    );
+
+    // The right token lets it through.
+    let ok = by_cookie
+        .with_header("x-csrf-token", &csrf)
+        .post_empty("/api/auth/ws-ticket");
+    assert_eq!(
+        ok.status, 200,
+        "the correct csrf token must let the write through: {}",
+        ok.raw
+    );
+    assert!(
+        ok.json()["ticket"].as_str().is_some_and(|t| !t.is_empty()),
+        "the write must actually have happened: {}",
+        ok.raw
+    );
+
+    // Bearer needs no csrf echo: a browser will not attach that header to a
+    // cross-site request on its own, so the transport has no CSRF exposure.
+    let bearer = anon.with_token(&token);
+    let via_bearer = bearer.post_empty("/api/auth/ws-ticket");
+    assert_eq!(
+        via_bearer.status, 200,
+        "bearer must work with no csrf token: {}",
+        via_bearer.raw
+    );
+
+    // And Bearer wins when both are present: a stray cookie must never shadow
+    // the credential the caller actually presented.
+    let both = bearer.with_cookie(&format!("pm_session={session_value}"));
+    assert_eq!(
+        both.post_empty("/api/auth/ws-ticket").status,
+        200,
+        "bearer must take precedence over a cookie"
+    );
+
+    // Logout clears the cookie with the same Path/SameSite identity it was set
+    // with — a cookie is identified by that pair, so a mismatched clear
+    // silently removes nothing.
+    let out = bearer.post_empty("/api/auth/logout");
+    assert_eq!(out.status, 200, "logout failed: {}", out.raw);
+    let cleared = out
+        .set_cookie
+        .iter()
+        .find(|c| c.starts_with("pm_session="))
+        .cloned()
+        .unwrap_or_else(|| panic!("logout must clear the cookie, got {:?}", out.set_cookie));
+    assert!(cleared.contains("Max-Age=0"), "{cleared}");
+    assert!(cleared.contains("Path=/") && cleared.contains("SameSite=Strict"), "{cleared}");
+
+    // And the old cookie is dead: the session behind it is revoked.
+    let after = by_cookie.get("/api/auth/me");
+    assert_eq!(
+        after.status, 401,
+        "a revoked session must not authenticate: {}",
+        after.raw
+    );
+}
+
+/// The server's own token hash, for asserting the csrf token is
+/// domain-separated rather than just `sha256(session)`.
+fn auth_hash(raw: &str) -> String {
+    use sha2::{Digest, Sha256};
+    let mut h = Sha256::new();
+    h.update(raw.as_bytes());
+    hex::encode(h.finalize())
+}
+
+// ---------------------------------------------------------------------------
+// Scenario 4c — export is a granted privilege, bounded by the caller's units
+// ---------------------------------------------------------------------------
+
+/// Export is the one read that leaves the building, so it gets two controls the
+/// screens do not: an explicit flag saying the account may export at all, and
+/// the unit scope deciding *what* it may take. Before this, the UI hid the
+/// export tab behind the admin role while the endpoint answered for any
+/// session — a control that exists only where it cannot be enforced.
+#[tokio::test]
+async fn export_requires_the_flag_and_stays_inside_the_units_you_were_given() {
+    if !db_configured_or_skip("export_requires_the_flag_and_stays_inside_the_units_you_were_given") {
+        return;
+    }
+    let _serial = lock();
+    let srv = server().await;
+    let db = pool().await;
+    let anon = Api::anonymous(&srv.base);
+
+    let admin = anon.login("admin", "admin-libre-2026");
+    // car-coord sees CAR and MED, and nothing else.
+    let coord = anon.login("car-coord", "coordinator-libre-2026");
+
+    let coord_id: Uuid = sqlx::query_scalar("SELECT id FROM users WHERE username = 'car-coord'")
+        .fetch_one(&db)
+        .await
+        .expect("the seeded car-coord account exists");
+
+    // --- the flag is off by default: the door is shut, on every dataset ---
+    for path in ["/api/export", "/api/export/patients", "/api/export/stays"] {
+        let r = coord.get(path);
+        assert_eq!(
+            r.status, 403,
+            "a fresh account must not export {path}, got {}: {}",
+            r.status, r.raw
+        );
+    }
+    // The refusal is about the account, not the dataset: a name that does not
+    // exist must not answer differently, or 403-vs-400 becomes a free
+    // enumeration of the registry for someone who was never let in.
+    assert_eq!(
+        coord.get("/api/export/definitely_not_a_dataset").status,
+        403,
+        "the flag must be checked before the dataset name is resolved"
+    );
+
+    // Admins hold it implicitly, with no row switched on anywhere.
+    assert_eq!(
+        admin.get("/api/export").status,
+        200,
+        "an administrator must reach the registry without being granted anything"
+    );
+
+    // --- two patients: one lands inside the coordinator's units, one outside ---
+    let tag = Uuid::now_v7().simple().to_string();
+    let tag = tag.get(..8).expect("a uuid is at least 8 chars").to_owned();
+    let inside_ref = format!("M4IN-{tag}");
+    let outside_ref = format!("M4OUT-{tag}");
+
+    let inside = create_patient_with_ref(&admin, &inside_ref);
+    let outside = create_patient_with_ref(&admin, &outside_ref);
+
+    let (car_bed, _, car_unit) = free_beds(&db, "CAR", 1).await[0];
+    let (ped_bed, _, ped_unit) = free_beds(&db, "PED", 1).await[0];
+    admit(&admin, inside, car_bed);
+    admit(&admin, outside, ped_bed);
+
+    // Sanity: the two really are in different units, or the rest proves nothing.
+    assert_ne!(car_unit, ped_unit, "CAR and PED must be distinct units");
+
+    // --- grant it, as an administrator ---
+    let grant = admin.put(
+        &format!("/api/admin/users/{coord_id}/export"),
+        json!({ "allowed": true }),
+    );
+    assert_eq!(grant.status, 200, "grant failed: {}", grant.raw);
+    assert_eq!(grant.json()["export_allowed"], json!(true));
+
+    // It takes effect on the very next request, on the session that was
+    // already open — the flag is read from the database per request, so a
+    // revoked account cannot keep riding on a cached copy.
+    let scoped = coord.get("/api/export/patients");
+    assert_eq!(
+        scoped.status,
+        200,
+        "a granted coordinator must be able to export: {}",
+        scoped.raw
+    );
+    assert!(
+        scoped.raw.contains(&inside_ref),
+        "the patient admitted to CAR must be in CAR's coordinator's export"
+    );
+    assert!(
+        !scoped.raw.contains(&outside_ref),
+        "a patient whose only stay is in PED must NOT appear in a CAR/MED \
+         coordinator's export — that is the whole requirement. File was:\n{}",
+        &scoped.raw[..scoped.raw.len().min(2000)]
+    );
+
+    // Asking for the other unit by name is refused, not silently honoured and
+    // not silently dropped: a file that looks like the one requested and is
+    // not one of those three is the worst possible answer.
+    let reach = coord.get(&format!("/api/export/patients?units={ped_unit}"));
+    assert_eq!(
+        reach.status,
+        403,
+        "narrowing to a unit outside the caller's scope must be refused: {}",
+        reach.raw
+    );
+
+    // Narrowing to a unit the caller *does* hold is fine, and still excludes
+    // the outsider.
+    let narrowed = coord.get(&format!("/api/export/patients?units={car_unit}"));
+    assert_eq!(
+        narrowed.status,
+        200,
+        "narrowing inside the scope must work: {}",
+        narrowed.raw
+    );
+    assert!(narrowed.raw.contains(&inside_ref));
+    assert!(!narrowed.raw.contains(&outside_ref));
+
+    // The administrator sees both — proof that the exclusion above came from
+    // the scope, and not from a query that simply returns nothing.
+    let whole = admin.get("/api/export/patients");
+    assert_eq!(whole.status, 200, "admin export failed: {}", whole.raw);
+    assert!(whole.raw.contains(&inside_ref), "admin must see the CAR patient");
+    assert!(whole.raw.contains(&outside_ref), "admin must see the PED patient");
+
+    // --- a coordinator cannot grant it to themselves, or to anyone ---
+    let selfgrant = coord.put(
+        &format!("/api/admin/users/{coord_id}/export"),
+        json!({ "allowed": true }),
+    );
+    assert_eq!(
+        selfgrant.status,
+        403,
+        "only an administrator may move this flag: {}",
+        selfgrant.raw
+    );
+
+    // --- revoking lands immediately too ---
+    let revoke = admin.put(
+        &format!("/api/admin/users/{coord_id}/export"),
+        json!({ "allowed": false }),
+    );
+    assert_eq!(revoke.status, 200, "revoke failed: {}", revoke.raw);
+    assert_eq!(revoke.json()["export_allowed"], json!(false));
+    assert_eq!(
+        coord.get("/api/export/patients").status,
+        403,
+        "a revoked account must be shut out on its very next request"
+    );
+
+    // --- an administrator cannot be "revoked" with this flag ---
+    // They hold export implicitly, so writing false would change nothing; the
+    // route refuses rather than letting someone believe they had revoked it.
+    let admin_id: Uuid = sqlx::query_scalar("SELECT id FROM users WHERE username = 'admin'")
+        .fetch_one(&db)
+        .await
+        .expect("the seeded admin exists");
+    let on_admin = admin.put(
+        &format!("/api/admin/users/{admin_id}/export"),
+        json!({ "allowed": false }),
+    );
+    assert_eq!(
+        on_admin.status,
+        400,
+        "the flag must refuse to pretend it restricted an administrator: {}",
+        on_admin.raw
+    );
+
+    // And the grant is auditable: both moves left a row behind.
+    let audited: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM audit_log WHERE action IN ('user.export.granted', 'user.export.revoked') \
+           AND detail->>'username' = 'car-coord'",
+    )
+    .fetch_one(&db)
+    .await
+    .expect("the audit log is readable");
+    assert!(
+        audited >= 2,
+        "granting and revoking export must each leave an audit trail, got {audited}"
+    );
+}
+
+/// The same patient the UI creates, with a reference the test can search for
+/// in an exported CSV.
+fn create_patient_with_ref(api: &Api, reference: &str) -> Uuid {
+    let r = api.post(
+        "/api/patients",
+        json!({
+            "external_ref": reference,
+            "first_name": "Milestone",
+            "last_name": "Four",
+            "sex": "female",
+            "birth_date": "1975-03-03",
+            "mobility_level": "autonomous",
+            "profile_tags": [],
+        }),
+    );
+    assert_eq!(r.status, 200, "create patient failed: {}", r.raw);
+    Uuid::parse_str(r.json()["id"].as_str().expect("patient id")).expect("patient uuid")
 }
 
 // ---------------------------------------------------------------------------

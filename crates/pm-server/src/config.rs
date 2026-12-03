@@ -19,6 +19,19 @@ pub struct Config {
     pub session_ttl_hours: i64,
     pub max_failed_logins: u32,
     pub lockout_minutes: i64,
+    /// Failed logins tolerated from one source IP before that IP is throttled,
+    /// independent of the per-account lockout. Stops one host from locking every
+    /// account out (a DoS on the crisis board) or spraying a password across a
+    /// known username list. Generous, because a ward NAT or a shared terminal
+    /// puts many people behind one address.
+    pub max_failed_logins_per_ip: u32,
+    /// Window the per-IP failure count decays over.
+    pub login_throttle_minutes: i64,
+    /// How long a WebSocket handshake ticket stays usable. The client mints one
+    /// immediately before it dials, so this only has to cover the round trip
+    /// plus a slow LAN; it exists so a ticket copied out of a proxy log is
+    /// worthless almost immediately. Each is single-use regardless.
+    pub ws_ticket_ttl_seconds: i64,
     /// Minutes a unit has to answer a bed request before it escalates.
     pub request_sla_minutes: i64,
     /// Serve over HTTPS with the internal CA. On by default; the deployment is
@@ -43,6 +56,9 @@ impl Default for Config {
             session_ttl_hours: 12,
             max_failed_logins: 8,
             lockout_minutes: 15,
+            max_failed_logins_per_ip: 30,
+            login_throttle_minutes: 5,
+            ws_ticket_ttl_seconds: 30,
             request_sla_minutes: 45,
             tls: true,
             gtm_id: None,
@@ -61,6 +77,8 @@ struct FileConfig {
     session_ttl_hours: Option<i64>,
     max_failed_logins: Option<u32>,
     lockout_minutes: Option<i64>,
+    max_failed_logins_per_ip: Option<u32>,
+    login_throttle_minutes: Option<i64>,
     request_sla_minutes: Option<i64>,
     tls: Option<bool>,
     gtm_id: Option<String>,
@@ -91,6 +109,12 @@ impl Config {
             }
             if let Some(v) = file.lockout_minutes {
                 cfg.lockout_minutes = v;
+            }
+            if let Some(v) = file.max_failed_logins_per_ip {
+                cfg.max_failed_logins_per_ip = v;
+            }
+            if let Some(v) = file.login_throttle_minutes {
+                cfg.login_throttle_minutes = v;
             }
             if let Some(v) = file.request_sla_minutes {
                 cfg.request_sla_minutes = v;

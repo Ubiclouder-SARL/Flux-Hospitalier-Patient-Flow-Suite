@@ -324,6 +324,7 @@ function UsersTab() {
   const { t } = useTranslation();
   const [users, setUsers] = useState<unknown[]>([]);
   const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState<string | null>(null);
 
   const load = useCallback(async () => {
     try {
@@ -337,6 +338,24 @@ function UsersTab() {
     void load();
   }, [load]);
 
+  async function toggleExport(id: string, allowed: boolean) {
+    setBusy(id);
+    setError(null);
+    try {
+      const updated = (await api.admin.setExportAllowed(id, allowed)) as Record<string, unknown>;
+      setUsers((prev) =>
+        prev.map((u) => {
+          const row = u as Record<string, unknown>;
+          return String(row.id ?? '') === id ? { ...row, ...updated } : row;
+        }),
+      );
+    } catch (e) {
+      setError(String(e));
+    } finally {
+      setBusy(null);
+    }
+  }
+
   return (
     <div className="card">
       {error && <p className="error-text">{error}</p>}
@@ -348,13 +367,17 @@ function UsersTab() {
             <th>{t('admin.users.role')}</th>
             <th>{t('admin.users.locale')}</th>
             <th>{t('admin.users.active')}</th>
+            <th>{t('admin.users.export')}</th>
           </tr>
         </thead>
         <tbody>
           {users.map((u, i) => {
             const row = u as Record<string, unknown>;
+            const id = String(row.id ?? '');
+            const isAdmin = String(row.role ?? '') === 'admin';
+            const allowed = Boolean(row.export_allowed);
             return (
-              <tr key={String(row.username ?? i)}>
+              <tr key={id || String(row.username ?? i)}>
                 <td>{String(row.username ?? '')}</td>
                 <td>{String(row.display_name ?? '')}</td>
                 <td>
@@ -364,6 +387,25 @@ function UsersTab() {
                 </td>
                 <td>{String(row.locale ?? '')}</td>
                 <td>{row.is_active ? t('common.yes') : t('common.no')}</td>
+                <td>
+                  {/* The grant is a checkbox rather than a badge because it is
+                      meant to be changed here. Admins are shown as allowed but
+                      locked: the flag cannot restrict them, and a checkbox that
+                      appeared to uncheck itself would be a lie about what was
+                      revoked. */}
+                  <input
+                    type="checkbox"
+                    checked={isAdmin || allowed}
+                    disabled={isAdmin || busy === id}
+                    title={
+                      isAdmin
+                        ? t('admin.users.exportAdminImplicit')
+                        : t('admin.users.exportHint')
+                    }
+                    aria-label={t('admin.users.export')}
+                    onChange={(e) => void toggleExport(id, e.target.checked)}
+                  />
+                </td>
               </tr>
             );
           })}

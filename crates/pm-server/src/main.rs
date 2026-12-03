@@ -15,6 +15,8 @@ mod modules;
 mod patterns;
 mod seed;
 mod state;
+mod throttle;
+mod tickets;
 mod tls;
 mod update;
 mod uploads;
@@ -359,8 +361,26 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 );
             }
 
-            let state = AppState::new(pool, Arc::new(config.clone()), Arc::new(ws::Hub::new()));
-            let app = api::router(state.clone())
+            let state = AppState::new(
+                pool,
+                Arc::new(config.clone()),
+                Arc::new(ws::Hub::new()),
+                // The cookie's `Secure` flag has to follow the transport that is
+                // actually running, not the config default: `serve --http` sets
+                // `tls` aside, and a `Secure` cookie over plain HTTP is silently
+                // discarded by the browser — nobody could log in at all.
+                config.tls && !plain_http,
+            );
+            // Security headers on every response. The CSP allowance is chosen
+            // by whether the operator configured a GTM id, so the policy stays
+            // as tight as the served HTML actually allows.
+            let mut app = api::router(state.clone());
+            for (name, value) in web::security_headers(config.gtm_id.is_some()) {
+                app = app.layer(tower_http::set_header::SetResponseHeaderLayer::overriding(
+                    name, value,
+                ));
+            }
+            let app = app
                 .layer(
                     // Path only, no query string: /ws authenticates with a
                     // `?token=` parameter (browsers cannot set a header on a
@@ -426,7 +446,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
                 axum_server::bind_rustls(addr, tls_config)
                     .handle(handle)
-                    .serve(app.into_make_service())
+                    .serve(app.into_make_service_with_connect_info::<SocketAddr>())
                     .await?;
             } else {
                 let listener = tokio::net::TcpListener::bind(addr).await?;
@@ -440,9 +460,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 );
                 eprintln!("  WARNING: TLS is disabled for this run.");
                 eprintln!();
-                axum::serve(listener, app)
-                    .with_graceful_shutdown(shutdown_signal())
-                    .await?;
+                axum::serve(
+                    listener,
+                    app.into_make_service_with_connect_info::<SocketAddr>(),
+                )
+                .with_graceful_shutdown(shutdown_signal())
+                .await?;
             }
 
             tracing::info!("stopped");

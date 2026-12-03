@@ -53,6 +53,24 @@ pub fn verify_password(password: &str, stored: &str) -> bool {
         .is_ok()
 }
 
+/// Burn the same Argon2 work on a username that does not exist as on one that
+/// does.
+///
+/// Without this the unknown-user branch of login returns before hashing while a
+/// real account pays the full Argon2 cost — a reliable millisecond oracle that
+/// enumerates valid usernames even though the error text is identical. The hash
+/// is minted once (lazily) so this never diverges from the real cost parameters.
+pub fn dummy_verify(password: &str) {
+    use std::sync::OnceLock;
+    static HASH: OnceLock<String> = OnceLock::new();
+    let hash = HASH.get_or_init(|| {
+        hash_password("not-a-real-password-timing-equalizer").unwrap_or_default()
+    });
+    if !hash.is_empty() {
+        let _ = verify_password(password, hash);
+    }
+}
+
 /// Opaque session token, returned to the client once and never stored in clear.
 pub fn new_session_token() -> (String, String) {
     let raw = random_hex(32);
@@ -66,12 +84,166 @@ pub fn hash_token(raw: &str) -> String {
     hex::encode(hasher.finalize())
 }
 
-fn random_hex(len: usize) -> String {
+pub(crate) fn random_hex(len: usize) -> String {
     let mut buf = vec![0u8; len];
     // A session token from a weak source is worse than no session at all, so a
     // failing OS RNG is not a condition worth threading a result through for.
     getrandom::fill(&mut buf).expect("the operating system random source failed");
     hex::encode(buf)
+}
+
+/// The Bearer credential carried by a request, if any.
+///
+/// Shared by the [`AuthUser`] extractor and by the ticket endpoint, which needs
+/// the raw token to bind a ticket to the session that minted it. Two parsers of
+/// the same header is two chances to disagree about what authenticates, so there
+/// is one.
+pub fn bearer_token(headers: &axum::http::HeaderMap) -> Option<&str> {
+    headers
+        .get(axum::http::header::AUTHORIZATION)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|h| h.strip_prefix("Bearer ").or_else(|| h.strip_prefix("bearer ")))
+        .filter(|t| !t.is_empty())
+}
+
+// --- the cookie session, and the CSRF check that comes with it --------------
+//
+// The Bearer token in `localStorage` has one weakness a cookie does not: script
+// can read it. An XSS — however unlikely behind the shipped CSP — walks away
+// with a credential that is good for `session_ttl_hours`. An `HttpOnly` cookie
+// closes that read path outright.
+//
+// What it opens in exchange is CSRF: the browser attaches the cookie by itself,
+// to requests the page never scripted. That is handled in two layers —
+// `SameSite=Strict` means a cross-site request does not carry the cookie at
+// all, and every state-changing cookie request must additionally echo a token
+// the attacker's origin cannot know.
+
+/// Name of the session cookie.
+///
+/// Deliberately not `session` / `JSESSIONID` / `PHPSESSID`: those announce the
+/// framework and the stack before a request has even been answered.
+pub const SESSION_COOKIE: &str = "pm_session";
+
+/// Header a cookie-authenticated caller must echo on state-changing requests.
+pub const CSRF_HEADER: &str = "x-csrf-token";
+
+/// The CSRF value bound to a session token.
+///
+/// Derived rather than stored. The domain-separated hash cannot be turned back
+/// into the session token, so handing this to the browser costs nothing even
+/// though it lives somewhere script can read — which is exactly what a CSRF
+/// token is allowed to look like. The server recomputes it from the cookie it
+/// just read and compares: no extra column, no second cookie, no state to drift.
+pub fn csrf_token(raw_session: &str) -> String {
+    let mut hasher = Sha256::new();
+    hasher.update(b"flux-hospitalier:csrf:v1:");
+    hasher.update(raw_session.as_bytes());
+    hex::encode(hasher.finalize())
+}
+
+/// Read a named cookie out of the request's `Cookie` header.
+///
+/// Hand-rolled rather than pulled from a crate: the header is a flat `k=v; k=v`
+/// list and a parser that only ever looks for one name is less to get wrong than
+/// a dependency. Values are trimmed; an empty value reads as absent so a cleared
+/// cookie cannot be mistaken for a live one.
+pub fn cookie_value<'h>(headers: &'h axum::http::HeaderMap, name: &str) -> Option<&'h str> {
+    let raw = headers
+        .get(axum::http::header::COOKIE)
+        .and_then(|v| v.to_str().ok())?;
+    raw.split(';').find_map(|pair| {
+        let (k, v) = pair.trim().split_once('=')?;
+        let v = v.trim();
+        (k.trim() == name && !v.is_empty()).then_some(v)
+    })
+}
+
+/// How a request proved who it is — and therefore what else it must prove.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Credential {
+    /// `Authorization: Bearer …`. A browser will not attach this to a
+    /// cross-site request on its own, so there is no CSRF exposure and no
+    /// token is required.
+    Bearer,
+    /// The `pm_session` cookie. Attached automatically by the browser, which is
+    /// the entire point and the entire danger: the CSRF check applies.
+    Cookie,
+}
+
+/// The credential a request carries, preferring the explicit one.
+///
+/// Bearer wins when both are present: it is the deliberate act, and treating it
+/// as the stronger claim means a stray cookie can never shadow or override what
+/// the caller actually authenticated with.
+pub fn present_credential(headers: &axum::http::HeaderMap) -> Option<(Credential, &str)> {
+    if let Some(t) = bearer_token(headers) {
+        return Some((Credential::Bearer, t));
+    }
+    cookie_value(headers, SESSION_COOKIE).map(|t| (Credential::Cookie, t))
+}
+
+/// Does this method change state?
+///
+/// Safe methods are exempt from the CSRF check: the token exists to stop an
+/// attacker *causing* something, and a read causes nothing.
+pub fn is_state_changing(method: &axum::http::Method) -> bool {
+    !(method == axum::http::Method::GET
+        || method == axum::http::Method::HEAD
+        || method == axum::http::Method::OPTIONS)
+}
+
+/// Length-independent, byte-order-independent string comparison.
+///
+/// The CSRF comparison must not return on the first mismatched byte: if a
+/// request with a correct prefix is answered measurably sooner, that is an
+/// oracle for a secret, one byte at a time. Length is checked first (it leaks
+/// nothing the attacker does not already control) and then every byte is
+/// examined regardless of where they differ.
+fn constant_eq(a: &str, b: &str) -> bool {
+    let (a, b) = (a.as_bytes(), b.as_bytes());
+    if a.len() != b.len() {
+        return false;
+    }
+    let mut diff = 0u8;
+    for (x, y) in a.iter().zip(b.iter()) {
+        diff |= x ^ y;
+    }
+    diff == 0
+}
+
+/// Build the `Set-Cookie` value that establishes the session.
+///
+/// `HttpOnly` is the reason for this whole change: script cannot read the
+/// credential, so an XSS can no longer carry it off. `SameSite=Strict` is the
+/// first CSRF layer — a cross-site request does not carry the cookie at all.
+/// `Path=/` because every route needs it, and `Max-Age` so the browser drops it
+/// with the server's own TTL rather than keeping a dead credential around.
+///
+/// `Secure` is tied to the server actually serving TLS. Setting it on a plain
+/// `serve --http` run would make the browser silently discard the cookie and
+/// lock everybody out of the unencrypted dev path.
+pub fn session_cookie(raw: &str, ttl_seconds: i64, secure: bool) -> String {
+    let mut v = format!(
+        "{SESSION_COOKIE}={raw}; Path=/; HttpOnly; SameSite=Strict; Max-Age={ttl_seconds}"
+    );
+    if secure {
+        v.push_str("; Secure");
+    }
+    v
+}
+
+/// The matching `Set-Cookie` that removes the session on logout.
+///
+/// Same `Path` and `SameSite` as the one that set it: a cookie is identified by
+/// that pair, so a mismatched clear silently removes nothing.
+pub fn clear_session_cookie(secure: bool) -> String {
+    let mut v =
+        format!("{SESSION_COOKIE}=; Path=/; HttpOnly; SameSite=Strict; Max-Age=0; Expires=Thu, 01 Jan 1970 00:00:00 GMT");
+    if secure {
+        v.push_str("; Secure");
+    }
+    v
 }
 
 /// One row of the module axis: this user holds this role inside this module.
@@ -105,6 +277,14 @@ pub struct AuthUser {
     pub unit_scope: Vec<Uuid>,
     /// The non-linear axis. Empty for a person who only has the base ladder.
     pub module_access: Vec<ModuleGrant>,
+    /// Whether this account may take data out of the building at all.
+    ///
+    /// Separate from `role` on purpose. A ward coordinator may need a CSV of
+    /// their own ward's admissions without that meaning the whole hospital is
+    /// exportable, and a senior user with broad read access should not get bulk
+    /// egress for free just because they can see a screen. Read scope says what
+    /// you may look at; this says whether you may carry it out.
+    pub export_allowed: bool,
 }
 
 impl AuthUser {
@@ -128,6 +308,20 @@ impl AuthUser {
 
     pub fn is_admin(&self) -> bool {
         self.role == Role::Admin
+    }
+
+    /// May this account export anything at all?
+    ///
+    /// Admins hold it implicitly, the same way they hold every module: they are
+    /// the ones who grant it, so requiring the flag on an admin protects nothing
+    /// and risks locking the operator out of their own box. Everyone else needs
+    /// the column switched on.
+    ///
+    /// This is the *gate*. It says nothing about *how much* — that is
+    /// `visible_units`, applied on top by the export layer. Both must pass:
+    /// the flag to be allowed out at all, the scope to decide what "out" holds.
+    pub fn may_export(&self) -> bool {
+        self.is_admin() || self.export_allowed
     }
 
     /// Reject anyone below `minimum`.
@@ -239,18 +433,39 @@ impl AuthUser {
         raw_token: &str,
     ) -> impl std::future::Future<Output = ApiResult<AuthUser>> + Send + 'a {
         let hash = hash_token(raw_token);
+        async move { Self::load_by_hash(pool, &hash).await }
+    }
+
+    /// Load the user behind an already-hashed session token.
+    ///
+    /// The WebSocket handshake needs this: it authenticates with a ticket that
+    /// carries the session *hash* rather than the token, so the token itself
+    /// never has to appear in a URL to be checked.
+    pub fn load_by_hash<'a>(
+        pool: &'a PgPool,
+        hash: &str,
+    ) -> impl std::future::Future<Output = ApiResult<AuthUser>> + Send + 'a {
+        let hash = hash.to_owned();
         async move {
             let row = sqlx::query_as::<_, SessionRow>(
-                "SELECT u.id, u.username, u.display_name, u.role, u.locale, u.unit_scope, s.expires_at, s.revoked_at
-                   FROM sessions s
-                   JOIN users u ON u.id = s.user_id
+                "SELECT u.id, u.username, u.display_name, u.role, u.locale, u.unit_scope, \
+                        u.export_allowed, s.expires_at, s.revoked_at \
+                   FROM sessions s \
+                   JOIN users u ON u.id = s.user_id \
                   WHERE s.token_hash = $1",
             )
             .bind(&hash)
             .fetch_optional(pool)
             .await?;
 
-            let row = ApiError::required(row, "session")?;
+            let Some(row) = row else {
+                // An authentication failure, not a missing resource. `required`
+                // would answer 404, and the client only drops a dead token on
+                // 401 — so a token whose session row was purged, or one simply
+                // forged, would leave the UI holding a credential that fails
+                // every call with "not found" instead of bouncing to login.
+                return Err(ApiError::Unauthorized("this session is not valid".into()));
+            };
 
             if row.revoked_at.is_some() {
                 return Err(ApiError::Unauthorized("this session was revoked".into()));
@@ -267,6 +482,7 @@ impl AuthUser {
                 locale: row.locale,
                 unit_scope: row.unit_scope,
                 module_access: Self::load_module_access(pool, row.id).await?,
+                export_allowed: row.export_allowed,
             })
         }
     }
@@ -280,6 +496,7 @@ struct SessionRow {
     role: String,
     locale: String,
     unit_scope: Vec<Uuid>,
+    export_allowed: bool,
     expires_at: chrono::DateTime<chrono::Utc>,
     revoked_at: Option<chrono::DateTime<chrono::Utc>>,
 }
@@ -291,18 +508,32 @@ impl FromRequestParts<AppState> for AuthUser {
         parts: &mut Parts,
         state: &AppState,
     ) -> Result<Self, Self::Rejection> {
-        let header = parts
-            .headers
-            .get(axum::http::header::AUTHORIZATION)
-            .and_then(|v| v.to_str().ok())
-            .ok_or_else(|| ApiError::Unauthorized("missing authorization header".into()))?;
+        let method = parts.method.clone();
+        let (kind, raw) = present_credential(&parts.headers)
+            .ok_or_else(|| ApiError::Unauthorized("a session is required".into()))?;
 
-        let token = header
-            .strip_prefix("Bearer ")
-            .or_else(|| header.strip_prefix("bearer "))
-            .ok_or_else(|| ApiError::Unauthorized("expected a Bearer token".into()))?;
+        // A cookie writes must prove they were meant. The browser attaches the
+        // cookie without being asked, so an attacker's page can aim it at us;
+        // the echoed token is what says the request came from this app. Bearer
+        // requests are exempt — a browser will not attach an Authorization
+        // header cross-site on its own, so that transport has no CSRF exposure.
+        if kind == Credential::Cookie && is_state_changing(&method) {
+            let expected = csrf_token(raw);
+            let got = parts
+                .headers
+                .get(CSRF_HEADER)
+                .and_then(|v| v.to_str().ok())
+                .unwrap_or("");
+            if !constant_eq(&expected, got) {
+                return Err(ApiError::Forbidden(if got.is_empty() {
+                    "the CSRF token is missing; send it in the X-CSRF-Token header".into()
+                } else {
+                    "the CSRF token does not match this session".into()
+                }));
+            }
+        }
 
-        AuthUser::load_by_token(&state.pool, token).await
+        AuthUser::load_by_token(&state.pool, raw).await
     }
 }
 
@@ -356,6 +587,7 @@ mod tests {
             locale: "fr".into(),
             unit_scope: vec![unit],
             module_access: vec![],
+            export_allowed: false,
         };
         assert!(coord.can_access_unit(unit));
         assert!(!coord.can_access_unit(other));
@@ -386,6 +618,7 @@ mod tests {
                 role: "housekeeping".into(),
                 unit_scope: vec![unit],
             }],
+            export_allowed: false,
         };
 
         assert!(u.has_module("hygiene"));
@@ -410,10 +643,157 @@ mod tests {
             locale: "fr".into(),
             unit_scope: vec![],
             module_access: vec![],
+            export_allowed: false,
         };
         assert!(admin.has_module("repas"));
         assert_eq!(admin.module_role("repas").as_deref(), Some("admin"));
         assert!(admin.can_access_unit_in("repas", Uuid::new_v4()));
         assert!(admin.module_units("repas").is_none());
+    }
+
+    // --- cookie session + CSRF ---------------------------------------------
+
+    fn headers_with(pairs: &[(&'static str, &'static str)]) -> axum::http::HeaderMap {
+        let mut h = axum::http::HeaderMap::new();
+        for (k, v) in pairs {
+            h.insert(
+                axum::http::HeaderName::from_static(k),
+                axum::http::HeaderValue::from_str(v).unwrap(),
+            );
+        }
+        h
+    }
+
+    #[test]
+    fn export_needs_the_flag_unless_you_are_an_admin() {
+        let base = AuthUser {
+            id: Uuid::new_v4(),
+            username: "u".into(),
+            display_name: "U".into(),
+            role: Role::Viewer,
+            locale: "fr".into(),
+            unit_scope: vec![],
+            module_access: vec![],
+            export_allowed: false,
+        };
+        // Deny by default, for every non-admin role.
+        assert!(!base.may_export());
+        assert!(!AuthUser { role: Role::UnitCoordinator, ..base.clone() }.may_export());
+        // A bed manager reads the whole hospital, which is not the same thing
+        // as being allowed to carry it out.
+        assert!(!AuthUser { role: Role::BedManager, ..base.clone() }.may_export());
+
+        // Switch the flag on and the coordinator may export — the unit scope
+        // still decides how much of it they get.
+        assert!(AuthUser { export_allowed: true, ..base.clone() }.may_export());
+
+        // Admins hold it implicitly, with the column still false.
+        assert!(AuthUser { role: Role::Admin, ..base }.may_export());
+    }
+
+    #[test]
+    fn the_csrf_token_is_derived_and_not_the_session_token() {
+        let session = "abc123-session-token";
+        let csrf = csrf_token(session);
+        // It must be stable (the server recomputes it per request) and must not
+        // be the session token, or handing it to the browser would be handing
+        // over the credential itself.
+        assert_eq!(csrf, csrf_token(session));
+        assert_ne!(csrf, session);
+        assert_ne!(csrf, hash_token(session), "must be domain-separated");
+        assert_ne!(csrf_token("other"), csrf, "must vary with the session");
+    }
+
+    #[test]
+    fn cookie_value_finds_one_cookie_among_many() {
+        let h = headers_with(&[("cookie", "theme=dark; pm_session=  tok-1 ; lang=fr")]);
+        assert_eq!(cookie_value(&h, SESSION_COOKIE), Some("tok-1"));
+        assert_eq!(cookie_value(&h, "theme"), Some("dark"));
+        assert_eq!(cookie_value(&h, "absent"), None);
+    }
+
+    #[test]
+    fn a_cleared_cookie_reads_as_absent() {
+        // A logout writes an empty value. If an empty value authenticated, a
+        // cookie the browser has not yet dropped would be a live session.
+        let h = headers_with(&[("cookie", "pm_session=")]);
+        assert_eq!(cookie_value(&h, SESSION_COOKIE), None);
+    }
+
+    #[test]
+    fn bearer_is_preferred_over_a_stray_cookie() {
+        // A cookie must never shadow or override the credential the caller
+        // actually presented: the explicit act wins over the ambient one.
+        let h = headers_with(&[
+            ("authorization", "Bearer bearer-tok"),
+            ("cookie", "pm_session=cookie-tok"),
+        ]);
+        let (kind, raw) = present_credential(&h).unwrap();
+        assert_eq!(kind, Credential::Bearer);
+        assert_eq!(raw, "bearer-tok");
+
+        let h = headers_with(&[("cookie", "pm_session=cookie-tok")]);
+        let (kind, raw) = present_credential(&h).unwrap();
+        assert_eq!(kind, Credential::Cookie);
+        assert_eq!(raw, "cookie-tok");
+
+        let h = headers_with(&[]);
+        assert!(present_credential(&h).is_none());
+    }
+
+    #[test]
+    fn only_state_changing_methods_need_the_csrf_token() {
+        assert!(!is_state_changing(&axum::http::Method::GET));
+        assert!(!is_state_changing(&axum::http::Method::HEAD));
+        assert!(!is_state_changing(&axum::http::Method::OPTIONS));
+        assert!(is_state_changing(&axum::http::Method::POST));
+        assert!(is_state_changing(&axum::http::Method::PUT));
+        assert!(is_state_changing(&axum::http::Method::PATCH));
+        assert!(is_state_changing(&axum::http::Method::DELETE));
+    }
+
+    #[test]
+    fn constant_eq_agrees_with_equality() {
+        assert!(constant_eq("", ""));
+        assert!(constant_eq("abc", "abc"));
+        assert!(!constant_eq("abc", "abd"));
+        assert!(!constant_eq("abc", "abcd"));
+        assert!(!constant_eq("", "a"));
+        // Differing only in the last byte must still compare unequal — the case a
+        // short-circuiting compare would get wrong in a way that leaks.
+        assert!(!constant_eq("aaaaaaaaaaaaaaaaaaaaaaax", "aaaaaaaaaaaaaaaaaaaaaaay"));
+    }
+
+    #[test]
+    fn the_session_cookie_carries_every_flag_that_matters() {
+        let c = session_cookie("tok-1", 43200, true);
+        assert!(c.starts_with("pm_session=tok-1; "), "{c}");
+        assert!(c.contains("HttpOnly"), "script must not read it: {c}");
+        assert!(
+            c.contains("SameSite=Strict"),
+            "the primary CSRF layer: {c}"
+        );
+        assert!(c.contains("Path=/"), "{c}");
+        assert!(c.contains("Max-Age=43200"), "{c}");
+        assert!(c.contains("Secure"), "TLS run must set Secure: {c}");
+
+        // On the plain-HTTP dev path Secure must be absent, or the browser drops
+        // the cookie silently and nobody can log in at all.
+        let plain = session_cookie("tok-1", 43200, false);
+        assert!(!plain.contains("Secure"), "{plain}");
+    }
+
+    #[test]
+    fn the_clear_cookie_matches_the_set_cookie_identity() {
+        // A cookie is identified by name + Path + SameSite. Clearing with a
+        // different pair removes nothing, so the two must agree.
+        let set = session_cookie("tok", 10, true);
+        let clear = clear_session_cookie(true);
+        for flag in ["Path=/", "SameSite=Strict", "Secure"] {
+            assert!(set.contains(flag), "set is missing {flag}");
+            assert!(clear.contains(flag), "clear is missing {flag}");
+        }
+        assert!(clear.contains("Max-Age=0"), "{clear}");
+        assert!(clear.starts_with("pm_session=; "), "{clear}");
     }
 }

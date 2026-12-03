@@ -27,6 +27,18 @@ export interface CurrentUser {
   unit_scope: string[];
   /** The non-linear axis. Empty for someone who only has the base ladder. */
   module_access: ModuleGrant[];
+  /**
+   * Whether this account may export at all. Drives whether the export surface
+   * is shown; the server enforces the same rule on every call regardless, so
+   * this is presentation, never the control.
+   */
+  export_allowed: boolean;
+  /**
+   * Re-issued by `/api/auth/me` so a reload or a fresh tab can recover the
+   * CSRF token from the session it already holds. Absent on responses that do
+   * not hand one out.
+   */
+  csrf_token?: string;
 }
 
 /** A module's declaration, as the backend registry ships it. */

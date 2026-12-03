@@ -1,9 +1,12 @@
 /**
  * Thin typed wrapper over the backend HTTP API.
  *
- * The session token lives in localStorage so a refresh does not log you out —
- * on a shared ward terminal that matters more than the usual token hygiene,
- * and the token is LAN-scoped with a server-side expiry anyway.
+ * The session is an `HttpOnly` cookie the browser holds: script cannot read it,
+ * so a cross-site script cannot carry the credential off. This module only
+ * carries the CSRF token, which the server demands echoed on state-changing
+ * calls because the cookie is sent automatically and this is not. A refresh
+ * still does not log anyone out — the cookie outlives the page — so the shared
+ * ward terminal keeps its session without a readable token.
  */
 import type {
   Asset,
@@ -76,15 +79,38 @@ import type {
   ImportReport,
 } from './types';
 
-const TOKEN_KEY = 'pm.token';
+/**
+ * What this holds is the CSRF token — not the session.
+ *
+ * The session now lives in an `HttpOnly` cookie the browser owns and script
+ * cannot read, which is the entire point: an XSS can no longer walk away with
+ * the long-lived credential. What is left here is the value the server requires
+ * echoed on every state-changing call, because the cookie is attached
+ * automatically and this one is not.
+ *
+ * Keeping it somewhere script *can* read is deliberate. Without the cookie it
+ * authenticates nothing, and the login response is the only place it is issued.
+ */
+const CSRF_KEY = 'pm.csrf';
 
-export function getToken(): string | null {
-  return localStorage.getItem(TOKEN_KEY);
+export function getCsrf(): string | null {
+  return localStorage.getItem(CSRF_KEY);
 }
 
-export function setToken(token: string | null) {
-  if (token) localStorage.setItem(TOKEN_KEY, token);
-  else localStorage.removeItem(TOKEN_KEY);
+export function setCsrf(token: string | null) {
+  if (token) localStorage.setItem(CSRF_KEY, token);
+  else localStorage.removeItem(CSRF_KEY);
+}
+
+/**
+ * Does this method change state?
+ *
+ * Mirrors the server's own rule. Reads need no CSRF token; anything that can
+ * cause something does.
+ */
+function isStateChanging(method?: string): boolean {
+  const m = (method ?? 'GET').toUpperCase();
+  return m !== 'GET' && m !== 'HEAD' && m !== 'OPTIONS';
 }
 
 export class ApiError extends Error {
@@ -107,13 +133,18 @@ async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
   if (init.body && !(init.body instanceof FormData) && !headers.has('content-type')) {
     headers.set('content-type', 'application/json');
   }
-  const token = getToken();
-  if (token) headers.set('authorization', `Bearer ${token}`);
+  // The session rides on the httpOnly cookie, which the browser attaches to a
+  // same-origin request by itself. The CSRF token is the one thing it cannot
+  // attach, so that is what goes here — and only where it can matter.
+  const csrf = getCsrf();
+  if (csrf && isStateChanging(init.method)) {
+    headers.set('x-csrf-token', csrf);
+  }
 
-  const res = await fetch(path, { ...init, headers });
+  const res = await fetch(path, { ...init, headers, credentials: 'same-origin' });
 
   if (res.status === 401) {
-    setToken(null);
+    setCsrf(null);
     throw new ApiError(401, 'unauthenticated', 'Your session has expired.');
   }
 
@@ -148,12 +179,24 @@ function qs(params: Record<string, string | number | boolean | undefined | null>
 
 export const api = {
   login: (username: string, password: string) =>
-    request<{ token: string; user: CurrentUser }>('/api/auth/login', {
+    request<{ token: string; csrf_token: string; user: CurrentUser }>('/api/auth/login', {
       method: 'POST',
       body: JSON.stringify({ username, password }),
     }),
   logout: () => request<void>('/api/auth/logout', { method: 'POST' }),
   me: () => request<CurrentUser>('/api/auth/me'),
+
+  /**
+   * Mint a single-use ticket for the `/ws` handshake.
+   *
+   * A browser cannot send an `Authorization` header when it opens a WebSocket,
+   * so the socket authenticates with this instead of the session token. The
+   * token must not go in the URL: proxies log full request lines and the browser
+   * keeps history, and the token lives for hours. A ticket lives for seconds and
+   * can be spent once.
+   */
+  wsTicket: () =>
+    request<{ ticket: string; expires_in: number }>('/api/auth/ws-ticket', { method: 'POST' }),
 
   bootstrap: () => request<Bootstrap>('/api/bootstrap'),
   /** Public: the login screen needs the hospital's colours before it has a token. */
@@ -334,13 +377,14 @@ export const api = {
     /**
      * Fetch a stored photo as an object URL.
      *
-     * An `<img src>` cannot carry the bearer token, so the bytes are pulled
-     * with the normal auth header and handed to the DOM as a blob URL. The
-     * caller owns the URL and must revoke it when the view goes away.
+     * The session rides on the httpOnly cookie, so no header has to be
+     * hand-built here any more — the browser attaches the credential to the
+     * same-origin request itself. The caller owns the URL and must revoke it
+     * when the view goes away.
      */
     photoBlobUrl: async (storedName: string): Promise<string> => {
       const res = await fetch(`/api/materiel/photos/${encodeURIComponent(storedName)}`, {
-        headers: { Authorization: `Bearer ${getToken() ?? ''}` },
+        credentials: 'same-origin',
       });
       if (!res.ok) throw new ApiError(res.status, 'photo_error', `HTTP ${res.status}`);
       return URL.createObjectURL(await res.blob());
@@ -1060,6 +1104,18 @@ export const api = {
     createUser: (body: Record<string, unknown>) =>
       request<unknown>('/api/admin/users', { method: 'POST', body: JSON.stringify(body) }),
     /**
+     * Grant or revoke one account's right to export.
+     *
+     * The server refuses this for administrators — they hold export implicitly,
+     * so the flag cannot restrict them, and pretending otherwise would let an
+     * admin believe they had revoked something they had not.
+     */
+    setExportAllowed: (id: string, allowed: boolean) =>
+      request<unknown>(`/api/admin/users/${encodeURIComponent(id)}/export`, {
+        method: 'PUT',
+        body: JSON.stringify({ allowed }),
+      }),
+    /**
      * The two vocabularies the hospital owns: why a bed can be blocked, and
      * what kinds of room it sits in. Both are lists of codes with three labels,
      * and both refuse to be deleted out from under the things that use them —
@@ -1130,11 +1186,11 @@ export const api = {
   /**
    * Export and import.
    *
-   * The download cannot be an `<a href="/api/export/patients">`. An anchor
-   * sends no `authorization` header, so the request arrives anonymous and
-   * comes back 401 — which the browser shows as a broken link, not as a
-   * missing credential. The bytes are pulled with the normal header and
-   * handed to the DOM as an object URL, exactly as `photoBlobUrl` does.
+   * The download cannot be an `<a href="/api/export/patients">`: an anchor is
+   * a top-level navigation, not a same-origin fetch, and the bytes would land
+   * in the browser's own download chrome where the app cannot check the status
+   * or show the server's reason. The bytes are pulled with `fetch` and handed
+   * to the DOM as an object URL — the session rides on the httpOnly cookie.
    */
   data: {
     /** What this caller may export, with row counts. */
@@ -1152,10 +1208,10 @@ export const api = {
         `/api/export/${encodeURIComponent(dataset)}${qs({
           units: units && units.length > 0 ? units.join(',') : undefined,
         })}`,
-        { headers: { authorization: `Bearer ${getToken() ?? ''}` } },
+        { credentials: 'same-origin' },
       );
       if (res.status === 401) {
-        setToken(null);
+        setCsrf(null);
         throw new ApiError(401, 'unauthenticated', 'Your session has expired.');
       }
       if (!res.ok) {

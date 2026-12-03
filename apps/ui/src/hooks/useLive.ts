@@ -6,6 +6,10 @@
  * mutation onto `/ws`; this hook opens that socket and hands each event to the
  * caller.
  *
+ * The socket authenticates with a single-use ticket minted over the ordinary
+ * authenticated API, because a WebSocket handshake cannot carry an
+ * `Authorization` header and the session token must not go into a URL.
+ *
  * It is built to survive a flaky LAN: the socket reconnects with a capped
  * exponential backoff, and on every (re)connect after the first it fires
  * `onReconnect` so the caller can refetch whatever it missed while it was
@@ -14,7 +18,7 @@
  * what makes updates feel instant.
  */
 import { useEffect, useRef } from 'react';
-import { getToken } from '../api';
+import { api, getCsrf } from '../api';
 
 export interface WsEvent {
   kind: string;
@@ -30,23 +34,16 @@ export function useLive(onEvent: (ev: WsEvent) => void, onReconnect?: () => void
   reconnectRef.current = onReconnect;
 
   useEffect(() => {
-    // No point opening a socket before anyone is logged in.
-    if (!getToken()) return;
+    // No point opening a socket before anyone is logged in. The CSRF token is
+    // what the app holds as proof of a session; the session itself is a cookie
+    // script cannot see.
+    if (!getCsrf()) return;
 
     let ws: WebSocket | null = null;
     let timer: ReturnType<typeof setTimeout> | null = null;
     let closed = false;
     let attempt = 0;
     let everConnected = false;
-
-    const socketUrl = () => {
-      const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-      // Browsers cannot set an Authorization header on a WebSocket handshake,
-      // so the server verifies the session token from the query string. The
-      // server's access log carries the path only, never this query.
-      const token = encodeURIComponent(getToken() ?? '');
-      return `${proto}//${window.location.host}/ws?token=${token}`;
-    };
 
     const scheduleReconnect = () => {
       if (closed) return;
@@ -56,10 +53,29 @@ export function useLive(onEvent: (ev: WsEvent) => void, onReconnect?: () => void
       timer = setTimeout(connect, delay);
     };
 
-    const connect = () => {
+    const connect = async () => {
       if (closed) return;
+
+      // The socket cannot carry the bearer header, so it dials with a ticket
+      // minted just now. Never the session token: the URL is logged by proxies
+      // and kept in browser history, and the token is good for hours.
+      let ticket: string;
       try {
-        ws = new WebSocket(socketUrl());
+        ticket = (await api.wsTicket()).ticket;
+      } catch {
+        // A 401 has already cleared the stored CSRF token, so there is nothing
+        // to reconnect to — retrying would just be noise against a logged-out
+        // app.
+        if (!getCsrf()) return;
+        scheduleReconnect();
+        return;
+      }
+      if (closed) return;
+
+      const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+      const url = `${proto}//${window.location.host}/ws?ticket=${encodeURIComponent(ticket)}`;
+      try {
+        ws = new WebSocket(url);
       } catch {
         scheduleReconnect();
         return;
@@ -90,7 +106,7 @@ export function useLive(onEvent: (ev: WsEvent) => void, onReconnect?: () => void
       };
     };
 
-    connect();
+    void connect();
 
     return () => {
       closed = true;

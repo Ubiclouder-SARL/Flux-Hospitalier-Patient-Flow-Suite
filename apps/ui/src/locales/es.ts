@@ -1751,6 +1751,11 @@ const es: Messages = {
         active: 'Activo',
         scope: 'Unidades',
         add: 'Añadir un usuario',
+        export: 'Exportación permitida',
+        exportHint:
+          'Permitir a esta cuenta sacar datos del centro. Las exportaciones siguen limitadas a las unidades a las que esta cuenta tiene acceso.',
+        exportAdminImplicit:
+          'Los administradores siempre tienen exportación; este control no puede restringirlos. Cambie el rol de la cuenta para denegarla.',
       },
       blockReasons: {
         intro:

@@ -1751,6 +1751,11 @@ const nl: Messages = {
         active: 'Actief',
         scope: 'Afdelingen',
         add: 'Gebruiker toevoegen',
+        export: 'Export toegestaan',
+        exportHint:
+          'Sta dit account toe gegevens buiten de instelling te brengen. Export blijft beperkt tot de afdelingen waar dit account toegang toe heeft.',
+        exportAdminImplicit:
+          'Beheerders hebben altijd export; deze schakelaar kan hen niet beperken. Wijzig de rol van het account om het te weigeren.',
       },
       blockReasons: {
         intro:

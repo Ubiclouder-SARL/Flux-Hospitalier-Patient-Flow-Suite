@@ -542,6 +542,7 @@ mod tests {
             role,
             locale: "fr".into(),
             unit_scope: vec![],
+            export_allowed: false,
             module_access: grants
                 .iter()
                 .map(|(m, r)| crate::auth::ModuleGrant {

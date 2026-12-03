@@ -1785,6 +1785,11 @@ const pl: Messages = {
         active: 'Aktywny',
         scope: 'Oddziały',
         add: 'Dodaj użytkownika',
+        export: 'Eksport dozwolony',
+        exportHint:
+          'Pozwala temu kontu wyprowadzać dane poza placówkę. Eksporty pozostają ograniczone do oddziałów, do których to konto ma dostęp.',
+        exportAdminImplicit:
+          'Administratorzy zawsze mają eksport; ten przełącznik nie może ich ograniczyć. Zmień rolę konta, aby go odmówić.',
       },
       blockReasons: {
         intro:

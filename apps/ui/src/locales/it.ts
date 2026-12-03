@@ -1748,6 +1748,11 @@ const it: Messages = {
         active: 'Attivo',
         scope: 'Unità',
         add: 'Aggiungi un utente',
+        export: 'Esportazione consentita',
+        exportHint:
+          'Consente a questo account di esportare dati fuori dalla struttura. Le esportazioni restano limitate alle unità a cui questo account ha accesso.',
+        exportAdminImplicit:
+          'Gli amministratori hanno sempre l’esportazione; questo interruttore non può limitarli. Cambia il ruolo dell’account per negarla.',
       },
       blockReasons: {
         intro:
