@@ -1,5 +1,6 @@
 //! Patient records. Non-clinical only.
 
+use std::collections::HashSet;
 use std::str::FromStr;
 
 use axum::extract::{Path, Query, State};
@@ -8,9 +9,10 @@ use axum::{Json, Router};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-use pm_core::model::Sex;
+use pm_core::model::{Patient, Sex};
 use pm_core::types::CalDate;
 
+use crate::api::board::visible_units;
 use crate::auth::AuthUser;
 use crate::error::{ApiError, ApiResult};
 use crate::state::AppState;
@@ -18,6 +20,10 @@ use crate::state::AppState;
 pub fn routes() -> Router<AppState> {
     Router::new()
         .route("/", get(list).post(create))
+        // Registered before `/{id}` so the static segment wins over the
+        // dynamic one: `/search` is a search, not a patient whose id is
+        // literally "search".
+        .route("/search", get(search))
         .route("/{id}", get(one).put(update).delete(remove))
         .route("/{id}/tags", post(set_tags))
 }
@@ -51,17 +57,99 @@ pub struct PatientView {
     pub current_bed: Option<Uuid>,
 }
 
+/// The patient directory, scoped to the caller's units.
+///
+/// This is the sibling of the `patients` export (§2 M4), and it now follows the
+/// same rule: a coordinator scoped to CAR+MED browses the patients CAR+MED have
+/// cared for, not the whole hospital's identity table. Admins and bed managers
+/// (`visible_units` → `None`) see everyone, exactly as they always have.
+///
+/// **A patient with no stay in one of your units is not in this list** — which
+/// deliberately includes a brand-new patient you are about to admit. That is the
+/// point: the directory is a bounded browse, not a way to page through the
+/// registry. Reaching someone outside your units is the separate, *audited*
+/// [`search`] path below, and the admission picker uses it. Screen and export
+/// agree again.
 async fn list(
     State(state): State<AppState>,
-    _user: AuthUser,
+    user: AuthUser,
     Query(q): Query<ListQuery>,
 ) -> ApiResult<Json<Vec<PatientView>>> {
     let snap = crate::loader::Snapshot::load(&state.pool).await?;
     let now = chrono::Utc::now();
     let limit = q.limit.unwrap_or(200).clamp(1, 1000) as usize;
 
+    let restrict = visible_units(&user).map(|units| patients_with_stay_in(&snap, &units));
+    Ok(Json(collect_matches(&snap, now, &q, restrict.as_ref(), limit)))
+}
+
+/// The cross-unit patient lookup, for the flows that must reach someone who is
+/// *not* yet in the caller's units — admitting a new arrival, booking a
+/// transport for a patient coming from elsewhere, opening a Plan Blanc fiche.
+///
+/// This is the one patient read that is **not** unit-scoped, and it is kept
+/// narrow so that "not scoped" does not quietly mean "dump the registry":
+///   * a concrete search term is required — a blank query is refused, so this is
+///     a lookup, not an enumeration; you cannot call it and get everybody;
+///   * the result is capped tighter than the directory;
+///   * **every call is audited** with the term and the hit count.
+///
+/// That audit is the whole reason crossing units is acceptable here. The
+/// directory is silently bounded — you simply do not see what is not yours. This
+/// deliberately isn't bounded, so it is watched instead: an account that walks
+/// the hospital name by name leaves a trail naming the account, the term and how
+/// many it turned up, which is the accountability a bulk dump never gave.
+async fn search(
+    State(state): State<AppState>,
+    user: AuthUser,
+    Query(q): Query<ListQuery>,
+) -> ApiResult<Json<Vec<PatientView>>> {
+    let term = q.q.clone().unwrap_or_default();
+    ApiError::ensure(
+        !term.trim().is_empty(),
+        ApiError::BadRequest,
+        "a search term is required — browse your own units' patients with GET /api/patients",
+    )?;
+
+    let snap = crate::loader::Snapshot::load(&state.pool).await?;
+    let now = chrono::Utc::now();
+    let limit = q.limit.unwrap_or(50).clamp(1, 200) as usize;
+
+    let hits = collect_matches(&snap, now, &q, None, limit);
+
+    crate::audit::record(
+        &state.pool,
+        Some(&user),
+        "patient.search",
+        "patient",
+        None,
+        serde_json::json!({ "q": term.trim(), "count": hits.len() }),
+    )
+    .await;
+
+    Ok(Json(hits))
+}
+
+/// Applies the free-text / band / sex filters and the optional unit scope, and
+/// returns the matching patients sorted by name. `restrict_to` is the set of
+/// patient ids a scoped caller may see; `None` means unrestricted (an admin, a
+/// bed manager, or the audited [`search`]). Both the directory and the lookup
+/// run through here so the two can never drift on what counts as a match.
+fn collect_matches(
+    snap: &crate::loader::Snapshot,
+    now: chrono::DateTime<chrono::Utc>,
+    q: &ListQuery,
+    restrict_to: Option<&HashSet<Uuid>>,
+    limit: usize,
+) -> Vec<PatientView> {
     let mut out: Vec<PatientView> = Vec::new();
     for patient in snap.patients.values() {
+        if let Some(ids) = restrict_to {
+            if !ids.contains(&patient.id) {
+                continue;
+            }
+        }
+
         let band = snap.band_of_patient(patient, now);
 
         if let Some(band_filter) = &q.band {
@@ -95,32 +183,7 @@ async fn list(
             }
         }
 
-        let current_bed = snap
-            .stays
-            .iter()
-            .find(|s| s.patient_id == patient.id && s.status == pm_core::model::StayStatus::Active)
-            .map(|s| s.bed_id);
-
-        out.push(PatientView {
-            id: patient.id,
-            external_ref: patient.external_ref.clone(),
-            first_name: patient.first_name.clone(),
-            last_name: patient.last_name.clone(),
-            sex: sex_str(patient.sex).to_owned(),
-            birth_date: patient.birth_date.to_string(),
-            age: pm_core::bands::age_at(
-                patient.birth_date,
-                crate::loader::Snapshot::caldate_of(now),
-            ),
-            band_code: band.map(|b| b.code.clone()),
-            band_label: band.map(|b| b.range_label()),
-            specialty_id: patient.specialty_id,
-            mobility_level: patient.mobility_level.as_str().to_owned(),
-            profile_tags: patient.profile_tags.clone(),
-            phone: patient.phone.clone(),
-            notes: patient.notes.clone(),
-            current_bed,
-        });
+        out.push(patient_view(snap, patient, now));
 
         if out.len() >= limit {
             break;
@@ -132,9 +195,65 @@ async fn list(
             .cmp(&b.last_name)
             .then(a.first_name.cmp(&b.first_name))
     });
-    Ok(Json(out))
+    out
 }
 
+/// Patients that have a stay — any stay, any status, cancelled ones included —
+/// in one of `units`. This is the same rule the `patients` export uses (§2 M4):
+/// a person belongs in your file if they have ever been on one of your units'
+/// books. A patient with no stay at all is therefore not here, which is why the
+/// admission picker goes through [`search`] instead.
+fn patients_with_stay_in(snap: &crate::loader::Snapshot, units: &[Uuid]) -> HashSet<Uuid> {
+    snap.stays
+        .iter()
+        .filter(|s| units.contains(&s.unit_id))
+        .map(|s| s.patient_id)
+        .collect()
+}
+
+/// Builds the wire view of one patient: the stored fields plus the derived band
+/// and, if they hold a bed right now, which one.
+fn patient_view(
+    snap: &crate::loader::Snapshot,
+    patient: &Patient,
+    now: chrono::DateTime<chrono::Utc>,
+) -> PatientView {
+    let band = snap.band_of_patient(patient, now);
+    let current_bed = snap
+        .stays
+        .iter()
+        .find(|s| s.patient_id == patient.id && s.status == pm_core::model::StayStatus::Active)
+        .map(|s| s.bed_id);
+
+    PatientView {
+        id: patient.id,
+        external_ref: patient.external_ref.clone(),
+        first_name: patient.first_name.clone(),
+        last_name: patient.last_name.clone(),
+        sex: sex_str(patient.sex).to_owned(),
+        birth_date: patient.birth_date.to_string(),
+        age: pm_core::bands::age_at(patient.birth_date, crate::loader::Snapshot::caldate_of(now)),
+        band_code: band.map(|b| b.code.clone()),
+        band_label: band.map(|b| b.range_label()),
+        specialty_id: patient.specialty_id,
+        mobility_level: patient.mobility_level.as_str().to_owned(),
+        profile_tags: patient.profile_tags.clone(),
+        phone: patient.phone.clone(),
+        notes: patient.notes.clone(),
+        current_bed,
+    }
+}
+
+/// Fetches one patient by id.
+///
+/// Deliberately **not** unit-scoped, and that is safe: the id is a UUIDv7, so
+/// this is not an enumeration channel — you cannot walk it. You only ever hold
+/// an id you obtained legitimately: from your own scoped [`list`], from an
+/// audited [`search`], or from a stay/booking that already names the patient.
+/// Scoping this read would break admission outright — you search for the new
+/// arrival, the picker hands you their id, and then you could not open them. The
+/// object-level checks that matter (may you act on *this* stay/bed/unit) live on
+/// the write endpoints that consume the id, not here.
 async fn one(
     State(state): State<AppState>,
     _user: AuthUser,

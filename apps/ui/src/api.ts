@@ -232,8 +232,20 @@ export const api = {
     } = {},
   ) => request<SupplyResponse>(`/api/forecast/supply${qs(params)}`),
 
-  patients: (q: string = '') =>
-    request<PatientView[]>(`/api/patients?q=${encodeURIComponent(q)}`),
+  // The patient directory is unit-scoped: an empty query lists the patients the
+  // caller's own units have cared for (admins and unscoped roles see everyone).
+  // A real search term is a cross-unit lookup — the admission picker must find
+  // someone who is not yet on your ward's books — and the server treats it as
+  // such: it requires the term and audits every call. So an empty box browses,
+  // a typed name searches. Every picker here types a name (they gate on >= 2
+  // chars), so admission keeps working for any patient while the silent,
+  // unbounded registry dump is gone.
+  patients: (q: string = '') => {
+    const term = q.trim();
+    return term
+      ? request<PatientView[]>(`/api/patients/search?q=${encodeURIComponent(term)}`)
+      : request<PatientView[]>('/api/patients');
+  },
   patient: (id: string) => request<PatientView>(`/api/patients/${id}`),
   createPatient: (body: Record<string, unknown>) =>
     request<PatientView>('/api/patients', { method: 'POST', body: JSON.stringify(body) }),

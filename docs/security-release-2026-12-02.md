@@ -4,7 +4,7 @@
 **Component:** `pm-server` / `pm-core` (Rust/Axum/sqlx) + embedded React SPA + PostgreSQL
 **Scope:** Full-stack security audit (backend + frontend + transport) of the Plan Blanc victim
 chain and dynamic JSONB fiche engine, followed by targeted remediation.
-**Baseline commit:** `0334659` · **Suite:** 192 tests green (103 core + 77 server unit + 12 live
+**Baseline commit:** `0334659` · **Suite:** 193 tests green (103 core + 77 server unit + 13 live
 integration), zero new warnings.
 
 ---
@@ -25,9 +25,10 @@ session token no longer appears in the WebSocket URL (single-use, session-bound 
 CSRF exposure that trade opens closed by a derived, echoed token; Bearer kept and preferred so
 non-UI clients are unaffected) — and M4: bulk export is no longer a property of having a session.
 It now requires an explicit `export_allowed` flag (deny-by-default, admins implicit) **and** stays
-inside the caller's own unit scope, with the flag checked before the dataset name even resolves. What
-remains is one **open sibling question** (the patient *screen* is still hospital-wide while the export
-is now unit-scoped) and low-priority hardening — all in §6.
+inside the caller's own unit scope, with the flag checked before the dataset name even resolves — and
+its sibling, the patient *screen*, is closed too: `GET /api/patients` is now unit-scoped like the
+export, with cross-unit reach moved to a separate, term-required, audited `/search` so admission keeps
+working. What remains is low-priority hardening — all in §6.
 
 **Risk verdict before fixes:** Moderate — needs fixes before release.
 **Risk verdict after fixes:** Low — release-relevant items remediated and test-covered; residual
@@ -372,6 +373,65 @@ items are hardening/decisions documented in §6.
   `export_allowed: true`; after a **full page reload** — table rendered purely from server state —
   `car-coord` is checked, `admin` checked + disabled, `viewer` unchecked. Zero CSP violations.
 
+### ✅ M4 sibling — the patient *screen* was hospital-wide (`patients.rs list`) (MEDIUM — fixed)
+
+- **Location:** `crates/pm-server/src/api/patients.rs` (`list`, new `search`, shared
+  `collect_matches` / `patients_with_stay_in` / `patient_view`), `apps/ui/src/api.ts`.
+- **Fail found:** the M4 flag closed the *export*, but the **screen** was the same bulk-PII door
+  wearing different clothes — `GET /api/patients` ignored `_user` entirely and returned the whole
+  identity table to **any** session. A ward-scoped `viewer` or `unit_coordinator` could page the
+  entire hospital's patients (name, birth_date, sex, phone, notes) with a single unauthenticated-of-
+  scope request, silently and with no audit. Hiding the tab behind a role, or scoping only the CSV,
+  left the directory wide open.
+- **Impact:** unbounded, unlogged enumeration of all patient PII by the low-privilege accounts that
+  M4 had just locked out of export. Fixing the export while leaving the screen open would have moved
+  the leak, not closed it.
+- **The tension, and how it is resolved:** the patient picker is a **required** part of admission — a
+  coordinator searching for someone to admit must find them *before* they have a stay in any unit.
+  Blanket-scoping the directory would make a brand-new arrival un-findable and break admission. The
+  resolution is two reads with different contracts, so the same M4 rule can apply without breaking the
+  workflow:
+  1. **`GET /api/patients` — the directory, now unit-scoped.** `visible_units()` is applied exactly
+     as the export applies it: a patient is in your directory iff they have **any stay (any status)
+     in a unit you can see**. Admins and bed managers (`visible_units → None`) see everyone; a CAR/MED
+     coordinator sees CAR/MED. Screen and export now agree again — one rule, one meaning.
+  2. **`GET /api/patients/search?q=…` — the cross-unit lookup, deliberately *not* scoped, kept
+     narrow three ways:** a concrete term is **required** (a blank or whitespace-only query is
+     `400`, so it is a lookup and not an enumeration — you cannot call it and get everybody); the
+     result is capped tighter than the directory (default 50, max 200); and **every call is audited**
+     as `patient.search` with the term and the hit count. That audit is the whole reason crossing
+     units is acceptable: the bounded surface is silent, the crossing surface is *watched* — an
+     account that walks the hospital name by name leaves a trail naming the account, the term and the
+     count. This is the accountability the open directory never gave.
+  3. **`GET /api/patients/{id}` is deliberately left unscoped** (documented at the function): the id
+     is a UUIDv7, so it is not an enumeration channel — you only ever hold an id you obtained
+     legitimately (your scoped list, an audited search, or a stay/booking that already names the
+     patient). Scoping it would break admission outright (you find the arrival, the picker hands you
+     the id, and then you cannot open them). The object-level checks that matter live on the write
+     endpoints that consume the id.
+  4. **Frontend:** `api.patients(q)` now routes an **empty** query to the scoped directory and a
+     **typed term** to the audited search. Every picker in the app (Entries, Negotiation, transport)
+     already gates on ≥2 chars, so admission/booking searches take the audited cross-unit path, while
+     the one empty-query loader (Plan Blanc fiches) is an unscoped role and still sees everything it
+     needs. No picker had to change; the security contract lives in one function.
+- **Verification (live integration, real binary + real DB)** —
+  `the_patient_directory_is_scoped_and_the_cross_unit_lookup_is_audited`: three patients (a CAR stay,
+  a PED stay, and one with no stay). `car-coord`'s directory contains the CAR patient and **not** the
+  PED or the no-stay patient; `GET /api/patients?q=<PED>` still excludes it (a directory query filters
+  *inside* the scope, it does not cross); `GET /api/patients/search?q=<PED>` **finds it**;
+  `search?q=<no-stay>` **finds it** (the admission case); `search` with no term and with whitespace →
+  **400**; the admin directory contains **all three** including the no-stay patient; and both
+  cross-unit searches leave `patient.search` audit rows with their terms.
+- **Verification (real browser, Chromium, against the running server):** logged in as `car-coord`,
+  the directory (`/api/patients`) returns **7** patients while `admin`'s returns **154** (the scoped
+  gap is the whole point); the empty-directory search `search?q=a` returns **50** and
+  `search?q=100` returns results, **7 of which are not in the coordinator's directory** at all
+  (other units: `P-1007/1009/1008`, `PB4-100`…), and `search?q=SF-` finds a **no-stay brand-new**
+  patient that the scoped directory cannot show. `search` with no term and with `%20%20` → **400**.
+  The real Entries picker ("Choisir un patient") fires `GET /api/patients/search?q=100 → 200` on
+  typing, proving the shipped code path is the audited one. Admin's directory contains both the
+  out-of-unit `P-1007` and the no-stay `SF-01a23c00`. Zero CSP violations.
+
 ---
 
 ## 3. Settings / transport checklist (post-fix)
@@ -396,6 +456,7 @@ items are hardening/decisions documented in §6.
 | CSRF protection | n/a (Bearer had none by design) | ✅ derived token + `X-CSRF-Token` echo on every cookie-authenticated write; Bearer exempt |
 | Bulk export egress | ❌ any valid session could pull any dataset | ✅ explicit `export_allowed` flag (deny-by-default) **and** unit scope, both server-side (M4) |
 | `patients` export scope | ❌ `scoped: false` — whole registry to anyone | ✅ `scoped: true` via stays (`EXISTS … unit_id = ANY(visible)`) (M4) |
+| Patient **screen** (`GET /api/patients`) | ❌ whole registry to any session, no audit | ✅ scoped by `visible_units`; cross-unit reach moved to an audited `/search` (required term) |
 | Export registry enumeration | ❌ 400/403 ordering leaked dataset names | ✅ flag checked before the name is resolved — uniform 403 (M4) |
 | Bad-token status code | ❌ 404 on absent session (UI never clears the token) | ✅ uniform 401 |
 | Admin gating | ✅ `Role::Admin` | unchanged (verified) |
@@ -466,13 +527,18 @@ items are hardening/decisions documented in §6.
 | `apps/ui/src/api.ts` | **M4:** `admin.setExportAllowed(id, allowed)`. |
 | `apps/ui/src/types.ts` | **M4:** `CurrentUser.export_allowed`. |
 | `apps/ui/src/locales/{fr,en,de,es,it,nl,pl}.ts` | **M4:** `admin.users.export` / `exportHint` / `exportAdminImplicit` in all 7 locales. |
+| `crates/pm-server/src/api/patients.rs` | **M4 sibling:** `list` scoped by `visible_units` (any stay in a visible unit, same rule as the export); new audited `GET /search` (required term, capped, `patient.search` audit); `one` documented as deliberately unscoped; shared `collect_matches` / `patients_with_stay_in` / `patient_view`. |
+| `apps/ui/src/api.ts` | **M4 sibling:** `api.patients(q)` routes an empty query to the scoped directory and a typed term to the audited `/api/patients/search`. |
+| `crates/pm-server/tests/user_flows.rs` | **M4 sibling:** `the_patient_directory_is_scoped_and_the_cross_unit_lookup_is_audited`; `TESTS_TOTAL` 12 → 13. |
 
-Tests: **192 pass, 0 fail** (103 core + 77 server unit + 12 live integration). Zero warnings.
+Tests: **193 pass, 0 fail** (103 core + 77 server unit + 13 live integration). Zero warnings.
 CSP verified in Chromium against the real built bundle; the ticket handshake and the whole
 cookie/CSRF matrix (403 / 403 / 200 / GET-200, `document.cookie === ""` with the header still sent,
 session recovery after `localStorage.clear()`) verified in Chromium against the running server; the
 M4 export gate and unit-scoping verified in Chromium (deny-by-default, admin implicit + disabled, grant
-persists across a full reload).
+persists across a full reload); the M4-sibling patient-directory scoping verified in Chromium
+(`car-coord` directory 7 vs `admin` 154; cross-unit and no-stay patients reachable only via the
+audited `/search`, which the real Entries picker actually calls; blank/whitespace search → 400).
 
 ---
 
@@ -492,19 +558,11 @@ session credential.
 
 ### Decision required
 
-- **The patient *screen* is still hospital-wide while the export is now unit-scoped (M4 sibling).**
-  The export half of M4 is done — `patients` is scoped through stays, and the whole export surface is
-  behind the `export_allowed` flag. The **screen** (`patients.rs list`, where `_user` is unused) is
-  deliberately left hospital-wide: the patient picker is a **required** part of the admission flow — a
-  coordinator searching for a patient to admit must be able to find them before they have a stay in
-  any unit, and scoping the directory by stays would make a brand-new patient un-findable for
-  admission. So the two halves now disagree on purpose: **you can look up a patient to admit them;
-  you cannot bulk-export the registry without the flag and your unit scope.**
-  **Decision needed:** is that asymmetry acceptable, or should the *screen* also be unit-scoped with
-  a separate "search all patients for admission" affordance? If the latter, `patients.rs list` gains
-  a `visible_units` filter and admission search becomes an explicit, narrower, audited call. This was
-  left alone because changing it touches the admission happy-path and needs a product call, not a
-  security one.
+_None outstanding._ The last open item — whether to scope the patient *screen* as well as the export
+(the M4 sibling) — was decided and implemented: `GET /api/patients` is unit-scoped by `visible_units`,
+and cross-unit lookup for admission moved to a separate, term-required, audited `GET
+/api/patients/search`. See §2 "M4 sibling" for the design, the deliberate non-scoping of
+`GET /api/patients/{id}`, and the browser evidence.
 
 ### Hardening backlog (LOW)
 
@@ -537,6 +595,10 @@ session credential.
   out-of-scope unit by name → 403; the admin export contains both (proves the exclusion is the
   scope, not an empty query). An ungranted account → 403 on every dataset, including a nonexistent
   name (flag-before-resolution).
+- Patient directory scope (M4 sibling — now covered): a scoped coordinator's `GET /api/patients`
+  excludes out-of-unit and no-stay patients; a `?q=` on the directory filters inside the scope and
+  does not cross; `GET /api/patients/search` reaches the out-of-unit and no-stay patients (admission)
+  and is audited, but refuses a blank/whitespace term → 400; the admin directory is unrestricted.
 - WS: connect with a bad/absent **ticket** → handshake refused; `?token=` → refused; a spent ticket
   → refused; a ticket used as a Bearer credential → refused (all now covered in
   `permission_doors_hold`). Also assert broadcast payloads carry no PII.

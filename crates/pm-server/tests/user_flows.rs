@@ -52,7 +52,7 @@ use uuid::Uuid;
 /// run the server is where the instrumented code lives, and a SIGKILLed
 /// server never writes its coverage file. The routers then read as 0 % even
 /// though every request landed. Bump `TESTS_TOTAL` when adding a test.
-const TESTS_TOTAL: usize = 12;
+const TESTS_TOTAL: usize = 13;
 static TESTS_LEFT: AtomicUsize = AtomicUsize::new(TESTS_TOTAL);
 
 fn lock() -> TestGuard {
@@ -1428,6 +1428,130 @@ fn create_patient_with_ref(api: &Api, reference: &str) -> Uuid {
     );
     assert_eq!(r.status, 200, "create patient failed: {}", r.raw);
     Uuid::parse_str(r.json()["id"].as_str().expect("patient id")).expect("patient uuid")
+}
+
+// ---------------------------------------------------------------------------
+// Scenario 4e — the patient directory is scoped; the cross-unit lookup is audited
+// ---------------------------------------------------------------------------
+
+/// The screen sibling of M4. `GET /api/patients` is now unit-scoped like the
+/// export, so a ward coordinator browses their own wards' patients rather than
+/// paging through the whole registry. Reaching someone outside those wards — the
+/// patient you are about to admit, who has no stay anywhere yet — is the separate
+/// `/search` path: deliberately not scoped, but it requires a term and audits
+/// every call. The bounded surface is silent; the crossing surface is watched.
+#[tokio::test]
+async fn the_patient_directory_is_scoped_and_the_cross_unit_lookup_is_audited() {
+    if !db_configured_or_skip("the_patient_directory_is_scoped_and_the_cross_unit_lookup_is_audited")
+    {
+        return;
+    }
+    let _serial = lock();
+    let srv = server().await;
+    let db = pool().await;
+    let anon = Api::anonymous(&srv.base);
+
+    let admin = anon.login("admin", "admin-libre-2026");
+    // car-coord is scoped to CAR and MED. PED is outside the scope.
+    let coord = anon.login("car-coord", "coordinator-libre-2026");
+
+    let tag = Uuid::now_v7().simple().to_string();
+    let tag = tag.get(..8).expect("a uuid is at least 8 chars").to_owned();
+    let car_ref = format!("SC-{tag}");
+    let ped_ref = format!("SP-{tag}");
+    let fresh_ref = format!("SF-{tag}");
+
+    let in_car = create_patient_with_ref(&admin, &car_ref);
+    let in_ped = create_patient_with_ref(&admin, &ped_ref);
+    let _no_stay = create_patient_with_ref(&admin, &fresh_ref);
+
+    let (car_bed, _, car_unit) = free_beds(&db, "CAR", 1).await[0];
+    let (ped_bed, _, ped_unit) = free_beds(&db, "PED", 1).await[0];
+    assert_ne!(car_unit, ped_unit, "CAR and PED must be distinct units");
+    admit(&admin, in_car, car_bed);
+    admit(&admin, in_ped, ped_bed);
+
+    // --- the directory: in scope yes, out of scope no, no-stay no ---
+    let dir = coord.get("/api/patients");
+    assert_eq!(dir.status, 200, "directory read failed: {}", dir.raw);
+    assert!(
+        dir.raw.contains(&car_ref),
+        "the CAR patient must be in CAR's coordinator's directory"
+    );
+    assert!(
+        !dir.raw.contains(&ped_ref),
+        "a patient whose only stay is in PED must NOT appear in a CAR/MED directory:\n{}",
+        &dir.raw[..dir.raw.len().min(1500)]
+    );
+    assert!(
+        !dir.raw.contains(&fresh_ref),
+        "a patient with no stay is not in a unit-scoped directory (they use /search)"
+    );
+
+    // A query on the *directory* is a filter inside the scope, not a way out of
+    // it. This is the assertion that keeps `list` and `search` honest.
+    let dir_query = coord.get(&format!("/api/patients?q={ped_ref}"));
+    assert_eq!(dir_query.status, 200);
+    assert!(
+        !dir_query.raw.contains(&ped_ref),
+        "GET /api/patients?q= must NOT cross into another unit — that is /search's job"
+    );
+    assert!(
+        coord.get(&format!("/api/patients?q={car_ref}")).raw.contains(&car_ref),
+        "a query inside the scope still works"
+    );
+
+    // --- the audited lookup: it does cross units, on purpose ---
+    let find_ped = coord.get(&format!("/api/patients/search?q={ped_ref}"));
+    assert_eq!(find_ped.status, 200, "cross-unit lookup failed: {}", find_ped.raw);
+    assert!(
+        find_ped.raw.contains(&ped_ref),
+        "search must find the out-of-unit patient"
+    );
+
+    let find_fresh = coord.get(&format!("/api/patients/search?q={fresh_ref}"));
+    assert_eq!(find_fresh.status, 200);
+    assert!(
+        find_fresh.raw.contains(&fresh_ref),
+        "search must find a brand-new patient with no stay — this is the admission case"
+    );
+
+    // But it is not an enumeration door: no term, no answer.
+    assert_eq!(
+        coord.get("/api/patients/search").status,
+        400,
+        "a blank search must be refused — this is a lookup, not a dump"
+    );
+    assert_eq!(
+        coord.get("/api/patients/search?q=%20%20").status,
+        400,
+        "a whitespace-only search must be refused too"
+    );
+
+    // --- unscoped roles see the whole directory, no-stay patients included ---
+    let all = admin.get("/api/patients");
+    assert_eq!(all.status, 200);
+    assert!(
+        all.raw.contains(&car_ref)
+            && all.raw.contains(&ped_ref)
+            && all.raw.contains(&fresh_ref),
+        "an administrator browses everyone, including the patient with no stay"
+    );
+
+    // --- and the cross-unit lookups left a trail ---
+    let audited: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM audit_log WHERE action = 'patient.search' \
+           AND detail->>'q' IN ($1, $2)",
+    )
+    .bind(&ped_ref)
+    .bind(&fresh_ref)
+    .fetch_one(&db)
+    .await
+    .expect("the audit log is readable");
+    assert!(
+        audited >= 2,
+        "each cross-unit lookup must be audited with its term, got {audited}"
+    );
 }
 
 // ---------------------------------------------------------------------------
