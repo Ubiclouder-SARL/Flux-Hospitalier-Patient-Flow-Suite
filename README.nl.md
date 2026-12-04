@@ -1,285 +1,192 @@
 # Flux Hospitalier — Patient Flow Suite
 
-**In de meeste afdelingen wordt een bed per telefoon beslist, in een gedeelde
-spreadsheet die op slot zit bij wie hem als eerste opende, bij de persoon die het
-gewoon weet.** Flux Hospitalier neemt dat over — *waar het bed is, wie erin mag,
-wie het moet vrijgeven* — in realtime, op de TV-wall van de afdeling en op de
-telefoon van de coördinator.
+**Niet-klinieke** patiëntflow-suite voor ziekenhuizen: bedden, maaltijden, transport, diensten,
+hygiëne, materiaal, bezoeken en crisisplanning. Eén uitvoerbaar bestand op de server van de afdeling,
+met realtime-interface op het werkstation, de telefoon en het muurscherm.
 
-*Niet-klinieke suite voor patiëntflow in ziekenhuizen: bedden, maaltijden,
-transporten, diensten, hygiëne, materieel, bezoeken en Plan Blanc (het noodplan
-voor overcapaciteit) — één binary op de server van de afdeling.*
-
-![licentie EUPL-1.2](https://img.shields.io/badge/licentie-EUPL--1.2-blue)
+![licence EUPL-1.2](https://img.shields.io/badge/licence-EUPL--1.2-blue)
 ![CI](https://github.com/Ubiclouder-SARL/Flux-Hospitalier-Patient-Flow-Suite/actions/workflows/ci.yml/badge.svg)
-![talen](https://img.shields.io/badge/talen-fr%20en%20de%20es%20it%20nl%20pl-blue)
-![afhankelijkheden](https://img.shields.io/badge/afhankelijkheden-100%25%20permissief-green)
+![locales](https://img.shields.io/badge/locales-fr%20en%20de%20es%20it%20nl%20pl-blue)
 ![telemetrie](https://img.shields.io/badge/telemetrie-geen-green)
-![modules](https://img.shields.io/badge/modules-8-lightgrey)
-
-![Bedcockpit — 129 bedden, 95 vrij, 24 bezet, één tegel per kamer en per bed](docs/images/cockpit-lits.jpg)
-
----
 
 **Talen** — [Français](README.md) · [English](README.en.md) ·
 [Deutsch](README.de.md) · [Español](README.es.md) · [Italiano](README.it.md) ·
-**Nederlands** · [Polski](README.pl.md)
+[Nederlands](README.nl.md) · [Polski](README.pl.md)
 
-**Inhoud** — [Wat het vervangt](#wat-het-vervangt) ·
-[Het productcontract](#het-productcontract) ·
-[De grens is een voordeel, geen beperking](#de-grens-is-een-voordeel-geen-beperking) ·
-[Modules](#de-acht-modules) ·
-[Cijfers](#wat-meetbaar-is-in-plaats-van-beloofd) ·
-[Snel starten](#snel-starten) · [Licentie](#licentie)
+![Bedden-cockpit](docs/images/cockpit-lits.jpg)
 
-## Wat het vervangt
+- **Pilootziekenhuis:** CH Val-de-Marne.
+- **Licentie:** EUPL-1.2 — [LICENSE](LICENSE).
+- **Beveiligingskwetsbaarheid:** [SECURITY.md](SECURITY.md), geen openbare issue openen.
+- **Interfacetalen:** fr · en · de · es · it · nl · pl.
 
-| De afdeling, vanochtend | Met Flux Hospitalier |
+## Wat het product dekt en wat niet
+
+| In de scope | Buiten de scope |
 |---|---|
-| Een gedeelde bedspreadsheet, op slot bij wie hem opende | Een bedstatus die **berekend** is, nooit twee keer opgeslagen |
-| "Weet jij of er een bed vrijkomt?" per telefoon | De TV-wall zegt het, de applicatie onderbouwt het |
-| De schotels voor de lunch met de hand geteld | De telling in schotels, per eenheid en per maaltijd |
-| De kamer "vrijgegeven" omdat iemand dat besloot | Vrijgave door een **genoemde inspecteur**, met tijdstempel |
-| Een Plan Blanc dat in een gang wordt geïmproviseerd | Een **aangemeld, omkeerbaar en gelogd** evenement |
+| Administratieve identiteit, kamer, bed, verplaatsingen | Voorgeschiedenis, allergieën, vitale parameters, medicatie |
+| Bestellingen, overdrachten, leveringen, crisisplan | Voorschrift, dosering |
+| Maaltijden, transport, hygiëne, materiaal, bezoeken, diensten | Beeldvorming, ontslagbrieven |
 
-## Het productcontract
+Geen diagnose, geen behandeling, geen klinische gegevens.
 
-**Kopieer één map / één executable op de server van de afdeling, en het
-draait** — ongeacht het aantal modules dat aanstaat. Eén binary, met de UI erin
-ingesloten (`rust-embed`), één PostgreSQL-database.
+## Modules
 
-Geen agent te installeren op de werkplekken. Geen SaaS. Geen afhankelijkheid van
-een externe dienst: de TV-wall van de afdeling en de telefoon van de coördinator
-praten tegen dezelfde server, en een internetstoring verandert niets aan de staat
-van de bedden.
-
-## De grens is een voordeel, geen beperking
-
-Flux Hospitalier **kan** geen patiëntendossier worden. Geen diagnose, geen zorg,
-geen vitale functies. De medische specialisatie van de afdeling is het enige veld
-dat de zorg raakt, en het is er om de stromen te ordenen, niet om te behandelen.
-
-Wat die grens oplevert — en geen enkele HIS-module oplevert:
-
-- **Geen SI-urbanisatieproject.** Het product komt niet aan het medisch dossier:
-  het botst niet met het architectuurcomité, niet met de herbouw van het EPD,
-  niet met de achttien maanden durende acceptatiecyclus van een ziekenhuismodule.
-- **Geen gezondheidsgegevens om te hosten.** Wat eromgaat is logistiek: een bed,
-  een maaltijd, een tijdslot, een toegangsrecht.
-- **In te zetten door de afdeling, niet door de IT.** Eén binary, één database,
-  één middag.
-
-De grens wordt door het product gehouden, niet door de goede wil van de exploitant:
-
-| In het perimeter | Buiten het perimeter |
+| Module | Schermen |
 |---|---|
-| Welk bed vrij, gereserveerd, in reiniging, geblokkeerd is | Wat de patiënt heeft |
-| Wie in welke kamer slaapt, met welke begeleider | Vitalen, behandelingen, voorschriften |
-| Hoeveel schotels, hoe laat | Klinisch dieet (een dieet is een menu-optie, geen diagnose) |
-| Wie naar binnen mag, wie zich in het gebouw bevindt | Medische voorgeschiedenis |
-| Welk bed er tijdens een capaciteitscrisis opengaat | De klinische beslissing om een patiënt te verleggen |
-| Welke specialisatie aan welke eenheid is toegewezen | Facturatie, GHM/DRG |
+| **Bedden** | Realtime-cockpit, opname, bedaanvragen, onderlinge afstemming tussen afdelingen, reserveringen, historiek, journaal |
+| **Maaltijden** | Bestellingen, keuken, menu's |
+| **Transport** | Wachtrij, planning, wagenpark |
+| **Diensten** | Afspraken, weekplanning, leveranciers, verhuur, catalogus |
+| **Hygiëne** | Schoonmaakbord, rondes |
+| **Materiaal** | Werkorders, register, plannen |
+| **Bezoeken** | Onthaal, bezoekuren |
+| **Crisisplan** | Activering, crisiscapaciteit, oproepingen, triage, fiches, journaal, opheffing |
 
-**Wordt niet geïmplementeerd:** klinische facturatie, apotheek, beeldvorming,
-salarisadministratie en HR, CSSD, biomedisch onderhoud. Een logistiek veld dat
-een medisch dossier wordt, is een bug, geen functie.
-
-## De acht modules
-
-| Module | Waar het antwoord op geeft |
-|---|---|
-| **Bedden** | Wie waar is; welk bed vrij, gereserveerd, in reiniging, geblokkeerd is |
-| **Maaltijden** | Bestellingen per patiënt en per maaltijd, telling in schotels voor de keuken |
-| **Transporten** | Wachtrij van aanvragen, toewijzing aan voertuigen, tijdsloten |
-| **Diensten** | Externe dienstverleners (kapper, zielzorg…), afspraken, verhuur en uitlenen |
-| **Hygiëne** | Kamerrondes, checklist, vrijgave door een genoemde inspecteur |
-| **Materieel** | Register van apparatuur, werkopdrachten, onderhoudsplannen |
-| **Bezoeken** | Wie nu naar binnen mag, wie zich in het gebouw bevindt |
-| **Plan Blanc** (noodplan voor overcapaciteit) | Activeren en opheffen van overcapaciteit, nominale oproepingen, logboek |
-
-**Capaciteit is geen module**: de prognose is een weergave van Bedden. Plan Blanc
-wel — dat is een **evenement**, met eigen tabellen, een duur en omkeerbaarheid.
-
-![TV-wall van de afdeling — "Serviceschermen", één tegel per bed, gereserveerd in het blauw, bezet in het rood, vrij in het groen](docs/images/mur-tv-lits.jpg)
-
-Drie transversale patronen zijn **slechts één keer** geïmplementeerd en worden
-door meerdere modules gebruikt: **Verriegeling** (een bed blokkeren), **Ronde**
-(één doorgang, één medewerker, één tijdstempel), **Begeleider** (wie bij wie
-slaapt).
-
-Hiërarchie: `Ziekenhuis → Gebouw → Cluster → Eenheid → Kamer → Bed`. De kamers
-zijn eenpersoons, tweepersoons of open ruimte. De schermen passen zich aan
-desktop, tablet en telefoon aan.
-
-![Maaltijden — bestellingen van de afdeling, één keuze per patiënt, telling in schotels](docs/images/repas-commandes.jpg)
-
-## Wat meetbaar is in plaats van beloofd
-
-| Wat gemeten wordt | Waarde |
-|---|---|
-| Modules opgeleverd, niet aangekondigd | **8** |
-| Geautomatiseerde tests — `cargo test --workspace` | **150** |
-| Exporteerbare datasets, regel voor regel gecontroleerd op perimeter | **33** |
-| UI-locales geauditieerd via script, niet met het oog | **7** (fr / en / de / es / it / nl / pl) |
-| Rust-crates, licentie per licentie gecontroleerd | **253**, 100 % permissief |
-| Binary om op de server van de afdeling te kopiëren | **1** |
+Alle acht modules zitten in het uitvoerbare bestand, zonder betaalde optie. Wat een gebruiker ziet,
+hangt af van zijn rol en zijn eenheden, niet van een licentie.
 
 ## Snel starten
 
-```bash
-# Ontwikkelingsdatabase
-docker compose up -d          # Postgres 16 op poort 5433
+Geen installatie: het programma en zijn gegevens passen in één map, en die map is verplaatsbaar.
 
-# Front (bouwen VÓÓR het back — de UI zit in de binary ingebed)
-cd apps/ui && npm ci && npx vite build && cd ../..
-
-# Back
-docker build -t pm-builder -f docker/Dockerfile.build .
-docker run --rm -v "${PWD}:/src" \
-  -v pm-cargo-registry:/usr/local/cargo/registry \
-  -v pm-cargo-target:/target \
-  -w /src pm-builder cargo build -p pm-server --target x86_64-unknown-linux-gnu
-
-# Schema + demodataset
-docker run --rm --add-host=host.docker.internal:host-gateway \
-  -v "${PWD}:/src" -v pm-cargo-target:/target -w /src pm-builder \
-  /target/x86_64-unknown-linux-gnu/debug/flux-hospitalier \
-  --database-url "postgres://pm:pm-dev@host.docker.internal:5433/fluxhospitalier" \
-  migrate && \
-docker run --rm --add-host=host.docker.internal:host-gateway \
-  -v "${PWD}:/src" -v pm-cargo-target:/target -w /src pm-builder \
-  /target/x86_64-unknown-linux-gnu/debug/flux-hospitalier \
-  --database-url "postgres://pm:pm-dev@host.docker.internal:5433/fluxhospitalier" \
-  seed --demo --force
+```powershell
+.\flux-hospitalier.exe migrate
+.\flux-hospitalier.exe seed
+.\flux-hospitalier.exe serve --embedded
 ```
 
-Daarna **`https://localhost:8443`** (standaard zelfondertekende TLS — accepteer
-het lokale certificaat) — `admin` / `admin-libre-2026`. De demodataset vult het
-ziekenhuis met 129 bedden en fictieve patiënten: de screenshots hierboven komen
-daarvandaan, er wordt niets gesimuleerd voor de galerij.
+Interface: **https://localhost:8443** — aanmelden met `admin` / `admin-libre-2026`, **meteen
+wijzigen**.
 
-> ⚠️ **`--demo` maakt 14 accounts met bekend wachtwoord aan. Alleen voor
-> ontwikkeling.** Het programma print ze zelf bij het aanmaken. Zet nooit een
-> demo-geseede database in een ziekenhuis. Zie `SECURITY.md`.
+- `seed` plaatst de meegeleverde configuratie (eenheden, leeftijdsklassen, regels,
+  demonstratieaccounts). `seed --demo` voegt bovendien verzonnen patiënten, opnames en verplaatsingen
+  toe — voor een demo of een test.
+- `serve` past de migraties op bij het opstarten: `migrate` is dus slechts één keer nodig.
+- `--embedded` start de ingesloten PostgreSQL (aangemaakt bij de eerste run). Zonder deze optie
+  verbindt de toepassing zich met de database in `pm.toml` of `PM_DATABASE_URL`.
+- Op nul herstarten: `seed --force` (wist de bestaande gegevens).
 
-⚠️ `--target x86_64-unknown-linux-gnu` verandert het uitvoerpad:
-`target/x86_64-unknown-linux-gnu/debug/flux-hospitalier`, **niet**
-`target/debug/flux-hospitalier`. Wie de tweede start, draait een verouderde
-binary.
+Ontwikkelingsdatabase (tests, bijdragen): `docker compose up -d` geeft PostgreSQL 16 op poort
+**5433**, conform de standaard-URL `postgres://pm:pm-dev@localhost:5433/fluxhospitalier`.
 
-## Indeling
+## Commando's
 
-```
-crates/pm-core      domein: bedden, kamers, eenheden, RBAC, transversale patronen
-crates/pm-server    HTTP- + WebSocket-API, één router per module
-apps/ui             zeventalige React SPA (fr / en / de / es / it / nl / pl)
-apps/desktop        Tauri-shell (in uitvoering)
-docker/             build-image, smoke-scripts
-scripts/            build / package / kiosk / harness aan de Windows-kant
-docs/               ontwerpplan, licentie-analyse, screenshots
-```
+| Commando | Effect |
+|---|---|
+| `migrate` | maakt of vernieuwt het schema |
+| `seed` | plaatst de meegeleverde configuratie — `--demo`: verzonnen patiënten, `--force`: eerst wissen |
+| `serve` | start de server (standaard HTTPS, automatische migraties) |
+| `serve --embedded` | gebruikt het ingesloten PostgreSQL-cluster |
+| `serve --http` | gewone HTTP — alleen op een vertrouwd netwerk |
+| `serve --host <naam\|IP>` | voegt een naam of IP toe aan het TLS-certificaat (herhaalbaar) |
+| `serve --no-migrate` | opstarten zonder de migraties toe te passen |
+| `backup -o <bestand>` | slaat de database op in een bestand |
+| `restore -i <bestand> [--yes]` | herstelt een back-up |
+| `db init \| start \| stop \| status \| url` | beheert het ingesloten cluster |
+| `ca show` | toont het certificaat van de interne certificeringsinstantie |
+| `ca trust-script [-o <bestand>]` | schrijft het Windows-script dat die instantie in de vertrouwensopslag plaatst |
+| `update check \| apply` | werkt bij vanaf een binair bestand in de map `update/` |
+| `version` | toont de versie |
 
-Het register `crates/pm-server/src/modules.rs` is de **enige waarheidsbron** van
-wat er als module bestaat. Aan de front-kant mapt `apps/ui/src/modules/index.ts`
-alleen een `id` naar een component. Een module toevoegen = het in het register
-schrijven, zonder het hart aan te raken.
+Het certificaat en de interne certificeringsinstantie worden aangemaakt bij de eerste `serve`.
+Werkstations tonen dan geen waarschuwing meer: voer `ca trust-script` uit en daarna het gegenereerde
+script op elke werkplek. `--host` is nodig wanneer de server via een andere naam of IP dan `localhost`
+bereikt wordt.
 
-## Drie conventies die niet onderhandelbaar zijn
+## Configuratie
 
-- **De tijd is de lokale tijd van het ziekenhuis**, niet die van de browser en
-  niet die van de server. Alles loopt via `apps/ui/src/hospitalTime.ts`. Een klok
-  die ingaat tegen de klok van de afdeling is erger dan geen klok.
-- **Beschikbaarheid wordt nooit twee keer opgeslagen.** Modules leggen een
-  `bed_blocks` (Verriegeling) neer en halen hem weer weg; `beds.is_active` is
-  *niet* de onderhoudsschakelaar.
-- **Een eenheid zonder geconfigureerde openingstijden is gesloten**, niet open.
-  Stilte permissief lezen is het antwoord dat pijn doet.
+Bestand `pm.toml` **naast het uitvoerbare bestand**, één sleutel per regel. Volgorde:
+omgevingsvariabelen, daarna `pm.toml`, daarna de standaardwaarden.
 
-Andere regels, allemaal uit echte bugs, staan in
-[`CONTRIBUTING.md`](CONTRIBUTING.md).
+| Sleutel | Standaard | Doel |
+|---|---|---|
+| `database_url` | `postgres://pm:pm-dev@localhost:5433/fluxhospitalier` | PostgreSQL-database |
+| `bind_addr` | `0.0.0.0:8443` | luisteradres en poort |
+| `data_dir` | map van het programma | gegevens, back-ups, certificaten |
+| `tls` | `true` | HTTPS met de interne certificeringsinstantie |
+| `session_ttl_hours` | `12` | duur van een sessie |
+| `max_failed_logins` | `8` | mislukte pogingen vóór een accountvergrendeling |
+| `lockout_minutes` | `15` | duur van de vergrendeling |
+| `max_failed_logins_per_ip` | `30` | mislukte pogingen per IP-adres vóór afremming |
+| `login_throttle_minutes` | `5` | meetvenster voor mislukte pogingen per IP |
+| `request_sla_minutes` | `45` | reactietermijn van een afdeling vóór escalatie van een bedaanvraag |
+| `pg_port` | `15433` | poort van het ingesloten cluster (alleen loopback) |
+| `pg_bin_dir` | naast het programma, daarna `PATH` | waar `initdb`, `pg_dump`, `psql` staan |
+| `gtm_id` | *(leeg)* | Google Tag Manager-container-id. Leeg = er wordt niets van derden geladen |
 
-## Gates
+Omgevingsvariabelen: `PM_DATABASE_URL`, `PM_BIND`, `PM_DATA_DIR`, `PM_TLS`, `PM_GTM_ID`,
+`PM_PG_PORT`, `PM_PG_BIN`.
 
-Geen van deze commando's is decoratief; elk heeft al een echte bug gevangen.
+Aangemaakt naast het programma: `postgres/` (ingesloten cluster), `backups/`, `db_password`
+(wachtwoord van het ingesloten cluster — beschouw het als een geheim), `logs/` en `update/` voor een
+offline-update. Geïmporteerde foto's zijn beperkt tot 4 per fiche en 5 MB bij het versturen, en worden
+verkleind.
 
-```bash
-cargo test --workspace              # 150 tests
-node scripts/i18n-audit.mjs         # ontbrekende keys, weesjes, meervoudparen
-npx tsc -b --force                  # 0 typefouten
-node scripts/harness.ps1            # CRUD-harness op een wegwerpdatabase
-node scripts/import-test.mjs        # import-harness voor de referentiedata
-```
+## Accounts, rollen en rechten
 
-`i18n-audit.mjs` bestaat omdat een browser-sweep alleen de staten bewijst die hij
-heeft bereikt: een foutmelding die alleen bij een conflict afgaat, kan maanden
-onvertaald blijven.
+Een account heeft **één globale rol**, **één rol per module** en **een lijst van eenheden**. Een lege
+eenhedenlijst betekent het hele ziekenhuis; anders ziet de gebruiker alleen zijn eigen eenheden en de
+patiënten die daar verzorgd worden.
 
-Onder Windows wordt native `cargo` geblokkeerd door Smart App Control
-(`os error 4551`): builds lopen via de `pm-builder`-image, tests inbegrepen.
+| Rol | Recht |
+|---|---|
+| `viewer` | raadplegen binnen zijn scope |
+| `unit_coordinator` | plaatst bedden, bestelt, beheert zijn eenheden; voor de rest moet hij aanvragen |
+| `bed_manager` | ziet en arbitreert het hele ziekenhuis, keurt afwijkingen goed |
+| `admin` | administratieconsole, accounts, structuur, regels, imports |
 
-## Bijdragen
+**CSV-export:** een apart recht, **standaard uitgeschakeld**, per gebruiker toegekend in
+Administratie → Gebruikers (kolom "Export toegestaan"). Beheerders hebben het en hun vakje is niet
+aanpasbaar. Een export geeft nooit meer rijen dan de aanvrager op het scherm ziet.
 
-Een module komt **door declaratie** in `crates/pm-server/src/modules.rs`, niet
-door het hart te wijzigen: dat is de acceptatietest of het platform zijn
-beloften houdt. De codeconventies, de gates en het waarom van elk staan in
-[`CONTRIBUTING.md`](CONTRIBUTING.md).
+**Zoeken buiten de scope:** een coördinator somt alleen patiënten van zijn eigen eenheden op. Iemand
+anders vinden — een opname, een transport van elders — loopt via het zoeken, dat **een term verplicht
+is en wordt gelogd** (`patient.search`, met de term en het aantal resultaten).
 
-- Idee, vraag, bug: open een [issue](https://github.com/Ubiclouder-SARL/Flux-Hospitalier-Patient-Flow-Suite/issues)
-- Beveiliging: **`info@ubiclouder.com`**, zie [`SECURITY.md`](SECURITY.md)
+## Administratieconsole
 
-## De software is vrij. Hem in productie houden kost geld.
+Administratie (alleen beheerders): **Huisstijl**, **Regels**, **Structuur** (polen, eenheden, kamers,
+bedden, specialismen), **Leeftijdsklassen**, **Profielcompatibiliteit**, **Gebruikers**,
+**Blokkeerredenen**, **Kamertypes**, **Dienstprofielen**, **Gegevens** (exporteer- en importeerbare
+datasets, per account), **Auditjournaal**.
 
-Flux Hospitalier staat onder EUPL-1.2: u kopieert hem, u gebruikt hem, u
-wijzigt hem, en u bent ons niets verschuldigd. Er is geen licentie te kopen — de
-code is van u.
+De plaatsingsengine plaatst nooit iemand zelf: ze rangschikt alle bedden en legt elke blokkade uit,
+met de bevoegdheid die nodig is om ze op te heffen. Blokkeerredenen, kamertypes en dienstprofielen
+worden in deze console ingesteld.
 
-Maar een afdelingsserver draait tien jaar. Het heeft security-patches nodig,
-herstel na een incident, de aanpassingen die de afdeling vraagt, en iemand om om
-zes uur 's ochtends te bellen als de TV-wall zwart is.
+Aanvaarde imports: alleen referentietabellen en patiënten. Opnames, schoonmaak en bestellingen zijn
+niet importeerbaar: ze zijn het spoor van wat er gebeurd is.
 
-**Ubiclouder** staat achter het product: implementatie bij u, 100 % op uw eigen
-infrastructuur, onderhoud met SLA, support en opleiding van de teams. Een
-contract voor het operationeel houden, als u er een wilt — geen verplichting,
-een optie.
+## Weergave en toegang
 
-👉 **Vraag een offerte aan** — [www.ubiclouder.com](https://www.ubiclouder.com/)
-· 📞 **+352 27 99 78 51** (maandag–vrijdag, 9:00–18:00)
+- **Muurscherm van de afdeling:** `scripts\kiosk.ps1` opent het bord volledig scherm, zonder balken of
+  tabbladen, met de reeds geïnstalleerde browser (Edge of Chrome). Niets te installeren.
+- **Werkstation en telefoon:** de site is installeerbaar als PWA (Chrome, Edge, Safari).
+- **Weergaveserver voor het muurscherm** (`apps/desktop`, Tauri 2): optioneel, zie
+  [apps/desktop/README.md](apps/desktop/README.md).
+  Stap die niet mag ontbreken vóór installatie van een `.exe` op een werkstation:
+  `Set-AuthenticodeSignature -Certificate (Get-PfxCertificate .\code-signing.pfx) …`, anders blokkeert
+  Smart App Control het bestand.
 
-## Licentie
+## Beveiliging in exploitatie
 
-**[EUPL-1.2](LICENSE)** — European Union Public Licence v. 1.2.
-Copyright (c) 2026 ubiclouder. *Licensed under the EUPL.*
+- HTTPS met interne certificeringsinstantie vanaf de eerste start; `--http` is uitdrukkelijk
+  voorbehouden aan een vertrouwd netwerk.
+- Beveiligingsheaders en een strikte Content-Security-Policy op elk antwoord.
+- Sessie in een `httpOnly`-cookie; het WebSocket-token is eenmalig.
+- Accountvergrendeling en afremming per IP-adres, instelbaar in `pm.toml`.
+- Export vereist een uitdrukkelijk recht en blijft binnen de eenheden-scope van de aanvrager.
+- Auditjournaals raadpleegbaar in de console; telemetrie standaard: **geen**.
 
-Een bewuste keuze, geen noodgedwongen: het product wordt verspreid door een
-binary te kopiëren op de server van de afdeling, dus de copyleft grijpt bij elke
-uitrol; de tekst is authentiek in het Frans en in 23 andere talen, wat de tijd
-verandert die een dossier bij de juridische dienst van een instelling kost;
-artikel 2 verleent de octrooien van de licentiegever, wat MIT niet zou hebben
-gedaan; en artikel 5 opent compatibiliteit richting GPL, AGPL, EPL, CeCILL, MPL
-en LiLiQ-R als er later een mengbehoefte ontstaat.
+De volledige lijst van controles, hardening en wat niet als kwetsbaarheid geldt, staat in
+[SECURITY.md](SECURITY.md).
 
-Het is ook de licentie die Europese overheidsdiensten onderling gebruiken: een
-publieke instelling hoeft niet te onderhandelen over wat de Unie al heeft
-geschreven.
+## Documentatie
 
-De volledige vergelijking met MIT, Apache-2.0, BSD-3, MPL-2.0, GPL-3.0 en
-AGPL-3.0 — uitgevoerd op het echte distributiemodel en op een
-afhankelijkheidsboom van gemeten 253 crates, **100 % permissief** — staat in
-[`docs/license-analysis.md`](docs/license-analysis.md).
-
-De vermeldingen van derden, waaronder de 21 crates onder `Unicode-3.0` waarvan
-de tekst met de binaries mee moet reizen, staan in [`NOTICE`](NOTICE).
-
-## Beveiliging
-
-Zie [`SECURITY.md`](SECURITY.md): privékanaal voor meldingen, dreigemodel
-(lokaal ziekenhuisnetwerk, geen blootstelling aan internet), hardening voor een
-echte uitrol, en wat niet als kwetsbaarheid telt.
-
-## Historische noot
-
-Deze repository is **achteraf** geïnitialiseerd: de fasen A (presentatie van de
-bedden), B (platform-framework) en C (de zes modules) zijn zonder historie
-ontwikkeld. De staat die hier is vastgelegd, is de groen geverifieerde eindstaat
-van fase C, plus de Plan Blanc-module. De ontwerpgeschiedenis zelf staat in
-[`docs/hospital-suite-plan.md`](docs/hospital-suite-plan.md).
+- [SECURITY.md](SECURITY.md) — een kwetsbaarheid melden, hardening van de exploitatie, ondersteunde
+  versies.
+- [docs/security-release-2026-12-02.md](docs/security-release-2026-12-02.md) — controles uit de laatste
+  beveiligingsreview en wat er nog op te volgen staat.
+- [apps/desktop/README.md](apps/desktop/README.md) — de display-server bouwen en uitrollen.
+- [CONTRIBUTING.md](CONTRIBUTING.md) — alleen als u de code wijzigt.

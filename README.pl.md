@@ -1,284 +1,191 @@
 # Flux Hospitalier — Patient Flow Suite
 
-**W większości oddziałów o łóżku decyduje telefon, wspólny arkusz kalkulacyjny
-zablokowany przez tego, kto pierwszy go otworzył, i ta jedna osoba, która po
-prostu wie.** Flux Hospitalier odpowiada zamiast tego — *gdzie jest łóżko, kto
-może do niego trafić, kto ma je zwolnić* — w czasie rzeczywistym, na ścianie TV
-oddziału i w telefonie koordynatorki.
+**Nieklinczna** suite przepływu pacjentów dla szpitali: łóżka, posiłki, transport, usługi,
+higiena, sprzęt, wizyty i plan kryzysowy. Jeden plik wykonywalny na serwerze oddziału, interfejs
+w czasie rzeczywistym na stanowisku, telefonie i ekranie ściennym.
 
-*Niekliniczny pakiet do zarządzania przepływem pacjentów w szpitalu: łóżka,
-posiłki, transport, usługi, higiena, sprzęt, wizyty i planowanie nadwyżki łóżek
-(Plan Blanc — francuski plan awaryjny nadkapacytarny) — jeden plik binarny na
-serwerze oddziału.*
-
-![licencja EUPL-1.2](https://img.shields.io/badge/licencja-EUPL--1.2-blue)
+![licence EUPL-1.2](https://img.shields.io/badge/licence-EUPL--1.2-blue)
 ![CI](https://github.com/Ubiclouder-SARL/Flux-Hospitalier-Patient-Flow-Suite/actions/workflows/ci.yml/badge.svg)
-![języki interfejsu](https://img.shields.io/badge/j%C4%99zyki-fr%20en%20de%20es%20it%20nl%20pl-blue)
-![zależności](https://img.shields.io/badge/zale%C5%BCno%C5%9Bci-100%25%20permisywne-green)
+![locales](https://img.shields.io/badge/locales-fr%20en%20de%20es%20it%20nl%20pl-blue)
 ![telemetria](https://img.shields.io/badge/telemetria-brak-green)
-![moduły](https://img.shields.io/badge/modu%C5%82y-8-lightgrey)
-
-![Kokpit łóżek — 129 łóżek, 95 wolnych, 24 zajęte, jedna płytka na salę i na łóżko](docs/images/cockpit-lits.jpg)
-
----
 
 **Języki** — [Français](README.md) · [English](README.en.md) ·
 [Deutsch](README.de.md) · [Español](README.es.md) · [Italiano](README.it.md) ·
-[Nederlands](README.nl.md) · **Polski**
+[Nederlands](README.nl.md) · [Polski](README.pl.md)
 
-**Spis treści** — [Co zastępuje](#co-to-zastępuje) ·
-[Kontrakt produktowy](#kontrakt-produktowy) ·
-[Granica](#granica-to-atut-nie-ograniczenie) ·
-[Moduły](#osiem-modułów) ·
-[Liczby](#to-co-się-weryfikuje-zamiast-obiecywać) ·
-[Start](#szybki-start) · [Licencja](#licencja)
+![Kokpit łóżek](docs/images/cockpit-lits.jpg)
 
-## Co to zastępuje
+- **Szpital pilotażowy:** CH Val-de-Marne.
+- **Licencja:** EUPL-1.2 — [LICENSE](LICENSE).
+- **Luka w zabezpieczeniach:** [SECURITY.md](SECURITY.md), nie zakładaj publicznego issue.
+- **Języki interfejsu:** fr · en · de · es · it · nl · pl.
 
-| Oddział, dziś rano | Z Flux Hospitalier |
-|---|---|
-| Wspólny arkusz łóżek, zablokowany przez tego, kto pierwszy go otworzył | Stan łóżek **obliczany**, nigdy trzymany dwa razy |
-| „Wiesz, czy coś się zwalnia?" przez telefon | Ściana TV mówi to, aplikacja to uzasadnia |
-| Tace liczone ręcznie przed obiadem | Odliczanie w tacach, według jednostki i posiłku |
-| Sala „zwolniona", bo ktoś tak zadecydował | Zwolnienie przez **wyznaczonego z imienia inspektora**, ze stemplem czasowym |
-| Plan Blanc improwizowany na korytarzu | Zdarzenie **zgłoszone, odwracalne i zapisane w dzienniku** |
-
-## Kontrakt produktowy
-
-**Skopiować jeden folder / jeden plik wykonywalny na serwer oddziału i to
-działa** — niezależnie od liczby włączonych modułów. Jeden plik binarny
-z wbudowanym interfejsem (`rust-embed`) i jedna baza PostgreSQL.
-
-Żadnych agentów do instalowania na stanowiskach. Żadnego SaaS. Żadnej zależności
-od usługi zewnętrznej: ściana TV oddziału i telefon koordynatorki rozmawiają
-z tym samym serwerem, a awaria internetu nic nie zmienia w stanie łóżek.
-
-## Granica to atut, nie ograniczenie
-
-Flux Hospitalier **nie może** stać się kartą pacjenta. Żadnej diagnozy, żadnego
-świadczenia zdrowotnego, żadnych parametrów życiowych. Specjalizacja kliniczna
-oddziału to jedyne pole dotykające opieki i służy porządkowaniu przepływów, nie
-leczeniu.
-
-To, co ta granica daje — a nie daje jej żaden moduł HIS (szpitalnego systemu
-informatycznego):
-
-- **Żadnego projektu urbanistyki systemów.** Produkt nie dotyka dokumentacji
-  medycznej: nie rozbija się o komitet architektoniczny, o przebudowę EDM, ani o
-  osiemnastomiesięczny cykl odbiorów modułu szpitalnego.
-- **Brak danych o zdrowiu do hostowania.** To, co krąży, jest logistyczne:
-  łóżko, posiłek, slot czasowy, uprawnienie wejścia.
-- **Wdrażalne przez oddział, nie przez IT.** Jeden plik binarny, jedna baza,
-  jedno popołudnie.
-
-Trzyma ją produkt, a nie dobra wola eksploatującego:
+## Co produkt obejmuje, a czego nie
 
 | W zakresie | Poza zakresem |
 |---|---|
-| Które łóżko jest wolne, zarezerwowane, w trakcie sprzątania, zablokowane | Co pacjent ma |
-| Kto śpi w której sali, z jaką osobą towarzyszącą | Parametry życiowe, leczenie, zlecenia |
-| Ile tac o której godzinie | Dieta kliniczna (dieta to opcja menu, nie diagnoza) |
-| Kto ma prawo wejść, kto jest w budynku | Historia chorób |
-| Które łóżko otworzyć w kryzysie wydajności | Kliniczna decyzja o przeniesieniu chorego |
-| Która specjalizacja przypisana do której jednostki | Rozliczenia, GHM/DRG |
+| Tożsamość administracyjna, pokój, łóżko, przemieszczenia | Wywiad, alergie, parametry życiowe, leki |
+| Zamówienia, przeniesienia, dostawy, plan kryzysowy | Recepty, dawkowanie |
+| Posiłki, transport, higiena, sprzęt, wizyty, usługi | Obrazowanie, raporty kliniczne |
 
-**Nie zostaną zaimplementowane:** rozliczenia kliniczne, apteka, diagnostyka
-obrazowa, płace i kadry, CSSD, utrzymanie biomedyczne. Pole logistyczne, które
-staje się dokumentacją medyczną, jest błędem, nie funkcją.
+Bez diagnozy, bez leczenia, bez danych klinicznych.
 
-## Osiem modułów
+## Moduły
 
-| Moduł | Na co odpowiada |
+| Moduł | Ekrany |
 |---|---|
-| **Łóżka** | Kto gdzie jest, które łóżko jest wolne, zarezerwowane, w sprzątaniu, zablokowane |
-| **Posiłki** | Zamówienia na pacjenta i na posiłek, odliczanie w tacach dla kuchni |
-| **Transport** | Kolejka zgłoszeń, przydział do pojazdów, sloty czasowe |
-| **Usługi** | Dostawcy zewnętrzni (fryzjer, kapelan…), wizyty, wynajem i wypożyczanie |
-| **Higiena** | Obchody sal, listy kontrolne, zwolnienie przez wyznaczonego z imienia inspektora |
-| **Sprzęt** | Rejestr wyposażenia, zlecenia pracy, plany przeglądów |
-| **Wizyty** | Kto ma prawo wejść teraz, kto jest w budynku |
-| **Plan Blanc** (plan awaryjny nadwyżki łóżek) | Włączenie i odwołanie nadkapacji, imienne wezwania, dziennik |
+| **Łóżka** | Kokpit w czasie rzeczywistym, przyjęcia, wnioski o łóżko, negocjacje między oddziałami, rezerwacje, historia, dziennik |
+| **Posiłki** | Zamówienia, kuchnia, menu |
+| **Transport** | Kolejka, harmonogram, flota |
+| **Usługi** | Wizyty, harmonogram tygodniowy, dostawcy, wynajem, katalog |
+| **Higiena** | Tablica porządków, obchody |
+| **Sprzęt** | Zlecenia, rejestr, plany |
+| **Wizyty** | Recepcja, godziny odwiedzin |
+| **Plan kryzysowy** | Uruchomienie, zdolność kryzysowa, wezwania, triaż, karty, dziennik, zakończenie |
 
-**Zdolność łóżkowa to nie moduł**: prognoza to widok na Łóżka. Plan Blanc —
-tak, to jest **zdarzenie**, z własnymi tabelami, czasem trwania i
-odwracalnością.
-
-![Ściana TV oddziału — „Ekrany oddziałowe", jedna płytka na łóżko, zarezerwowane na niebiesko, zajęte na czerwono, wolne na zielono](docs/images/mur-tv-lits.jpg)
-
-Trzy wzorce poprzeczne zaimplementowano **dokładnie raz** i używa ich kilka
-modułów: **Blokada** (zablokuj łóżko), **Obchód** (jedno przejście, jeden
-pracownik, jeden znacznik czasu), **Osoba towarzysząca** (kto z kim śpi).
-
-Hierarchia: `Szpital → Budynek → Blok → Jednostka → Sala → Łóżko`. Sale są
-jednoosobowe, dwuosobowe lub typu open space. Ekrany dostosowują się do
-desktopu, tabletu i telefonu.
-
-![Posiłki — zamówienia oddziału, jeden wybór na pacjenta, liczone w tacach](docs/images/repas-commandes.jpg)
-
-## To, co się weryfikuje, zamiast obiecywać
-
-| Co zmierzono | Wartość |
-|---|---|
-| Moduły dostarczone, nie ogłoszone | **8** |
-| Testy zautomatyzowane — `cargo test --workspace` | **150** |
-| Eksportowalne zbiory danych, zakres sprawdzany wiersz po wierszu | **33** |
-| Locale interfejsu audytowane skryptem, nie okiem | **7** (fr / en / de / es / it / nl / pl) |
-| Crate'y Rust, sprawdzane licencja po licencji | **253**, 100 % permisywne |
-| Pliki binarne do skopiowania na serwer oddziału | **1** |
+Wszystkie osiem modułów znajduje się w pliku wykonywalnym, bez opcji płatnych. To, co widzi
+użytkownik, zależy od jego roli i jego jednostek, a nie od licencji.
 
 ## Szybki start
 
-```bash
-# Baza deweloperska
-docker compose up -d          # Postgres 16 na porcie 5433
+Bez instalacji: program i jego dane mieszczą się w jednym katalogu, a katalog można przenieść.
 
-# Frontend (zbudować PRZED backendem — interfejs jest wbudowany w plik binarny)
-cd apps/ui && npm ci && npx vite build && cd ../..
-
-# Backend
-docker build -t pm-builder -f docker/Dockerfile.build .
-docker run --rm -v "${PWD}:/src" \
-  -v pm-cargo-registry:/usr/local/cargo/registry \
-  -v pm-cargo-target:/target \
-  -w /src pm-builder cargo build -p pm-server --target x86_64-unknown-linux-gnu
-
-# Schemat + zestaw demonstracyjny
-docker run --rm --add-host=host.docker.internal:host-gateway \
-  -v "${PWD}:/src" -v pm-cargo-target:/target -w /src pm-builder \
-  /target/x86_64-unknown-linux-gnu/debug/flux-hospitalier \
-  --database-url "postgres://pm:pm-dev@host.docker.internal:5433/fluxhospitalier" \
-  migrate && \
-docker run --rm --add-host=host.docker.internal:host-gateway \
-  -v "${PWD}:/src" -v pm-cargo-target:/target -w /src pm-builder \
-  /target/x86_64-unknown-linux-gnu/debug/flux-hospitalier \
-  --database-url "postgres://pm:pm-dev@host.docker.internal:5433/fluxhospitalier" \
-  seed --demo --force
+```powershell
+.\flux-hospitalier.exe migrate
+.\flux-hospitalier.exe seed
+.\flux-hospitalier.exe serve --embedded
 ```
 
-Potem **`https://localhost:8443`** (domyślnie TLS self-signowany — zaakceptuj
-certyfikat lokalny) — `admin` / `admin-libre-2026`. Zestaw demonstracyjny
-zapełnia szpital 129 łóżkami i fikcyjnymi pacjentami: powyższe zrzuty ekranu
-pochodzą stamtąd, nic nie jest symulowane na potrzeby galerii.
+Interfejs: **https://localhost:8443** — logowanie `admin` / `admin-libre-2026`, **zmień je
+natychmiast**.
 
-> ⚠️ **`--demo` tworzy 14 kont o znanych hasłach. Wyłącznie do środowiska
-> deweloperskiego.** Program wykonywalny sam je wypisuje w momencie tworzenia.
-> Nigdy nie wdrażaj bazy z danymi demo w szpitalu. Zobacz `SECURITY.md`.
+- `seed` wprowadza konfigurację dostarczaną z produktem (jednostki, przedziały wiekowe, zasady, konta
+  demonstracyjne). `seed --demo` dodaje dodatkowo fikcyjnych pacjentów, hospitalizacje i
+  przemieszczenia — do demonstracji lub testu.
+- `serve` stosuje migracje przy starcie, więc `migrate` jest potrzebne tylko raz.
+- `--embedded` uruchamia dołączoną bazę PostgreSQL (tworzoną przy pierwszym uruchomieniu). Bez tej
+  opcji aplikacja łączy się z bazą podaną w `pm.toml` lub w `PM_DATABASE_URL`.
+- Aby zacząć od nowa: `seed --force` (kasuje istniejące dane).
 
-⚠️ `--target x86_64-unknown-linux-gnu` zmienia ścieżkę wyjściową:
-`target/x86_64-unknown-linux-gnu/debug/flux-hospitalier`, **nie**
-`target/debug/flux-hospitalier`. Uruchomienie tej drugiej to uruchomienie
-przestarzałego pliku binarnego.
+Baza deweloperska (testy, wkład): `docker compose up -d` udostępnia PostgreSQL 16 na porcie **5433**,
+zgodnie z domyślnym adresem `postgres://pm:pm-dev@localhost:5433/fluxhospitalier`.
 
-## Organizacja
+## Polecenia
 
-```
-crates/pm-core      domena: łóżka, sale, jednostki, RBAC, wzorce poprzeczne
-crates/pm-server    API HTTP + WebSocket, jeden router na moduł
-apps/ui             siedmiojęzyczna SPA React (fr / en / de / es / it / nl / pl)
-apps/desktop        powłoka Tauri (w trakcie)
-docker/             obraz buildu, skrypty smoke
-scripts/            build / pakietowanie / kiosk / harness po stronie Windows
-docs/               plan projektowy, analiza licencji, zrzuty ekranu
-```
+| Polecenie | Działanie |
+|---|---|
+| `migrate` | tworzy lub aktualizuje schemat |
+| `seed` | wprowadza dostarczoną konfigurację — `--demo`: fikcyjni pacjenci, `--force`: najpierw wyczyść |
+| `serve` | uruchamia serwer (domyślnie HTTPS, automatyczne migracje) |
+| `serve --embedded` | używa dołączonego klastra PostgreSQL |
+| `serve --http` | zwykłe HTTP — tylko w zaufanej sieci |
+| `serve --host <nazwa\|IP>` | dodaje nazwę lub IP do certyfikatu TLS (powtarzalne) |
+| `serve --no-migrate` | uruchomienie bez stosowania migracji |
+| `backup -o <plik>` | zapisuje bazę danych do pliku |
+| `restore -i <plik> [--yes]` | przywraca kopię zapasową |
+| `db init \| start \| stop \| status \| url` | obsługa dołączonego klastra |
+| `ca show` | wyświetla certyfikat wewnętrznej instytucji certyfikującej |
+| `ca trust-script [-o <plik>]` | zapisuje skrypt Windows instalujący tę instytucję w magazynie zaufanych certyfikatów |
+| `update check \| apply` | aktualizuje z pliku umieszczonego w katalogu `update/` |
+| `version` | wyświetla wersję |
 
-Rejestr `crates/pm-server/src/modules.rs` jest **jedynym źródłem prawdy** o
-tym, jakie moduły istnieją. Po stronie frontendu `apps/ui/src/modules/index.ts`
-tylko mapuje `id` na komponent. Dodanie modułu = wpisanie go do rejestru, bez
-dotykania rdzenia.
+Certyfikat i wewnętrzna instytucja certyfikująca są tworzone przy pierwszym `serve`. Aby stanowiska
+klienckie nie wyświetlały ostrzeżeń: uruchom `ca trust-script`, a następnie wygenerowany skrypt na
+każdym stanowisku. `--host` jest potrzebne, gdy serwer jest osiągany pod inną nazwą lub adresem IP niż
+`localhost`.
 
-## Trzy konwencje nienegocjowalne
+## Konfiguracja
 
-- **Czas jest czasem lokalnym szpitala**, nie przeglądarki ani serwera.
-  Wszystko przechodzi przez `apps/ui/src/hospitalTime.ts`. Zegar, który przeczy
-  zegarowi oddziału, jest gorszy niż brak zegara.
-- **Dostępność nigdy nie jest zapisywana dwa razy.** Moduły zakładają i zdejmują
-  `bed_blocks` (Blokadę); `beds.is_active` to *nie* przełącznik konserwacji.
-- **Jednostka bez skonfigurowanych godzin jest zamknięta**, nie otwarta.
-  Pobłażliwe czytanie ciszy to odpowiedź, która rani.
+Plik `pm.toml` położony **obok pliku wykonywalnego**, jeden klucz w linii. Kolejność pierwszeństwa:
+zmienne środowiskowe, potem `pm.toml`, potem wartości domyślne.
 
-Inne zasady, wszystkie zrodzone z realnych błędów, są w
-[`CONTRIBUTING.md`](CONTRIBUTING.md).
+| Klucz | Domyślnie | Rola |
+|---|---|---|
+| `database_url` | `postgres://pm:pm-dev@localhost:5433/fluxhospitalier` | baza PostgreSQL |
+| `bind_addr` | `0.0.0.0:8443` | adres i port nasłuchu |
+| `data_dir` | katalog programu | dane, kopie zapasowe, certyfikaty |
+| `tls` | `true` | HTTPS z wewnętrzną instytucją certyfikującą |
+| `session_ttl_hours` | `12` | czas trwania sesji |
+| `max_failed_logins` | `8` | nieudane próby przed zablokowaniem konta |
+| `lockout_minutes` | `15` | czas blokady |
+| `max_failed_logins_per_ip` | `30` | nieudane próby tolerowane na adres IP przed ograniczeniem |
+| `login_throttle_minutes` | `5` | okno zliczania nieudanych prób na IP |
+| `request_sla_minutes` | `45` | czas na odpowiedź oddziału przed eskalacją wniosku o łóżko |
+| `pg_port` | `15433` | port dołączonego klastra (tylko pętla lokalna) |
+| `pg_bin_dir` | obok programu, potem `PATH` | miejsce `initdb`, `pg_dump`, `psql` |
+| `gtm_id` | *(pusty)* | identyfikator kontenera Google Tag Manager. Pusty = nic nie jest ładowane od stron trzecich |
 
-## Bramki
+Zmienne środowiskowe: `PM_DATABASE_URL`, `PM_BIND`, `PM_DATA_DIR`, `PM_TLS`, `PM_GTM_ID`,
+`PM_PG_PORT`, `PM_PG_BIN`.
 
-Żadne z tych poleceń nie jest dekoracją; każde już złapało realny błąd.
+Elementy tworzone obok programu: `postgres/` (dołączony klaster), `backups/`, `db_password` (hasło
+dołączonego klastra — traktuj je jako sekret), `logs/` oraz `update/` na aktualizację offline.
+Importowane zdjęcia są ograniczone do 4 na kartę i 5 MB przy wysyłce, a następnie skalowane.
 
-```bash
-cargo test --workspace              # 150 testów
-node scripts/i18n-audit.mjs         # brakujące klucze, klucze osierocone, pary liczby mnogiej
-npx tsc -b --force                  # 0 błędów typów
-node scripts/harness.ps1            # harness CRUD na bazie jednorazowej
-node scripts/import-test.mjs        # harness importu danych referencyjnych
-```
+## Konta, role i uprawnienia
 
-`i18n-audit.mjs` istnieje, bo skanowanie w przeglądarce dowodzi tylko tych
-stanów, które osiągnęło: komunikat błędu odpalający się tylko przy konflikcie
-może miesiącami pozostawać surowy.
+Konto ma **jedną rolę globalną**, **jedną rolę na moduł** oraz **listę jednostek**. Pusta lista
+jednostek oznacza cały szpital; w przeciwnym razie użytkownik widzi tylko swoje jednostki i pacjentów,
+którzy są w nich prowadzeni.
 
-W systemie Windows natywne `cargo` jest blokowane przez Smart App Control
-(`os error 4551`): buildy idą przez obraz `pm-builder`, testy włącznie.
+| Rola | Uprawnienie |
+|---|---|
+| `viewer` | odczyt w swoim zakresie |
+| `unit_coordinator` | przydziela łóżka, zamawia, prowadzi swoje jednostki; o resztę musi wnioskować |
+| `bed_manager` | widzi i rozstrzyga w całym szpitalu, zatwierdza odstępstwa |
+| `admin` | konsola administracji, konta, struktura, zasady, importy |
 
-## Wkład
+**Eksport CSV:** to odrębne uprawnienie, **domyślnie wyłączone**, przyznawane użytkownik po
+użytkowniku w Administracja → Użytkownicy (kolumna „Eksport dozwolony”). Administratorzy mają je
+automatycznie, a ich pole nie jest edytowalne. Eksport nigdy nie zwraca więcej wierszy niż widzi
+wywołujący.
 
-Moduł pojawia się **przez deklarację** w `crates/pm-server/src/modules.rs`, nie
-przez modyfikację rdzenia: to jest test odbiorowy tego, czy platforma dotrzymuje
-obietnic. Konwencje kodowe, bramki i powód każdej z nich są w
-[`CONTRIBUTING.md`](CONTRIBUTING.md).
+**Wyszukiwanie poza zakresem:** koordynator listuje tylko pacjentów swoich jednostek. Znalezienie kogoś
+innego — przyjęcia, transportu z innego miejsca — odbywa się przez wyszukiwanie, które **wymaga frazy i
+jest audytowane** (`patient.search`, z frazą i liczbą wyników).
 
-- Pomysł, pytanie, błąd: otwórz [issue](https://github.com/Ubiclouder-SARL/Flux-Hospitalier-Patient-Flow-Suite/issues)
-- Bezpieczeństwo: **`info@ubiclouder.com`**, zobacz [`SECURITY.md`](SECURITY.md)
+## Konsola administracji
 
-## Oprogramowanie jest wolne. Utrzymanie go w produkcji kosztuje.
+Administracja (tylko administratorzy): **Identyfikacja wizualna**, **Zasady**, **Struktura** (pule,
+jednostki, pokoje, łóżka, specjalizacje), **Przedziały wiekowe**, **Zgodność profili**,
+**Użytkownicy**, **Powody zablokowania**, **Typy pokoi**, **Profile oddziałów**, **Dane** (zestawy
+danych do eksportu i importu, zależnie od konta), **Dziennik audytu**.
 
-Flux Hospitalier jest na licencji EUPL-1.2: kopiujesz go, używasz, modyfikujesz
-i nic nam nie jesteś winien. Nie ma licencji do kupienia — kod jest twój.
+Silnik przydziałów nigdy nikogo nie przydziela: porządkuje wszystkie łóżka i wyjaśnia każdą blokadę,
+podając uprawnienie wymagane do jej zdjęcia. Powody zablokowania, typy pokoi i profile oddziałów ustawia
+się w tej konsoli.
 
-Ale serwer oddziału działa dziesięć lat. Trzeba poprawek bezpieczeństwa,
-odbudowy po awarii, zmian, o które oddział prosi, i kogoś, do kogo zadzwoni się
-o szóstej rano, gdy ściana TV jest czarna.
+Akceptowane importy: tylko słowniki i pacjenci. Hospitalizacje, porządki i zamówienia nie są
+importowalne — to ślad tego, co się wydarzyło.
 
-**Ubiclouder** bierze produkt na siebie: wdrożenie u ciebie, 100 % na twojej
-własnej infrastrukturze, utrzymanie ze SLA, wsparcie i wdrażanie zespołów.
-Kontrakt utrzymania gotowości operacyjnej, jeśli chcesz — nie obowiązek, opcja.
+## Wyświetlanie i dostęp
 
-👉 **Zamów wycenę** — [www.ubiclouder.com](https://www.ubiclouder.com/)
-· 📞 **+352 27 99 78 51** (poniedziałek–piątek, 9:00–18:00)
+- **Ekran ścienny oddziału:** `scripts\kiosk.ps1` otwiera tablicę na pełny ekran, bez pasków i kart, z
+  już zainstalowaną przeglądarką (Edge lub Chrome). Nic do zainstalowania.
+- **Stanowisko i telefon:** stronę można zainstalować jako PWA (Chrome, Edge, Safari).
+- **Dedykowany serwer wyświetlania** (`apps/desktop`, Tauri 2): opcjonalnie, zobacz
+  [apps/desktop/README.md](apps/desktop/README.md).
+  Krok obowiązkowy przed instalacją `.exe` na stanowisku:
+  `Set-AuthenticodeSignature -Certificate (Get-PfxCertificate .\code-signing.pfx) …`, w przeciwnym razie
+  Smart App Control zablokuje plik.
 
-## Licencja
+## Bezpieczeństwo w eksploatacji
 
-**[EUPL-1.2](LICENSE)** — European Union Public Licence v. 1.2.
-Copyright (c) 2026 ubiclouder. *Licensed under the EUPL.*
+- HTTPS z wewnętrzną instytucją certyfikującą od pierwszego uruchomienia; `--http` jest wyraźnie
+  zastrzeżone dla zaufanej sieci.
+- Nagłówki bezpieczeństwa i ścisła Content-Security-Policy w każdej odpowiedzi.
+- Sesja w ciasteczku `httpOnly`; token WebSocket jest jednorazowy.
+- Blokada kont i ograniczenie na adres IP, konfigurowalne w `pm.toml`.
+- Eksport wymaga jawnego uprawnienia i jest ograniczony zakresem jednostek wywołującego.
+- Dzienniki audytu dostępne w konsoli; telemetria domyślnie: **brak**.
 
-Wybór przemyślany, nie przymuszony: produkt rozpowszechnia się przez
-skopiowanie pliku binarnego na serwer oddziału, więc copyleft sięga każdego
-wdrożenia; tekst jest autentyczny po francusku i w 23 innych językach, co
-zmienia czas, jaki sprawa spędza przed działem prawnym placówki; artykuł 2
-udziela patentów licencjodawcy, czego MIT by nie zrobiło; a artykuł 5 otwiera
-kompatybilność ku GPL, AGPL, EPL, CeCILL, MPL i LiLiQ-R, jeśli później pojawi
-się potrzeba mieszania.
+Pełną listę mechanizmów kontrolnych, utwardzania konfiguracji i tego, co nie jest uważane za lukę,
+zawiera [SECURITY.md](SECURITY.md).
 
-To także licencja, którą europejskie administracje publiczne posługują się
-między sobą: placówka publiczna nie musi renegocjować tego, co Unia już
-napisała.
+## Dokumentacja
 
-Pełne porównanie z MIT, Apache-2.0, BSD-3, MPL-2.0, GPL-3.0 i AGPL-3.0 —
-przeprowadzone na realnym modelu dystrybucji i na drzewie zależności
-zmierzonym na 253 crate'y, **100 % permisywne** — jest w
-[`docs/license-analysis.md`](docs/license-analysis.md).
-
-Klauzule dotyczące stron trzecich, w tym 21 crate'ów pod `Unicode-3.0`, których
-tekst musi wędrować razem z plikami binarnymi, są w [`NOTICE`](NOTICE).
-
-## Bezpieczeństwo
-
-Zobacz [`SECURITY.md`](SECURITY.md): prywatny kanał zgłaszania, model zagrożeń
-(szpitalna sieć lokalna, brak ekspozycji do internetu), utwardzenie pod realne
-wdrożenie i to, co nie jest traktowane jako podatność.
-
-## Uwaga historyczna
-
-To repozytorium zainicjowano **po fakcie**: fazy A (prezentacja łóżek),
-B (szkielet platformy) i C (sześć modułów) rozwijano bez historii. Stan
-zacommitowany tutaj to zweryfikowana na zielono końcówka fazy C plus moduł Plan
-Blanc. Historia projektowa sama jest w
-[`docs/hospital-suite-plan.md`](docs/hospital-suite-plan.md).
+- [SECURITY.md](SECURITY.md) — zgłaszanie luki, utwardzanie konfiguracji eksploatacji, wspierane wersje.
+- [docs/security-release-2026-12-02.md](docs/security-release-2026-12-02.md) — mechanizmy zastosowane w
+  ostatnim przeglądzie bezpieczeństwa oraz punkty pozostałe do obserwacji.
+- [apps/desktop/README.md](apps/desktop/README.md) — budowa i wdrożenie serwera wyświetlania.
+- [CONTRIBUTING.md](CONTRIBUTING.md) — tylko jeśli zmieniasz kod.
