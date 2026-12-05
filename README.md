@@ -93,6 +93,18 @@ n'aient pas d'avertissement : `ca trust-script`, puis exécuter le script sur ch
 `--host` sert quand le serveur est atteint par un nom ou une IP autre que `localhost`, `127.0.0.1`
 ou `::1` : ces trois-là sont toujours couverts par le certificat.
 
+**Attention en conteneur.** La liste des noms du certificat est construite depuis ce que le processus
+voit, et dans un conteneur ce sont le nom et l'IP *du conteneur* — jamais ceux de la machine hôte.
+Démarré sans `--host`, tout client qui passe par le nom de la machine obtient `SSL_ERROR_BAD_CERT_DOMAIN`,
+même avec l'autorité correctement importée. Lister donc explicitement le nom de la machine et les adresses
+utilisées : `docker/serve-lan.sh` le fait et vérifie chaque nom après le démarrage.
+
+Chaque navigateur a son propre magasin de confiance. `ca trust-script` écrit dans le magasin Windows, qui
+couvre Edge, Chrome et les outils Windows — **pas Firefox**, qui garde son magasin NSS et se corrige à la main
+dans *Paramètres → Vie privée et sécurité → Certificats → Afficher les certificats → Autorités*. Supprimer
+**toutes** les entrées du même nom avant d'importer : une seule ancienne clé restante produit
+`SEC_ERROR_BAD_SIGNATURE`, le nom correspondant sans que la clé corresponde.
+
 ## Configuration
 
 Fichier `pm.toml` posé **à côté de l'exécutable**, une clé par ligne. Priorité : variables
