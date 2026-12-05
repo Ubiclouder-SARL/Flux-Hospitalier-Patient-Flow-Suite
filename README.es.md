@@ -92,7 +92,8 @@ el puerto **5433**, conforme a la URL por defecto
 
 El certificado y la autoridad interna se generan en el primer `serve`. Para que los puestos clientes
 no muestren avisos: ejecute `ca trust-script` y luego el script generado en cada puesto.
-`--host` hace falta cuando el servidor se alcanza por un nombre o una IP distinta de `localhost`.
+`--host` hace falta cuando el servidor se alcanza por un nombre o una IP distinta de `localhost`,
+`127.0.0.1` o `::1`, que siempre están cubiertos por el certificado.
 
 ## Configuración
 

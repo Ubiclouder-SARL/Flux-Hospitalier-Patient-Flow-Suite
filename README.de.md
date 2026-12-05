@@ -92,7 +92,7 @@ Port **5433** bereit, entsprechend der Standard-URL
 Zertifikat und interne Zertifizierungsstelle werden beim ersten `serve` erzeugt. Damit die
 Arbeitsplätze keine Warnung anzeigen: `ca trust-script` ausführen und das Skript auf jedem
 Arbeitsplatz starten. `--host` wird benötigt, wenn der Server über einen anderen Namen oder eine
-andere IP als `localhost` erreicht wird.
+andere IP als `localhost`, `127.0.0.1` oder `::1` erreicht wird — diese drei sind immer abgedeckt.
 
 ## Konfiguration
 

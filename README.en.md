@@ -90,7 +90,8 @@ port **5433**, matching the default URL `postgres://pm:pm-dev@localhost:5433/flu
 
 The certificate and the internal authority are generated on the first `serve`. To stop client
 machines showing a warning: run `ca trust-script`, then run the generated script on each machine.
-`--host` is needed when the server is reached by a name or IP other than `localhost`.
+`--host` is needed when the server is reached by a name or IP other than `localhost`, `127.0.0.1`
+or `::1`, which are always covered by the certificate.
 
 ## Configuration
 

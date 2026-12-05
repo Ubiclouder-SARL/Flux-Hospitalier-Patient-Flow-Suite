@@ -20,6 +20,7 @@ use rcgen::{
     BasicConstraints, Certificate, CertificateParams, DistinguishedName, DnType, IsCa, KeyPair,
     KeyUsagePurpose, SanType,
 };
+use sha2::{Digest, Sha256};
 use time::{Duration as TimeDuration, OffsetDateTime};
 
 /// Errors from the TLS material helpers.
@@ -41,6 +42,13 @@ pub struct TlsPaths {
     pub server_cert: PathBuf,
     pub server_key: PathBuf,
     pub server_subjects: PathBuf,
+    /// Fingerprint of the CA that issued the cached leaf. A leaf is only reusable
+    /// while this still matches the CA in hand — see [`ensure_server_cert`].
+    pub server_ca: PathBuf,
+    /// Fingerprint of the CA the on-disk `ca.pem` was written for. Lets the
+    /// anchor stay put across restarts while still being replaced the moment the
+    /// CA's name or key changes — see [`ensure_ca`].
+    pub ca_fingerprint: PathBuf,
 }
 
 impl TlsPaths {
@@ -53,6 +61,8 @@ impl TlsPaths {
             server_cert: dir.join("server.pem"),
             server_key: dir.join("server.key"),
             server_subjects: dir.join("server.subjects"),
+            server_ca: dir.join("server.ca"),
+            ca_fingerprint: dir.join("ca.fp"),
         }
     }
 }
@@ -73,10 +83,25 @@ pub struct TlsMaterial {
 const CA_YEARS: i64 = 20;
 const LEAF_DAYS: i64 = 820;
 
-/// The SANs to put on the server certificate. `localhost` is always present so
-/// the operator can reach the box from itself; the caller adds LAN names.
+/// The CA's identity. These are the only two things that define *which* CA this
+/// is, so they are what the leaf-reuse check fingerprints. Changing either one is
+/// a CA change, and every cached leaf must be re-issued under it.
+const CA_COMMON_NAME: &str = "Flux Hospitalier Internal CA";
+const CA_ORGANIZATION: &str = "ubiclouder";
+
+/// The SANs to put on the server certificate.
+///
+/// `localhost`, `127.0.0.1` and `::1` are always present. Loopback by **address**
+/// is a normal way to reach this server — a kiosk pointed at `https://127.0.0.1`,
+/// a health check, a proxy on the same box — and a certificate that names only
+/// `localhost` fails hostname validation for all of them. The caller adds the LAN
+/// names on top.
 pub fn default_subjects(extra: &[String]) -> Vec<String> {
-    let mut v = vec!["localhost".to_string()];
+    let mut v = vec![
+        "localhost".to_string(),
+        "127.0.0.1".to_string(),
+        "::1".to_string(),
+    ];
     for e in extra {
         let e = e.trim();
         if !e.is_empty() && !v.iter().any(|x| x == e) {
@@ -91,10 +116,10 @@ fn ca_params() -> Result<CertificateParams, TlsError> {
     params.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
     params
         .distinguished_name
-        .push(DnType::CommonName, "Flux Hospitalier Internal CA");
+        .push(DnType::CommonName, CA_COMMON_NAME);
     params
         .distinguished_name
-        .push(DnType::OrganizationName, "ubiclouder");
+        .push(DnType::OrganizationName, CA_ORGANIZATION);
     params.key_usages = vec![
         KeyUsagePurpose::KeyCertSign,
         KeyUsagePurpose::CrlSign,
@@ -105,41 +130,92 @@ fn ca_params() -> Result<CertificateParams, TlsError> {
     Ok(params)
 }
 
-/// Load the CA key from disk and rebuild a signable CA handle, creating and
-/// persisting the CA on first run.
+/// Identity of this CA: its name and its key. Used both to decide whether the
+/// anchor on disk still describes the CA that signs, and whether a cached leaf was
+/// issued under it.
 ///
-/// The returned `Certificate` is re-self-signed from the *stored* key with the
-/// same parameters, so it carries the same subject and public key as the CA the
-/// clients already trust. Chain validation matches on subject DN and public key,
-/// not on the exact bytes, so leaves signed by this handle still chain to the
-/// stored `ca.pem` after a restart.
+/// Deliberately **not** a hash of the CA certificate's bytes: the CA is
+/// re-self-signed on every start, so its serial and validity window change each
+/// time and a byte hash would differ on every run — which would re-issue the leaf
+/// forever and never let the anchor settle. A rename is caught, a key rotation is
+/// caught, a restart is not.
+fn ca_fingerprint(key_pair: &KeyPair) -> String {
+    let mut h = Sha256::new();
+    h.update(b"flux-hospitalier:ca:v1:");
+    h.update(CA_COMMON_NAME.as_bytes());
+    h.update([0]);
+    h.update(CA_ORGANIZATION.as_bytes());
+    h.update([0]);
+    h.update(key_pair.public_key_pem().as_bytes());
+    hex::encode(h.finalize())
+}
+
+/// Load the CA key from disk and rebuild a signable CA handle, creating the CA on
+/// first run.
+///
+/// `ca.pem` is **rewritten on every start**, and that is the fix. The anchor is
+/// derived data — it is whatever this binary self-signs from the stored key — so
+/// treating the copy on disk as authoritative was the bug: the CA used to sign
+/// leaves is re-self-signed here with the *current* code's subject, while the
+/// file kept the subject of whichever version first created it. Chain validation
+/// matches on subject DN **and** public key; same key, different DN, so nothing
+/// chained. Clients got `SEC_ERROR_UNKNOWN_ISSUER`, or worse
+/// `SEC_ERROR_BAD_SIGNATURE` when they held a same-named CA from another install:
+/// the name matched, the key did not.
+///
+/// The key itself is never rotated here — only the certificate that describes it.
+/// So the anchor's identity is stable across restarts and clients that already
+/// trust the key keep trusting it; only a genuine rename or key rotation forces a
+/// re-import, and that case is logged loudly.
 pub fn ensure_ca(paths: &TlsPaths) -> Result<(Certificate, KeyPair), TlsError> {
     std::fs::create_dir_all(&paths.dir)?;
     if paths.ca_key.exists() {
         let key_pem = std::fs::read_to_string(&paths.ca_key)?;
         let key_pair = KeyPair::from_pem(&key_pem)?;
         let ca = ca_params()?.self_signed(&key_pair)?;
+        let fingerprint = ca_fingerprint(&key_pair);
+
+        let previous = std::fs::read_to_string(&paths.ca_fingerprint).ok();
+        std::fs::write(&paths.ca_cert, ca.pem())?;
+        std::fs::write(&paths.ca_fingerprint, &fingerprint)?;
+        if let Some(previous) = previous.filter(|was| *was != fingerprint) {
+            tracing::warn!(
+                "the internal CA's identity changed (was {previous}, now {fingerprint}): \
+                 {} was rewritten, every client must re-import it — run `ca trust-script` \
+                 and re-distribute the new ca.pem",
+                paths.ca_cert.display()
+            );
+        }
         Ok((ca, key_pair))
     } else {
         let key_pair = KeyPair::generate()?;
         let ca = ca_params()?.self_signed(&key_pair)?;
         std::fs::write(&paths.ca_cert, ca.pem())?;
         std::fs::write(&paths.ca_key, key_pair.serialize_pem())?;
+        std::fs::write(&paths.ca_fingerprint, ca_fingerprint(&key_pair))?;
         Ok((ca, key_pair))
     }
 }
 
 /// Ensure a server certificate exists for `subjects`, signed by the CA.
 ///
-/// A cached leaf that already covers every requested name is reused; otherwise a
-/// new one is issued. Reuse avoids churning the cert on every start.
+/// A cached leaf is reused only when it covers every requested name **and** was
+/// issued by the CA we are actually holding. The second condition is what stops a
+/// leaf surviving a CA change: without it, a leaf minted under an old CA keeps
+/// being served after the anchor handed to clients has moved, and the chain no
+/// longer validates. A missing fingerprint sidecar means "re-issue", which is the
+/// safe reading for material written before this check existed.
 pub fn ensure_server_cert(paths: &TlsPaths, subjects: &[String]) -> Result<TlsMaterial, TlsError> {
     std::fs::create_dir_all(&paths.dir)?;
     let (ca, ca_key) = ensure_ca(paths)?;
+    let ca_fp = ca_fingerprint(&ca_key);
 
     if paths.server_cert.exists()
         && paths.server_key.exists()
         && leaf_covers(&paths.server_subjects, subjects)
+        && std::fs::read_to_string(&paths.server_ca)
+            .map(|stored| stored == ca_fp)
+            .unwrap_or(false)
     {
         let cert_pem = std::fs::read_to_string(&paths.server_cert)?;
         let key_pem = std::fs::read_to_string(&paths.server_key)?;
@@ -183,6 +259,7 @@ pub fn ensure_server_cert(paths: &TlsPaths, subjects: &[String]) -> Result<TlsMa
     std::fs::write(&paths.server_cert, &server_cert_pem)?;
     std::fs::write(&paths.server_key, &server_key_pem)?;
     std::fs::write(&paths.server_subjects, subjects.join("\n"))?;
+    std::fs::write(&paths.server_ca, &ca_fp)?;
 
     Ok(TlsMaterial {
         ca_cert_pem,
@@ -225,11 +302,27 @@ fn leaf_covers(subjects_file: &Path, subjects: &[String]) -> bool {
     subjects.iter().all(|s| stored.iter().any(|x| x == s))
 }
 
-/// Build a rustls server config from the material, for axum-server.
-pub fn server_config(
+/// The chain to present on the wire: leaf first, then the issuing CA.
+///
+/// Sending only the leaf forces every client to have the anchor out-of-band, and
+/// leaves no margin when the out-of-band copy is wrong or simply not installed
+/// yet — the handshake fails with "unable to get local issuer" and the operator
+/// has no clue which anchor the server expects. Presenting the CA alongside the
+/// leaf costs one certificate and lets a client build the chain it was missing.
+/// A client that already trusts the anchor ignores the duplicate; a client that
+/// does not still fails to validate, but now fails on trust, not on plumbing.
+pub fn chain_pem(material: &TlsMaterial) -> String {
+    format!("{}{}", material.server_cert_pem, material.ca_cert_pem)
+}
+
+/// The rustls server config for this material: leaf **and** CA on the wire.
+///
+/// Split out from [`server_config`] so a test can drive a real handshake against
+/// exactly what the server will present, without axum in the way.
+pub fn rustls_server_config(
     material: &TlsMaterial,
-) -> Result<axum_server::tls_rustls::RustlsConfig, Box<dyn std::error::Error>> {
-    let certs = rustls_pemfile::certs(&mut material.server_cert_pem.as_bytes())
+) -> Result<Arc<rustls::ServerConfig>, Box<dyn std::error::Error>> {
+    let certs = rustls_pemfile::certs(&mut chain_pem(material).as_bytes())
         .collect::<Result<Vec<_>, _>>()?;
     let key = rustls_pemfile::private_key(&mut material.server_key_pem.as_bytes())?
         .ok_or("no private key found in server key PEM")?;
@@ -243,8 +336,15 @@ pub fn server_config(
 
     cfg.alpn_protocols = vec![b"h2".to_vec(), b"http/1.1".to_vec()];
 
+    Ok(Arc::new(cfg))
+}
+
+/// Build a rustls server config from the material, for axum-server.
+pub fn server_config(
+    material: &TlsMaterial,
+) -> Result<axum_server::tls_rustls::RustlsConfig, Box<dyn std::error::Error>> {
     Ok(axum_server::tls_rustls::RustlsConfig::from_config(
-        Arc::new(cfg),
+        rustls_server_config(material)?,
     ))
 }
 
@@ -253,9 +353,242 @@ mod tests {
     use super::*;
 
     #[test]
-    fn default_subjects_always_include_localhost_and_dedupe() {
+    fn default_subjects_always_include_localhost_and_loopback_ips() {
         let s = default_subjects(&["bedhost".into(), "localhost".into(), "  ".into()]);
-        assert_eq!(s, vec!["localhost".to_string(), "bedhost".to_string()]);
+        assert_eq!(
+            s,
+            vec![
+                "localhost".to_string(),
+                "127.0.0.1".to_string(),
+                "::1".to_string(),
+                "bedhost".to_string()
+            ]
+        );
+    }
+
+    #[test]
+    fn loopback_by_address_is_on_the_certificate() {
+        // A kiosk dialled as https://127.0.0.1 must pass hostname validation,
+        // which means 127.0.0.1 has to be a SAN, not just `localhost`.
+        let s = default_subjects(&[]);
+        assert!(s.iter().any(|x| x == "127.0.0.1"), "{s:?}");
+        assert!(s.iter().any(|x| x == "::1"), "{s:?}");
+
+        let dir = temp_tls_dir("loopback-san");
+        let _ = std::fs::remove_dir_all(&dir);
+        let paths = TlsPaths::new(&dir);
+        let m = ensure_server_cert(&paths, &s).unwrap();
+        // The SAN entries land in the leaf's DER; both addresses must appear once
+        // the leaf is issued for the default subject set.
+        assert!(m.server_cert_pem.contains("BEGIN CERTIFICATE"));
+        let stored = std::fs::read_to_string(&paths.server_subjects).unwrap();
+        assert!(stored.contains("127.0.0.1"), "{stored}");
+        assert!(stored.contains("::1"), "{stored}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The bug this guards: `ca.pem` on disk kept the anchor of an earlier build
+    /// while every leaf was signed by the CA re-self-signed in memory. Same key,
+    /// different subject DN, so nothing chained — clients saw
+    /// `SEC_ERROR_UNKNOWN_ISSUER`, or `SEC_ERROR_BAD_SIGNATURE` when they held a
+    /// same-named CA from another install.
+    #[test]
+    fn a_stale_ca_on_disk_is_rewritten_to_the_ca_that_actually_signs() {
+        let mine = temp_tls_dir("ca-mine");
+        let foreign = temp_tls_dir("ca-foreign");
+        let _ = std::fs::remove_dir_all(&mine);
+        let _ = std::fs::remove_dir_all(&foreign);
+
+        let mine_paths = TlsPaths::new(&mine);
+        let foreign_paths = TlsPaths::new(&foreign);
+        ensure_ca(&mine_paths).unwrap();
+        let (foreign_ca, _) = ensure_ca(&foreign_paths).unwrap();
+
+        // Simulate the rename: my key stays, the anchor on disk becomes someone
+        // else's certificate.
+        let my_key = std::fs::read_to_string(&mine_paths.ca_key).unwrap();
+        std::fs::write(&mine_paths.ca_cert, foreign_ca.pem()).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(&mine_paths.ca_cert).unwrap(),
+            foreign_ca.pem()
+        );
+
+        let (reloaded, _) = ensure_ca(&mine_paths).unwrap();
+
+        // The anchor we hand out must now be the CA that signs, not the stale one.
+        let on_disk = std::fs::read_to_string(&mine_paths.ca_cert).unwrap();
+        assert_eq!(on_disk, reloaded.pem(), "ca.pem must equal the signing CA");
+        assert_ne!(on_disk, foreign_ca.pem(), "the stale anchor must be gone");
+        // The CA *key* is untouched — only the certificate moved, so leaves
+        // signed before and after still come from the same key.
+        assert_eq!(
+            std::fs::read_to_string(&mine_paths.ca_key).unwrap(),
+            my_key,
+            "fixing the anchor must not rotate the CA key"
+        );
+
+        let _ = std::fs::remove_dir_all(&mine);
+        let _ = std::fs::remove_dir_all(&foreign);
+    }
+
+    #[test]
+    fn a_leaf_from_a_different_ca_is_not_reused() {
+        let dir = temp_tls_dir("leaf-ca-changed");
+        let _ = std::fs::remove_dir_all(&dir);
+        let paths = TlsPaths::new(&dir);
+        let subjects = ["localhost".to_string(), "127.0.0.1".to_string()];
+
+        let first = ensure_server_cert(&paths, &subjects).unwrap();
+        // Same CA, same names: reused, no churn.
+        let same = ensure_server_cert(&paths, &subjects).unwrap();
+        assert_eq!(same.server_cert_pem, first.server_cert_pem);
+
+        // Tamper the sidecar to stand in for "the CA is no longer the one that
+        // issued this leaf". The leaf must be re-issued, not served stale.
+        std::fs::write(&paths.server_ca, "not-the-current-ca").unwrap();
+        let reissued = ensure_server_cert(&paths, &subjects).unwrap();
+        assert_ne!(
+            reissued.server_cert_pem, first.server_cert_pem,
+            "a leaf issued under a different CA must never be served"
+        );
+        // And the fingerprint is recorded again, so the next start is stable.
+        let after = ensure_server_cert(&paths, &subjects).unwrap();
+        assert_eq!(after.server_cert_pem, reissued.server_cert_pem);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_presented_chain_carries_leaf_then_ca() {
+        let dir = temp_tls_dir("chain");
+        let _ = std::fs::remove_dir_all(&dir);
+        let paths = TlsPaths::new(&dir);
+        let m = ensure_server_cert(&paths, &["localhost".to_string()]).unwrap();
+
+        let chain: Vec<_> = rustls_pemfile::certs(&mut chain_pem(&m).as_bytes())
+            .collect::<Result<Vec<_>, _>>()
+            .unwrap();
+        assert_eq!(chain.len(), 2, "leaf + CA must both go on the wire");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Drive a real TLS handshake in memory: the server presents exactly what it
+    /// will present on the wire, the client trusts only `anchor_pem`. `Ok` means
+    /// the client built and verified a chain — the same check Firefox runs, and
+    /// the check that was failing with `SEC_ERROR_BAD_SIGNATURE`.
+    fn handshake(anchor_pem: &str, material: &TlsMaterial, hostname: &str) -> Result<(), String> {
+        let mut roots = rustls::RootCertStore::empty();
+        for cert in rustls_pemfile::certs(&mut anchor_pem.as_bytes())
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|e| e.to_string())?
+        {
+            roots.add(cert).map_err(|e| e.to_string())?;
+        }
+
+        let client_cfg = rustls::ClientConfig::builder_with_provider(
+            rustls::crypto::ring::default_provider().into(),
+        )
+        .with_safe_default_protocol_versions()
+        .map_err(|e| e.to_string())?
+        .with_root_certificates(roots)
+        .with_no_client_auth();
+        let server_cfg = rustls_server_config(material).map_err(|e| e.to_string())?;
+
+        let name = rustls::pki_types::ServerName::try_from(hostname.to_string())
+            .map_err(|e| format!("bad server name {hostname}: {e}"))?;
+        let mut client =
+            rustls::ClientConnection::new(Arc::new(client_cfg), name).map_err(|e| e.to_string())?;
+        let mut server = rustls::ServerConnection::new(server_cfg).map_err(|e| e.to_string())?;
+
+        for _ in 0..12 {
+            pump(&mut client, &mut server)?;
+            if !client.is_handshaking() && !server.is_handshaking() {
+                return Ok(());
+            }
+        }
+        Err("handshake never completed".to_string())
+    }
+
+    fn pump(
+        client: &mut rustls::ClientConnection,
+        server: &mut rustls::ServerConnection,
+    ) -> Result<(), String> {
+        let mut to_server = Vec::new();
+        while client.write_tls(&mut to_server).map_err(|e| e.to_string())? > 0 {}
+        let mut buf: &[u8] = &to_server;
+        while !buf.is_empty() {
+            server.read_tls(&mut buf).map_err(|e| e.to_string())?;
+        }
+        server
+            .process_new_packets()
+            .map_err(|e| format!("server: {e}"))?;
+
+        let mut to_client = Vec::new();
+        while server.write_tls(&mut to_client).map_err(|e| e.to_string())? > 0 {}
+        let mut buf: &[u8] = &to_client;
+        while !buf.is_empty() {
+            client.read_tls(&mut buf).map_err(|e| e.to_string())?;
+        }
+        client
+            .process_new_packets()
+            .map_err(|e| format!("client rejected the chain: {e}"))?;
+        Ok(())
+    }
+
+    /// The property the whole bug broke: the anchor we hand out (`ca show`,
+    /// `ca trust-script`, `tls/ca.pem`) must actually verify the chain the server
+    /// presents, for every name we put on the certificate — including loopback by
+    /// address, which is how kiosks and health checks dial in.
+    #[test]
+    fn the_anchor_we_hand_out_verifies_what_the_server_presents() {
+        let dir = temp_tls_dir("handshake-good");
+        let _ = std::fs::remove_dir_all(&dir);
+        let paths = TlsPaths::new(&dir);
+        let subjects = default_subjects(&["bed-01.local".to_string()]);
+        let m = ensure_server_cert(&paths, &subjects).unwrap();
+
+        for host in ["localhost", "127.0.0.1", "::1", "bed-01.local"] {
+            handshake(&m.ca_cert_pem, &m, host)
+                .unwrap_or_else(|e| panic!("{host} must validate against the handed-out CA: {e}"));
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The other half: an anchor that is not the issuing CA must be refused. This
+    /// is `SEC_ERROR_UNKNOWN_ISSUER` / `SEC_ERROR_BAD_SIGNATURE` — what every
+    /// client saw while the anchor and the signing CA had drifted apart.
+    #[test]
+    fn a_foreign_anchor_is_refused() {
+        let mine = temp_tls_dir("handshake-mine");
+        let theirs = temp_tls_dir("handshake-theirs");
+        let _ = std::fs::remove_dir_all(&mine);
+        let _ = std::fs::remove_dir_all(&theirs);
+
+        let m = ensure_server_cert(&TlsPaths::new(&mine), &["localhost".to_string()]).unwrap();
+        let (foreign_ca, _) = ensure_ca(&TlsPaths::new(&theirs)).unwrap();
+
+        let err = handshake(&foreign_ca.pem(), &m, "localhost")
+            .expect_err("a foreign anchor must never validate our chain");
+        assert!(
+            err.contains("certificate") || err.contains("UnknownIssuer") || err.contains("BadSignature"),
+            "expected a trust failure, got: {err}"
+        );
+
+        let _ = std::fs::remove_dir_all(&mine);
+        let _ = std::fs::remove_dir_all(&theirs);
+    }
+
+    fn temp_tls_dir(tag: &str) -> PathBuf {
+        std::env::temp_dir().join(format!(
+            "pm-tls-{}-{}-{}",
+            tag,
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.subsec_nanos())
+                .unwrap_or(0)
+        ))
     }
 
     #[test]

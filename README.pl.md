@@ -92,7 +92,7 @@ zgodnie z domyślnym adresem `postgres://pm:pm-dev@localhost:5433/fluxhospitalie
 Certyfikat i wewnętrzna instytucja certyfikująca są tworzone przy pierwszym `serve`. Aby stanowiska
 klienckie nie wyświetlały ostrzeżeń: uruchom `ca trust-script`, a następnie wygenerowany skrypt na
 każdym stanowisku. `--host` jest potrzebne, gdy serwer jest osiągany pod inną nazwą lub adresem IP niż
-`localhost`.
+`localhost`, `127.0.0.1` lub `::1` — te trzy są zawsze objęte certyfikatem.
 
 ## Konfiguracja
 

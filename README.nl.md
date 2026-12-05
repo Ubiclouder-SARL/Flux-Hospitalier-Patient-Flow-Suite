@@ -91,8 +91,8 @@ Ontwikkelingsdatabase (tests, bijdragen): `docker compose up -d` geeft PostgreSQ
 
 Het certificaat en de interne certificeringsinstantie worden aangemaakt bij de eerste `serve`.
 Werkstations tonen dan geen waarschuwing meer: voer `ca trust-script` uit en daarna het gegenereerde
-script op elke werkplek. `--host` is nodig wanneer de server via een andere naam of IP dan `localhost`
-bereikt wordt.
+script op elke werkplek. `--host` is nodig wanneer de server via een andere naam of IP dan `localhost`,
+`127.0.0.1` of `::1` bereikt wordt — die drie zijn altijd gedekt door het certificaat.
 
 ## Configuratie
 

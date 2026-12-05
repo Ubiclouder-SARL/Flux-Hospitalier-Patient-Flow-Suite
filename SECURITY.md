@@ -36,7 +36,7 @@ distance non authentifiée, **90 jours** autrement. Publication conjointe sur de
 | Rôles | Le rôle de base ne suffit pas : chaque module exige un *grant* explicite (`user_module_access`), et à l'intérieur du module un rôle nommé est vérifié par sa chaîne, pas par la présence du grant |
 | Jeu de données `users` | Réservé admin, **sans `password_hash` ni `failed_logins`** |
 | Import CSV | Dry-run par défaut, tout-ou-rien, rapport ligne par ligne. L'import opérationnel (verrous, réservations, commandes de repas) n'existe **pas** en CSV |
-| TLS | HTTPS par défaut avec autorité interne générée localement (`rcgen` + `rustls`) |
+| TLS | HTTPS par défaut, autorité interne générée localement (`rcgen` + `rustls`). Le serveur présente **la feuille et la CA** ; le certificat couvre `localhost`, `127.0.0.1` et `::1` en plus des noms fournis ; `ca.pem` est réécrit à chaque démarrage pour rester identique à la CA qui signe réellement |
 | Télémétrie | Aucune par défaut. Le chargement d'un tiers (Google Tag Manager) est opt-in, par `gtm_id` ; il élargit alors `script-src`, `img-src`, `connect-src` et `frame-src`, jamais `style-src` |
 
 Le détail, finding par finding, est dans
@@ -60,12 +60,18 @@ Le détail, finding par finding, est dans
    le poste d'un visiteur. Pare-feu, ou proxy en amont.
 3. **TLS avec un CA interne**, pas le certificat auto-signé par défaut, dès que des postes clients autres
    que le mur TV se connectent (`ca generate`, `ca trust-script`).
-4. **Sauvegardes chiffrées.** Une sauvegarde PostgreSQL contient des noms de patients, des chambres et
+4. **Rediffuser l'ancre après une mise à jour qui change la CA.** Si l'identité de la CA change
+   (nom ou clé), `ca.pem` est réécrit au démarrage et les postes qui gardent l'ancienne ancre se
+   retrouvent en `SEC_ERROR_UNKNOWN_ISSUER` — ou `SEC_ERROR_BAD_SIGNATURE` s'ils tiennent une CA du
+   même nom venue d'une autre installation. Relancer `ca trust-script` et repousser le nouveau
+   `ca.pem` sur tous les postes. Vérification côté poste :
+   `openssl verify -CAfile ca.pem <certificat servi>`.
+5. **Sauvegardes chiffrées.** Une sauvegarde PostgreSQL contient des noms de patients, des chambres et
    des horaires de visite.
-5. **Ne pas contourner le périmètre du jeu `users`** par un accès direct à la base.
-6. **Conserver le journal d'audit.** `audit_log` garde acteur, action, entité et détail. Ne pas le purger
+6. **Ne pas contourner le périmètre du jeu `users`** par un accès direct à la base.
+7. **Conserver le journal d'audit.** `audit_log` garde acteur, action, entité et détail. Ne pas le purger
    sans archivage.
-7. **Vérifier les droits d'export.** Ils sont désactivés par défaut : n'accorder `export_allowed` qu'aux
+8. **Vérifier les droits d'export.** Ils sont désactivés par défaut : n'accorder `export_allowed` qu'aux
    comptes qui en ont un usage justifié.
 
 ## Versions supportées

@@ -1,10 +1,14 @@
 # Flux Hospitalier — Security Release (2026-12-02)
 
 Enregistrement de la revue de sécurité et des contrôles en place après correction.
-**Commit de référence :** `0334659`. **Suite :** 193 tests verts (103 core + 77 serveur + 13
+**Commit de référence :** `0334659`. **Suite :** 199 tests verts (103 core + 83 serveur + 13
 intégration live), zéro avertissement.
 
 Politique de signalement et durcissement d'exploitation : [SECURITY.md](../SECURITY.md).
+
+> **Addendum TLS (2026-12-05).** Le finding **T1** et ses correctifs sont postérieurs à la revue
+> initiale : ils ont été découvertes en vérifiant le build reconstruit dans le navigateur, pas dans la
+> liste de contrôle d'origine.
 
 ## 1. Findings et contrôles en place
 
@@ -19,6 +23,7 @@ Politique de signalement et durcissement d'exploitation : [SECURITY.md](../SECUR
 | **M3-B** | Le jeton de session était lisible par script (`localStorage`) | Cookie **`HttpOnly`** `pm_session` comme transport de l'UI ; seul le jeton CSRF dérivé reste en stockage local ; cookie `SameSite=Strict`, `Path=/`, `Secure` quand du TLS est réellement servi ; `X-CSRF-Token` exigé sur toute écriture authentifiée par cookie. `Authorization: Bearer` reste accepté pour les clients non-UI et est préféré au cookie si les deux sont présents |
 | **M4** | L'export était une conséquence du fait d'avoir une session, pas un droit accordé | Droit **explicite** `export_allowed`, **désactivé par défaut** ; les administrateurs l'ont implicitement (la route de grant refuse de l'écrire sur un admin, `400`) ; périmètre d'unités appliqué à chaque jeu de données ; le contrôle du droit intervient **avant** la résolution du nom de jeu de données → `403` uniforme, sans énumération des jeux |
 | **M4 sibling** | L'écran `GET /api/patients` ignorait l'appelant et livrait toute la table d'identité, sans audit | `GET /api/patients` filtré par `visible_units` (un patient est présent s'il a un séjour, tout statut confondu, dans une unité visible) ; la recherche hors périmètre passe par `GET /api/patients/search`, qui **exige un terme** (`400` si vide ou espaces), est plafonnée, et est **auditée** (`patient.search`, terme + nombre de résultats) ; `GET /api/patients/{id}` reste volontairement non filtré (identifiants UUIDv7 non énumérables, et l'admission doit ouvrir le patient qu'elle vient de trouver) |
+| **T1** | L'ancre distribuée ne vérifiait pas son propre serveur. `ca.pem` gardait le sujet de la version du code qui l'avait créé, alors que chaque feuille était signée par la CA **ré-auto-signée en mémoire** avec le sujet courant. Même clé publique, DN différent : la chaîne ne se construit pas. `ca show` et `ca trust-script` distribuaient donc une ancre inutilisable — `openssl verify` en `error 20`. Côté navigateur : `SEC_ERROR_UNKNOWN_ISSUER` avec l'ancienne ancre, et `SEC_ERROR_BAD_SIGNATURE` quand le poste tient une CA du **même nom** venue d'une autre installation (le nom correspond, la clé non). S'y ajoutaient : `127.0.0.1` et `::1` absents du SAN (échec de validation du nom même avec une ancre correcte), et une chaîne TLS réduite à la feuille | `ca.pem` est **réécrit à chaque démarrage** depuis la clé stockée — c'est une donnée dérivée, jamais une entrée, donc on ne fait jamais confiance à la copie sur disque. L'empreinte `tls/ca.fp` (nom + clé publique, pas les octets du certificat, qui changent à chaque auto-signature) déclenche un `warn` et une rediffusion obligatoire quand l'identité change, sans agitation inutile au redémarrage. Une feuille en cache n'est réutilisée que si `tls/server.ca` porte l'empreinte de la CA réellement en main, sinon elle est réémise. `default_subjects` inclut toujours `localhost`, `127.0.0.1` et `::1`. La chaîne présentée contient **feuille + CA** |
 
 **Audité sans finding :** injection SQL (requêtes statiques paramétrées), XSS côté front (aucun point
 d'entrée `innerHTML` / `dangerouslySetInnerHTML` / `eval`), authentification (Argon2id, sessions stockées
@@ -30,7 +35,10 @@ WebSocket sans donnée patient.
 
 | Contrôle | Avant | Après |
 |---|---|---|
-| TLS | actif (CA interne) | inchangé |
+| TLS — ancre distribuée | ❌ `ca.pem` ≠ la CA qui signe (`openssl verify` → `error 20`) | ✅ ancre réécrite à chaque démarrage, `openssl verify -CAfile ca.pem` → `OK` |
+| TLS — chaîne présentée | ❌ feuille seule | ✅ feuille + CA |
+| TLS — boucle locale | ❌ `localhost` seul (`https://127.0.0.1` impossible) | ✅ `localhost`, `127.0.0.1`, `::1` + les noms fournis |
+| TLS — CA et clé de CA | actif | inchangé (la clé n'est jamais pivotée par le correctif, seul le certificat qui la décrit est régénéré) |
 | HSTS | ❌ | ✅ `max-age=31536000; includeSubDomains` |
 | CSP | ❌ | ✅ stricte, sans `'unsafe-inline'` par défaut |
 | X-Frame-Options | ❌ | ✅ `DENY` |

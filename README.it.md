@@ -90,7 +90,8 @@ Database di sviluppo (test, contributi): `docker compose up -d` fornisce Postgre
 
 Il certificato e l'autorità interna sono generati al primo `serve`. Perché i client non mostrino
 avvisi: eseguire `ca trust-script` e poi lo script generato su ogni postazione. `--host` serve quando
-il server è raggiunto con un nome o un IP diverso da `localhost`.
+il server è raggiunto con un nome o un IP diverso da `localhost`, `127.0.0.1` o `::1`; questi tre
+sono sempre coperti dal certificato.
 
 ## Configurazione
 
