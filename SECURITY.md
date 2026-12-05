@@ -64,8 +64,9 @@ Le détail, finding par finding, est dans
    (nom ou clé), `ca.pem` est réécrit au démarrage et les postes qui gardent l'ancienne ancre se
    retrouvent en `SEC_ERROR_UNKNOWN_ISSUER` — ou `SEC_ERROR_BAD_SIGNATURE` s'ils tiennent une CA du
    même nom venue d'une autre installation. Relancer `ca trust-script` et repousser le nouveau
-   `ca.pem` sur tous les postes. Vérification côté poste :
-   `openssl verify -CAfile ca.pem <certificat servi>`.
+   `ca.pem` sur tous les postes. Le script apparie par **empreinte** et retire toute CA interne du
+   même nom qui n'est pas la bonne ; il ne suffit donc pas de « faire confiance une fois » et d'oublier.
+   Vérification côté poste : `openssl verify -CAfile ca.pem <certificat servi>`.
 5. **Sauvegardes chiffrées.** Une sauvegarde PostgreSQL contient des noms de patients, des chambres et
    des horaires de visite.
 6. **Ne pas contourner le périmètre du jeu `users`** par un accès direct à la base.

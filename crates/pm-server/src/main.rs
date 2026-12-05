@@ -611,8 +611,11 @@ fn confirm(prompt: &str) -> bool {
 /// trusted root store, so browsers on a ward PC stop warning about the cert.
 ///
 /// It targets the *user* store, not the machine store, so it needs no elevation
-/// and does not touch other accounts. It is idempotent: an already-trusted CA is
-/// simply re-added harmlessly, and the script tells the operator what it did.
+/// and does not touch other accounts. Matching is by **thumbprint**, never by name
+/// alone: a same-named CA from another install carries a different key, and
+/// trusting that is precisely what makes a browser report
+/// `SEC_ERROR_BAD_SIGNATURE`. A name-only check would also report a false
+/// "already trusted" and skip the import the machine actually needed.
 fn write_trust_script(
     paths: &tls::TlsPaths,
     dest: &std::path::Path,
@@ -626,20 +629,25 @@ $ca = '{ca_path}'
 if (-not (Test-Path $ca)) {{ Write-Error "CA certificate not found at $ca"; exit 1 }}
 
 $store = 'Cert:\CurrentUser\Root'
-# Match the current name and the pre-rename one: a machine that trusted the CA
-# while the product was still called Patient Management would otherwise end up
-# with two trusted internal CAs and a false "already trusted" report.
-$legacy = Get-ChildItem $store | Where-Object {{ $_.Subject -like '*Patient Management Internal CA*' }}
-if ($legacy) {{
-    Write-Host "Removing the pre-rename CA (thumbprint $($legacy.Thumbprint)); the Flux Hospitalier CA replaces it."
-    Remove-Item $legacy.PSPath -Recurse
+$want = (New-Object Security.Cryptography.X509Certificates.X509Certificate2 $ca).Thumbprint
+
+# Any internal CA this machine trusts, under today's name or the pre-rename one,
+# that is not *this* certificate, cannot verify this server. It comes out.
+$stale = @(Get-ChildItem $store | Where-Object {{
+    ($_.Subject -like '*Flux Hospitalier Internal CA*' -or
+     $_.Subject -like '*Patient Management Internal CA*') -and
+    $_.Thumbprint -ne $want
+}})
+foreach ($bad in $stale) {{
+    Write-Host "Removing a different internal CA: $($bad.Subject) (thumbprint $($bad.Thumbprint))."
+    Remove-Item $bad.PSPath -Recurse
 }}
-$existing = Get-ChildItem $store | Where-Object {{ $_.Subject -like '*Flux Hospitalier Internal CA*' }}
-if ($existing) {{
-    Write-Host "Internal CA is already trusted (thumbprint $($existing.Thumbprint))."
+
+if (@(Get-ChildItem $store | Where-Object {{ $_.Thumbprint -eq $want }}).Count -gt 0) {{
+    Write-Host "Internal CA is already trusted (thumbprint $want)."
 }} else {{
     Import-Certificate -FilePath $ca -CertStoreLocation $store | Out-Null
-    Write-Host "Installed Flux Hospitalier Internal CA into $store."
+    Write-Host "Installed Flux Hospitalier Internal CA (thumbprint $want) into $store."
 }}
 Write-Host "Restart your browser for the change to take effect."
 "#
