@@ -111,7 +111,21 @@ pub fn default_subjects(extra: &[String]) -> Vec<String> {
     v
 }
 
-fn ca_params() -> Result<CertificateParams, TlsError> {
+/// CA certificate parameters, with the validity window anchored to `created`
+/// rather than to the current clock.
+///
+/// Anchoring matters for expiry, not for identity. Tied to `now()`, every start
+/// pushed the window forward, so the anchor's stated lifetime silently reset on
+/// each boot and a CA could outlive its own advertised dates. Pinned to when the
+/// key was created, `not_after` is a fixed moment that survives restarts and means
+/// what it says.
+///
+/// Worth being precise about what anchoring does *not* buy: it does not make the
+/// re-self-signed bytes reproducible. ECDSA signs with a random nonce, so two
+/// self-signatures of identical parameters differ in their signature bytes, and no
+/// pinning of serial or dates changes that. Identity is therefore compared by
+/// name and key ([`ca_fingerprint`]), never by bytes — see [`ensure_ca`].
+fn ca_params(created: OffsetDateTime) -> Result<CertificateParams, TlsError> {
     let mut params = CertificateParams::new(Vec::<String>::new())?;
     params.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
     params
@@ -125,20 +139,39 @@ fn ca_params() -> Result<CertificateParams, TlsError> {
         KeyUsagePurpose::CrlSign,
         KeyUsagePurpose::DigitalSignature,
     ];
-    params.not_before = OffsetDateTime::now_utc() - TimeDuration::days(1);
-    params.not_after = OffsetDateTime::now_utc() + TimeDuration::days(CA_YEARS * 365);
+    params.not_before = created - TimeDuration::days(1);
+    params.not_after = created + TimeDuration::days(CA_YEARS * 365);
     Ok(params)
+}
+
+/// When the CA key came into existence, truncated to whole seconds, so the
+/// certificate's validity window can be pinned to it. Falls back to now if the
+/// timestamp is unreadable or out of range, which only costs a rewritten window.
+fn key_created(paths: &TlsPaths) -> OffsetDateTime {
+    let fallback = OffsetDateTime::now_utc();
+    let mtime = std::fs::metadata(&paths.ca_key)
+        .and_then(|m| m.modified())
+        .ok();
+    let Some(mtime) = mtime else { return fallback };
+    // Truncate to whole seconds: certificate timestamps have second precision, and
+    // a sub-second difference in the stored mtime would move the window for no
+    // reason.
+    match OffsetDateTime::try_from(mtime) {
+        Ok(t) => OffsetDateTime::from_unix_timestamp(t.unix_timestamp()).unwrap_or(t),
+        Err(_) => fallback,
+    }
 }
 
 /// Identity of this CA: its name and its key. Used both to decide whether the
 /// anchor on disk still describes the CA that signs, and whether a cached leaf was
 /// issued under it.
 ///
-/// Deliberately **not** a hash of the CA certificate's bytes: the CA is
-/// re-self-signed on every start, so its serial and validity window change each
-/// time and a byte hash would differ on every run — which would re-issue the leaf
-/// forever and never let the anchor settle. A rename is caught, a key rotation is
-/// caught, a restart is not.
+/// Deliberately **not** a hash of the CA certificate's bytes. The CA is
+/// re-self-signed on every start and ECDSA draws a fresh random nonce each time,
+/// so the bytes differ on every run even when nothing about the CA changed — a
+/// byte hash would re-issue the leaf forever and never let the anchor settle.
+/// Hashing name + key instead gives the property we actually want: a rename is
+/// caught, a key rotation is caught, a plain restart is not.
 fn ca_fingerprint(key_pair: &KeyPair) -> String {
     let mut h = Sha256::new();
     h.update(b"flux-hospitalier:ca:v1:");
@@ -150,48 +183,91 @@ fn ca_fingerprint(key_pair: &KeyPair) -> String {
     hex::encode(h.finalize())
 }
 
+/// Does the certificate file on disk actually carry this key?
+///
+/// The SubjectPublicKeyInfo DER is embedded verbatim in the certificate's
+/// TBSCertificate, so a containment test answers "is this our key" without
+/// pulling in an X.509 parser. A P-256 SPKI is ~91 bytes, so a coincidental
+/// match is not a real risk. This is what catches an anchor that was swapped out
+/// from under us while the fingerprint sidecar still claims it is current — the
+/// sidecar alone would let a foreign `ca.pem` keep being handed to clients.
+fn cert_file_carries_key(path: &Path, key_pair: &KeyPair) -> bool {
+    let Ok(pem) = std::fs::read_to_string(path) else {
+        return false;
+    };
+    let mut cursor = std::io::Cursor::new(pem.as_bytes());
+    let Some(Ok(cert)) = rustls_pemfile::certs(&mut cursor).next() else {
+        return false;
+    };
+    let spki = key_pair.public_key_der();
+    cert.len() >= spki.len() && cert.windows(spki.len()).any(|w| w == spki.as_slice())
+}
+
 /// Load the CA key from disk and rebuild a signable CA handle, creating the CA on
 /// first run.
 ///
-/// `ca.pem` is **rewritten on every start**, and that is the fix. The anchor is
-/// derived data — it is whatever this binary self-signs from the stored key — so
-/// treating the copy on disk as authoritative was the bug: the CA used to sign
-/// leaves is re-self-signed here with the *current* code's subject, while the
-/// file kept the subject of whichever version first created it. Chain validation
-/// matches on subject DN **and** public key; same key, different DN, so nothing
-/// chained. Clients got `SEC_ERROR_UNKNOWN_ISSUER`, or worse
-/// `SEC_ERROR_BAD_SIGNATURE` when they held a same-named CA from another install:
-/// the name matched, the key did not.
+/// The anchor used to be trusted from disk while the CA that actually signed was
+/// re-self-signed here with the *current* code's subject. After a rename the two
+/// diverged: every leaf carried the new subject, `ca.pem` kept the old one, and
+/// chain validation — which matches on subject DN **and** public key — could not
+/// build. Clients got `SEC_ERROR_UNKNOWN_ISSUER`, or worse `SEC_ERROR_BAD_SIGNATURE`
+/// when they held a same-named CA from another install: name matched, key did not.
 ///
-/// The key itself is never rotated here — only the certificate that describes it.
-/// So the anchor's identity is stable across restarts and clients that already
-/// trust the key keep trusting it; only a genuine rename or key rotation forces a
-/// re-import, and that case is logged loudly.
+/// So the anchor is reconciled against what this binary actually signs, by
+/// identity (name + key, see [`ca_fingerprint`]). When the identity is unchanged
+/// the file is **left untouched**, which keeps its bytes and its SHA-1 thumbprint
+/// fixed forever — an anchor an operator verified stays verifiable. When the
+/// identity moved, the anchor is replaced and the event is logged loudly, because
+/// every client has to re-import.
+///
+/// The key itself is never rotated here, only the certificate describing it.
 pub fn ensure_ca(paths: &TlsPaths) -> Result<(Certificate, KeyPair), TlsError> {
     std::fs::create_dir_all(&paths.dir)?;
     if paths.ca_key.exists() {
         let key_pem = std::fs::read_to_string(&paths.ca_key)?;
         let key_pair = KeyPair::from_pem(&key_pem)?;
-        let ca = ca_params()?.self_signed(&key_pair)?;
         let fingerprint = ca_fingerprint(&key_pair);
+        let ca = ca_params(key_created(paths))?.self_signed(&key_pair)?;
 
-        let previous = std::fs::read_to_string(&paths.ca_fingerprint).ok();
-        std::fs::write(&paths.ca_cert, ca.pem())?;
-        std::fs::write(&paths.ca_fingerprint, &fingerprint)?;
-        if let Some(previous) = previous.filter(|was| *was != fingerprint) {
-            tracing::warn!(
-                "the internal CA's identity changed (was {previous}, now {fingerprint}): \
-                 {} was rewritten, every client must re-import it — run `ca trust-script` \
-                 and re-distribute the new ca.pem",
-                paths.ca_cert.display()
-            );
+        // Leave the anchor alone when it was written for this exact name and key.
+        // That is what keeps its bytes — and its SHA-1 thumbprint — fixed forever,
+        // so a thumbprint an operator checked stays the one they checked.
+        //
+        // The handle we just self-signed has a different signature on it, because
+        // ECDSA draws a random nonce and no amount of pinning fixes that. It does
+        // not matter: a client validates a chain against its anchor by subject DN
+        // and public key, never by the anchor's own signature bytes, and the
+        // fingerprint above is exactly those two things. So the handle signs leaves
+        // that chain to the anchor sitting on disk.
+        let anchor_matches = std::fs::read_to_string(&paths.ca_fingerprint)
+            .map(|stored| stored == fingerprint)
+            .unwrap_or(false)
+            && cert_file_carries_key(&paths.ca_cert, &key_pair);
+
+        if !anchor_matches {
+            let was_replacing = paths.ca_cert.exists();
+            std::fs::write(&paths.ca_cert, ca.pem())?;
+            std::fs::write(&paths.ca_fingerprint, &fingerprint)?;
+            if was_replacing {
+                tracing::warn!(
+                    "the internal CA on disk did not match the CA signing this server's \
+                     certificates (its name or key changed); {} was rewritten — every \
+                     client must re-import it: run `ca trust-script` and re-distribute ca.pem",
+                    paths.ca_cert.display()
+                );
+            }
         }
         Ok((ca, key_pair))
     } else {
+        // First run. The key goes to disk before the certificate is minted so
+        // `key_created` reads this write's own timestamp: the validity window is
+        // then pinned to the CA's actual birth, and every later start sees the
+        // same window. The anchor written here is the one that stays for the CA's
+        // whole life — later starts find the identity unchanged and leave it alone.
         let key_pair = KeyPair::generate()?;
-        let ca = ca_params()?.self_signed(&key_pair)?;
-        std::fs::write(&paths.ca_cert, ca.pem())?;
         std::fs::write(&paths.ca_key, key_pair.serialize_pem())?;
+        let ca = ca_params(key_created(paths))?.self_signed(&key_pair)?;
+        std::fs::write(&paths.ca_cert, ca.pem())?;
         std::fs::write(&paths.ca_fingerprint, ca_fingerprint(&key_pair))?;
         Ok((ca, key_pair))
     }
@@ -577,6 +653,42 @@ mod tests {
 
         let _ = std::fs::remove_dir_all(&mine);
         let _ = std::fs::remove_dir_all(&theirs);
+    }
+
+    /// The anchor must not drift. When the CA's identity is unchanged the file is
+    /// left untouched, so its bytes and its SHA-1 thumbprint stay put and an
+    /// operator's check keeps meaning something. Note what is *not* asserted: the
+    /// in-memory handle's own `pem()` differs from the file, because ECDSA draws a
+    /// random nonce per signature. What has to hold is that the file still
+    /// validates leaves issued by that handle — chain building matches on subject
+    /// and public key, not on the anchor's signature bytes.
+    #[test]
+    fn the_anchor_is_left_untouched_while_the_ca_identity_is_stable() {
+        let dir = temp_tls_dir("ca-stable");
+        let _ = std::fs::remove_dir_all(&dir);
+        let paths = TlsPaths::new(&dir);
+        let subjects = default_subjects(&[]);
+
+        ensure_ca(&paths).unwrap();
+        let first = std::fs::read_to_string(&paths.ca_cert).unwrap();
+
+        for round in 1..=3 {
+            // Let the clock move so a rewrite would show up in the mtime.
+            std::thread::sleep(std::time::Duration::from_millis(60));
+            let before = std::fs::metadata(&paths.ca_cert).unwrap().modified().unwrap();
+
+            let m = ensure_server_cert(&paths, &subjects).unwrap();
+            let on_disk = std::fs::read_to_string(&paths.ca_cert).unwrap();
+            let after = std::fs::metadata(&paths.ca_cert).unwrap().modified().unwrap();
+
+            assert_eq!(on_disk, first, "round {round}: anchor bytes moved on a plain restart");
+            assert_eq!(before, after, "round {round}: stable anchor was rewritten anyway");
+            // And the anchor we hand out still verifies what we present.
+            handshake(&on_disk, &m, "localhost")
+                .unwrap_or_else(|e| panic!("round {round}: anchor no longer validates: {e}"));
+        }
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     fn temp_tls_dir(tag: &str) -> PathBuf {
