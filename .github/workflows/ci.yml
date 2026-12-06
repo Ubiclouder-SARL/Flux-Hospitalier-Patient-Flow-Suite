@@ -25,7 +25,7 @@ jobs:
       - name: Build
         run: cargo build --workspace
 
-      - name: Tests (143)
+      - name: Tests (200)
         run: cargo test --workspace
 
       # Gating: the tree was reformatted with `cargo fmt --all` in a dedicated
@@ -97,22 +97,22 @@ jobs:
         run: cargo install cargo-license
 
       - name: Inventory
-        run: cargo license > third-party-licenses.txt
+        run: cargo license --tsv > third-party-licenses.tsv && cargo license > third-party-licenses.txt
 
-      # The tree is currently 100% permissive (MIT / Apache-2.0 / BSD / ISC /
-      # Zlib / Unlicense / BSL / 0BSD / Unicode-3.0). A copyleft component
-      # arriving in the graph is a licensing decision, not a merge detail, so it
-      # fails the build rather than passing quietly. See docs/license-analysis.md.
-      - name: Fail on copyleft dependency
-        run: |
-          if grep -Eq '(AGPL|LGPL|GPL|MPL|EUPL|CPOL|SSPL|Nonstandard)' third-party-licenses.txt; then
-            echo "::error::A copyleft or unlisted license appeared in the dependency graph."
-            grep -Eo '(AGPL|LGPL|GPL|MPL|EUPL|CPOL|SSPL|Nonstandard)[A-Za-z0-9.+-]*' third-party-licenses.txt | sort -u
-            exit 1
-          fi
-          echo "Dependency graph is permissive."
+      # The project itself is EUPL-1.2 on purpose, and some dependencies offer a
+      # copyleft option alongside a permissive one (r-efi: Apache-2.0 OR
+      # LGPL-2.1-or-later OR MIT). A substring grep flags both of those and, worse,
+      # passes "MIT AND GPL-3.0" because the word MIT is present — an AND is
+      # exactly where the copyleft term binds. So evaluate the expressions instead:
+      # first-party crates are skipped, an OR is satisfied by any permissive option,
+      # and an AND needs every side permissive. A crate fails only when no
+      # permissive reading of its own expression exists.
+      - name: Fail on unavoidable copyleft dependency
+        run: sh scripts/license-check.sh < third-party-licenses.tsv
 
       - uses: actions/upload-artifact@v4
         with:
           name: third-party-licenses
-          path: third-party-licenses.txt
+          path: |
+            third-party-licenses.txt
+            third-party-licenses.tsv

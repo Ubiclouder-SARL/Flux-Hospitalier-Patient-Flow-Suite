@@ -41,12 +41,20 @@ Mesuré sur 253 crates Rust du registre et sur les dépendances npm :
 | BSL-1.0 | 2 |
 | 0BSD | 1 |
 
-**Zéro GPL, zéro LGPL, zéro AGPL, zéro MPL.** Les frontaux npm (React, i18next, react-router, Vite,
-TypeScript) sont MIT ou Apache-2.0. L'arbre n'impose donc aucune obligation supplémentaire au-delà de la
-conservation des mentions.
+**Aucune obligation copyleft ne s'attache à l'arbre.** Une précision compte : le *mot* LGPL peut apparaître
+dans une expression, comme **option** offerte et non comme contrainte. C'est le cas de `r-efi`, sous
+`Apache-2.0 OR LGPL-2.1-or-later OR MIT` — nous prenons MIT ou Apache-2.0, et rien de copyleft ne s'impose.
+De même, `pm-core` et `pm-server` sont `EUPL-1.2` : c'est **notre** licence, choisie, pas une intrusion.
 
-La CI régénère cet inventaire et **fait échouer le build** si une licence copyleft ou une licence non
-listée apparaît dans l'arbre.
+Les frontaux npm (React, i18next, react-router, Vite, TypeScript) sont MIT ou Apache-2.0. L'arbre
+n'impose donc aucune obligation au-delà de la conservation des mentions.
+
+La CI régénère cet inventaire et **fait échouer le build** quand une expression de dépendance n'admet
+**aucune lecture permissive**. Le contrôle évalue l'expression au lieu de chercher des sous-chaînes :
+un `OR` est satisfait dès qu'une option permissive existe, un `AND` exige que chaque côté le soit, et les
+crates de premier parti sont exclus parce que leur licence est une décision. Un `grep` sur les noms de
+licence aurait signalé `r-efi` et nos propres crates, et aurait laissé passer un `MIT AND GPL-3.0` —
+un `AND` est précisément l'endroit où le terme copyleft accroche. Le script : `scripts/license-check.sh`.
 
 ## Conventions du dépôt
 
