@@ -6,6 +6,7 @@
 
 use chrono::{Duration, NaiveDate, Utc};
 use sqlx::PgPool;
+use std::collections::HashMap;
 use uuid::Uuid;
 
 use pm_core::defaults::{default_bands, default_compatibility, default_profile_tags};
@@ -659,10 +660,34 @@ const CRISIS_UNITS: [(&str, &str, &str, i32, bool); 6] = [
 ];
 
 const CRISIS_TARGETS: [(&str, &str, &str, i32, bool); 3] = [
-    ("U33", "Unité 33 / ARH", "urg", 3, true),
+    ("ARH", "Accueil renforcé hospitalier", "urg", 3, true),
     ("PUP", "PUP – accueil ambulatoire", "urg", 2, false),
     ("PSY", "Psychiatrie", "med_int", 3, true),
 ];
+
+/// Codes whose deterministic id comes off a different string than the code.
+///
+/// Ids are derived from a seed key that never changes; the code is what the
+/// hospital calls the unit, and that does change. `ARH` shipped as `U33`, and
+/// the rename migration kept the row's id rather than moving it — `units.id`
+/// sits behind twenty-one foreign keys, every one of them `NO ACTION` on
+/// update, so relocating an id is not a rename but a data migration through
+/// the whole schema.
+///
+/// Without this, seeding a renamed database would compute `unit:ARH`, find no
+/// row to conflict with, and be rejected by the unique index on
+/// `(pole_id, code)` — or worse, on a fresh database, drift from the ids every
+/// existing deployment already holds. This table is the only place the
+/// difference is recorded.
+const RENAMED_SEED_KEYS: &[(&str, &str)] = &[("ARH", "U33")];
+
+fn seed_key(code: &str) -> &str {
+    RENAMED_SEED_KEYS
+        .iter()
+        .find(|(current, _)| *current == code)
+        .map(|(_, key)| *key)
+        .unwrap_or(code)
+}
 
 /// The CHL mapping, seeded as data.
 ///
@@ -670,9 +695,13 @@ const CRISIS_TARGETS: [(&str, &str, &str, i32, bool); 3] = [
 /// row in a table, editable at runtime, because the platform must not
 /// encode one organisation's routing as if it were physics.
 ///
-/// (crisis unit, admission kind, target unit)
+/// (crisis unit code, admission kind, target unit code)
+///
+/// Both sides are addressed by code, not by id, and resolved against the rows
+/// that actually carry those codes — see `seed_crisis_structure`. A rule that
+/// hardcoded the derived id would silently point at a stale row after a rename.
 const PB_DESTINATION_RULES: [(&str, &str, Option<&str>); 6] = [
-    ("U1", "stationnaire", Some("U33")),
+    ("U1", "stationnaire", Some("ARH")),
     ("U2A", "none", None),
     ("U2P", "ambulatoire", Some("PUP")),
     ("U3A", "stationnaire", Some("CAR")),
@@ -693,10 +722,31 @@ async fn seed_crisis_structure(pool: &PgPool, report: &mut SeedReport) -> Result
     .await
     .map_err(|e| e.to_string())?;
 
+    // Resolve every crisis unit's id before inserting anything. On a fresh
+    // database the answer is the derived id. On a database that has been
+    // through the rename migration it is the surviving row, whose id the
+    // migration deliberately left in place. Inserting the derived id there
+    // would not be a no-op: `ON CONFLICT (id)` does not see that row, and the
+    // unique index on (pole_id, code) rejects the insert outright.
+    let mut unit_ids: HashMap<&str, Uuid> = HashMap::new();
+    for (code, _, _, _, _) in CRISIS_UNITS.iter().chain(CRISIS_TARGETS.iter()) {
+        let derived = id(&format!("unit:{}", seed_key(code)));
+        let existing =
+            sqlx::query_scalar::<_, Uuid>("SELECT id FROM units WHERE pole_id = $1 AND code = $2")
+                .bind(id("pole:CRISIS"))
+                .bind(*code)
+                .fetch_optional(pool)
+                .await
+                .map_err(|e| e.to_string())?;
+        unit_ids.insert(*code, existing.unwrap_or(derived));
+    }
+
     for (idx, (code, name, specialty, rooms, has_beds)) in
         CRISIS_UNITS.iter().chain(CRISIS_TARGETS.iter()).enumerate()
     {
-        let unit_id = id(&format!("unit:{code}"));
+        let unit_id = *unit_ids
+            .get(code)
+            .ok_or_else(|| format!("crisis unit {code} has no resolved id"))?;
         sqlx::query(
             "INSERT INTO units (id, pole_id, code, name, primary_specialty_id,
                               allowed_overflow_specialty_ids, allowed_band_codes,
@@ -715,10 +765,13 @@ async fn seed_crisis_structure(pool: &PgPool, report: &mut SeedReport) -> Result
         .map_err(|e| e.to_string())?;
 
         // 900-series room numbers so crisis rooms never collide with the
-        // 100-series the regular wards use.
+        // 100-series the regular wards use. Ids come off the seed key so a
+        // renamed unit keeps the rooms and beds it already has; the label
+        // carries the current code, which is what the staff reads.
+        let key = seed_key(code);
         for r in 0..*rooms {
             let room_num = 900 + r;
-            let room_id = id(&format!("room:{code}:{room_num}"));
+            let room_id = id(&format!("room:{key}:{room_num}"));
             sqlx::query(
                 "INSERT INTO rooms (id, unit_id, label, capacity, gender_policy, is_active)
                  VALUES ($1,$2,$3,4,'any',true) ON CONFLICT (id) DO NOTHING",
@@ -732,7 +785,7 @@ async fn seed_crisis_structure(pool: &PgPool, report: &mut SeedReport) -> Result
 
             if *has_beds {
                 for b in 0..4 {
-                    let bed_id = id(&format!("bed:{code}:{room_num}:{}", b + 1));
+                    let bed_id = id(&format!("bed:{key}:{room_num}:{}", b + 1));
                     let suffix = (b as u8 + b'A') as char;
                     sqlx::query(
                         "INSERT INTO beds (id, room_id, label, grade_adjust, is_active)
@@ -750,14 +803,27 @@ async fn seed_crisis_structure(pool: &PgPool, report: &mut SeedReport) -> Result
     }
 
     for (crisis, kind, target) in PB_DESTINATION_RULES.iter() {
+        // A target outside the crisis set (CAR, PED) is an ordinary ward and
+        // keeps its derived id.
+        let target_id = target.map(|t| {
+            unit_ids
+                .get(t)
+                .copied()
+                .unwrap_or_else(|| id(&format!("unit:{}", seed_key(t))))
+        });
         sqlx::query(
             "INSERT INTO pb_destination_rules (id, crisis_unit_id, admission_kind, target_unit_id)
              VALUES ($1,$2,$3,$4) ON CONFLICT (crisis_unit_id) DO NOTHING",
         )
         .bind(id(&format!("pbdest:{crisis}")))
-        .bind(id(&format!("unit:{crisis}")))
+        .bind(
+            unit_ids
+                .get(*crisis)
+                .copied()
+                .ok_or_else(|| format!("crisis unit {crisis} has no resolved id"))?,
+        )
         .bind(kind)
-        .bind(target.map(|t| id(&format!("unit:{t}"))))
+        .bind(target_id)
         .execute(pool)
         .await
         .map_err(|e| e.to_string())?;

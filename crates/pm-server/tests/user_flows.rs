@@ -1737,11 +1737,11 @@ async fn victim_chain_triage_routes_to_target_unit() {
     clear_active_crisis(&crisis);
     let activation = start_crisis(&crisis);
 
-    // U1's rule is stationnaire → U33. A victim triaged at U1 must land in
-    // U33 as a real crisis stay.
+    // U1's rule is stationnaire → ARH, the accueil renforcé unit. A victim
+    // triaged at U1 must land there as a real crisis stay.
     let victim = pb_patient(&db, "PB4-001").await;
     let u1 = unit_id(&db, "U1").await;
-    let u33 = unit_id(&db, "U33").await;
+    let arh = unit_id(&db, "ARH").await;
 
     let t = crisis.post(
         &format!("/api/plan-blanc/{activation}/triage"),
@@ -1753,8 +1753,8 @@ async fn victim_chain_triage_routes_to_target_unit() {
     assert_eq!(t.json()["approval_state"], "routed");
     assert_eq!(
         t.json()["placed_unit_id"].as_str().unwrap(),
-        u33.to_string(),
-        "U1 must route to U33"
+        arh.to_string(),
+        "U1 must route to ARH"
     );
 
     let stay = Uuid::parse_str(t.json()["stay_id"].as_str().expect("stay_id")).expect("stay uuid");
@@ -1804,7 +1804,7 @@ async fn victim_chain_deviation_raises_supervision_and_four_eyes() {
     clear_active_crisis(&crisis);
     let activation = start_crisis(&crisis);
 
-    // Place a U1 victim into PSY instead of the rule's U33: a deviation.
+    // Place a U1 victim into PSY instead of the rule's ARH: a deviation.
     let victim = pb_patient(&db, "PB4-003").await;
     let u1 = unit_id(&db, "U1").await;
     let psy = unit_id(&db, "PSY").await;
