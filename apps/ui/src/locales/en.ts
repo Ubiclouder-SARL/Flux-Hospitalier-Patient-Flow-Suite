@@ -109,6 +109,7 @@ const en: Messages = {
         reason: 'Deviation reason',
         status: 'Status',
         requestedBy: 'Requested by',
+        decidedBy: 'Decided by',
         decide: 'Decision',
         notePlaceholder: 'Decision note (optional)',
         readOnly: 'Read only — required role: {{role}}',

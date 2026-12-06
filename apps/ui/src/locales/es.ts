@@ -109,6 +109,7 @@ const es: Messages = {
         reason: 'Motivo del desvío',
         status: 'Estado',
         requestedBy: 'Solicitado por',
+        decidedBy: 'Decidido por',
         decide: 'Decisión',
         notePlaceholder: 'Nota de decisión (opcional)',
         readOnly: 'Solo lectura — rol requerido: {{role}}',

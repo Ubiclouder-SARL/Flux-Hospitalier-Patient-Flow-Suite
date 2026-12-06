@@ -289,6 +289,7 @@ const fr = {
         reason: 'Motif de l’écart',
         status: 'État',
         requestedBy: 'Demandé par',
+        decidedBy: 'Décidé par',
         decide: 'Décision',
         notePlaceholder: 'Note de décision (facultatif)',
         readOnly: 'Lecture seule — rôle requis : {{role}}',

@@ -109,6 +109,7 @@ const it: Messages = {
         reason: 'Motivo dello scostamento',
         status: 'Stato',
         requestedBy: 'Richiesto da',
+        decidedBy: 'Deciso da',
         decide: 'Decisione',
         notePlaceholder: 'Nota di decisione (facoltativa)',
         readOnly: 'Sola lettura — ruolo richiesto: {{role}}',

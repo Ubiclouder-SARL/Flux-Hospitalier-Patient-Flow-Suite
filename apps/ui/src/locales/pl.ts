@@ -109,6 +109,7 @@ const pl: Messages = {
         reason: 'Powód odchylenia',
         status: 'Status',
         requestedBy: 'Zaŵądano przez',
+        decidedBy: 'Rozstrzygnięte przez',
         decide: 'Decyzja',
         notePlaceholder: 'Notatka decyzyjna (opcjonalnie)',
         readOnly: 'Tylko do odczytu — wymagana rola: {{role}}',

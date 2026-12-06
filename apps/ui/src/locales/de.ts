@@ -109,6 +109,7 @@ const de: Messages = {
         reason: 'Abweichungsgrund',
         status: 'Status',
         requestedBy: 'Angefragt von',
+        decidedBy: 'Entschieden von',
         decide: 'Entscheidung',
         notePlaceholder: 'Entscheidungsnote (optional)',
         readOnly: 'Nur Lesezugriff — erforderliche Rolle: {{role}}',

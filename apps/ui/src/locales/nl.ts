@@ -109,6 +109,7 @@ const nl: Messages = {
         reason: 'Reden van afwijking',
         status: 'Status',
         requestedBy: 'Aangevraagd door',
+        decidedBy: 'Beslist door',
         decide: 'Beslissing',
         notePlaceholder: 'Beslissingsnotitie (optioneel)',
         readOnly: 'Alleen lezen — vereiste rol: {{role}}',
