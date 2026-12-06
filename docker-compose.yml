@@ -1,11 +1,21 @@
-# Development database only.
+# Patient Management — development stack.
 #
-# The shipped product is a single self-contained executable with an embedded
-# PostgreSQL; this file exists so developers can run a real Postgres locally
-# without touching the packaging path.
+#   docker compose up -d          # db + app
+#   docker compose logs -f app
 #
-#   docker compose up -d
+# Two services:
+#   db   a real PostgreSQL so development does not depend on the embedded cluster
+#   app  the server, published on 8443 with the internal CA
 #
+# The shipped product is still a single self-contained executable with an
+# embedded PostgreSQL; nothing here is part of the packaging path. This is the
+# development and LAN-run convenience, so the app shows up under the
+# `patientmanagement` project in Docker Desktop instead of as a loose container.
+#
+# The app container builds the binary into the shared target volume on start, so
+# `up -d` picks up source changes without a separate build step.
+name: patientmanagement
+
 services:
   db:
     image: postgres:16-alpine
@@ -26,5 +36,47 @@ services:
       timeout: 3s
       retries: 20
 
+  app:
+    build:
+      context: .
+      dockerfile: docker/Dockerfile.build
+    image: pm-builder
+    container_name: pm-8443
+    restart: unless-stopped
+    working_dir: /src
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      # Reached over the compose network by service name, not through the host.
+      PM_DATABASE_URL: postgres://pm:pm-dev@db:5432/fluxhospitalier
+      # Names the certificate must carry. Overridable in a .env file.
+      # localhost, 127.0.0.1 and ::1 are always on the certificate.
+      PM_HOSTS: "${PM_HOSTS:-UBIVICTUS 192.168.1.87 100.107.86.38}"
+    command:
+      - /bin/sh
+      - -c
+      - cargo build -p pm-server --quiet && exec /bin/sh /src/docker/serve.sh
+    ports:
+      # app_protocol is the Compose-spec way to say this port speaks TLS. Docker
+      # Desktop currently ignores it and still offers an http:// link, which is a
+      # known upstream gap (docker/for-win#13200) — opening that link returns a
+      # raw TLS alert rather than a page. Use https:// explicitly.
+      - target: 8443
+        published: "8443"
+        mode: ingress
+        app_protocol: https
+    volumes:
+      # Source is mounted, not baked in: rust-embed is compiled without
+      # debug-embed, so in the debug profile assets are read from disk at run
+      # time. Without this mount the server answers "interface has not been built".
+      - .:/src
+      - pm-cargo-target:/target
+      - pm-cargo-registry:/usr/local/cargo/registry
+
 volumes:
   pm-pgdata:
+  pm-cargo-target:
+    external: true
+  pm-cargo-registry:
+    external: true
