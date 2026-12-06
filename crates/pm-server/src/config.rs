@@ -225,7 +225,9 @@ fn validate_gtm_id(raw: String) -> Option<String> {
     let v = raw.trim();
     let rest = v.strip_prefix("GTM-")?;
     if (1..=12).contains(&rest.len())
-        && rest.chars().all(|c| c.is_ascii_uppercase() || c.is_ascii_digit())
+        && rest
+            .chars()
+            .all(|c| c.is_ascii_uppercase() || c.is_ascii_digit())
     {
         Some(v.to_owned())
     } else {

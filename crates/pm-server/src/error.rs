@@ -144,12 +144,18 @@ mod tests {
             .unwrap();
         let text = String::from_utf8(body.to_vec()).unwrap();
 
-        assert!(text.contains("\"internal\""), "stable code must survive: {text}");
+        assert!(
+            text.contains("\"internal\""),
+            "stable code must survive: {text}"
+        );
         assert!(
             !text.contains("patients") && !text.contains("pool timed out"),
             "raw sqlx detail leaked to the client: {text}"
         );
-        assert!(text.contains("internal error"), "generic message expected: {text}");
+        assert!(
+            text.contains("internal error"),
+            "generic message expected: {text}"
+        );
     }
 
     /// A non-internal error keeps its actionable message — only `Internal` is

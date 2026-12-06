@@ -108,7 +108,8 @@ pub async fn upgrade_handler(
 
     // Spend it first: one ticket, one socket, whatever else happens.
     let Some(redeemed) = state.tickets.redeem(ticket) else {
-        return ApiError::Unauthorized("invalid or expired WebSocket ticket".into()).into_response();
+        return ApiError::Unauthorized("invalid or expired WebSocket ticket".into())
+            .into_response();
     };
 
     // The ticket is only as good as the session behind it. Re-checked here so a

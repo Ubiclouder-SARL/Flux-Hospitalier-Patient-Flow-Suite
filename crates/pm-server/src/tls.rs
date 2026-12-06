@@ -591,7 +591,11 @@ mod tests {
         server: &mut rustls::ServerConnection,
     ) -> Result<(), String> {
         let mut to_server = Vec::new();
-        while client.write_tls(&mut to_server).map_err(|e| e.to_string())? > 0 {}
+        while client
+            .write_tls(&mut to_server)
+            .map_err(|e| e.to_string())?
+            > 0
+        {}
         let mut buf: &[u8] = &to_server;
         while !buf.is_empty() {
             server.read_tls(&mut buf).map_err(|e| e.to_string())?;
@@ -601,7 +605,11 @@ mod tests {
             .map_err(|e| format!("server: {e}"))?;
 
         let mut to_client = Vec::new();
-        while server.write_tls(&mut to_client).map_err(|e| e.to_string())? > 0 {}
+        while server
+            .write_tls(&mut to_client)
+            .map_err(|e| e.to_string())?
+            > 0
+        {}
         let mut buf: &[u8] = &to_client;
         while !buf.is_empty() {
             client.read_tls(&mut buf).map_err(|e| e.to_string())?;
@@ -647,7 +655,9 @@ mod tests {
         let err = handshake(&foreign_ca.pem(), &m, "localhost")
             .expect_err("a foreign anchor must never validate our chain");
         assert!(
-            err.contains("certificate") || err.contains("UnknownIssuer") || err.contains("BadSignature"),
+            err.contains("certificate")
+                || err.contains("UnknownIssuer")
+                || err.contains("BadSignature"),
             "expected a trust failure, got: {err}"
         );
 
@@ -675,14 +685,26 @@ mod tests {
         for round in 1..=3 {
             // Let the clock move so a rewrite would show up in the mtime.
             std::thread::sleep(std::time::Duration::from_millis(60));
-            let before = std::fs::metadata(&paths.ca_cert).unwrap().modified().unwrap();
+            let before = std::fs::metadata(&paths.ca_cert)
+                .unwrap()
+                .modified()
+                .unwrap();
 
             let m = ensure_server_cert(&paths, &subjects).unwrap();
             let on_disk = std::fs::read_to_string(&paths.ca_cert).unwrap();
-            let after = std::fs::metadata(&paths.ca_cert).unwrap().modified().unwrap();
+            let after = std::fs::metadata(&paths.ca_cert)
+                .unwrap()
+                .modified()
+                .unwrap();
 
-            assert_eq!(on_disk, first, "round {round}: anchor bytes moved on a plain restart");
-            assert_eq!(before, after, "round {round}: stable anchor was rewritten anyway");
+            assert_eq!(
+                on_disk, first,
+                "round {round}: anchor bytes moved on a plain restart"
+            );
+            assert_eq!(
+                before, after,
+                "round {round}: stable anchor was rewritten anyway"
+            );
             // And the anchor we hand out still verifies what we present.
             handshake(&on_disk, &m, "localhost")
                 .unwrap_or_else(|e| panic!("round {round}: anchor no longer validates: {e}"));

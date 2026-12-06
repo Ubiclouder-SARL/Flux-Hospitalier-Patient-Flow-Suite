@@ -90,7 +90,8 @@ async fn login(
     // lockout-DoS is refused cheaply rather than burning an Argon2 hash per
     // guess. A genuine success clears the tally (see below).
     let throttle_max = state.config.max_failed_logins_per_ip;
-    let throttle_window = StdDuration::from_secs(state.config.login_throttle_minutes.max(1) as u64 * 60);
+    let throttle_window =
+        StdDuration::from_secs(state.config.login_throttle_minutes.max(1) as u64 * 60);
     if state.login_throttle.is_throttled(ip, throttle_max) {
         crate::audit::record(
             &state.pool,

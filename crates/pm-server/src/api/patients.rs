@@ -80,7 +80,13 @@ async fn list(
     let limit = q.limit.unwrap_or(200).clamp(1, 1000) as usize;
 
     let restrict = visible_units(&user).map(|units| patients_with_stay_in(&snap, &units));
-    Ok(Json(collect_matches(&snap, now, &q, restrict.as_ref(), limit)))
+    Ok(Json(collect_matches(
+        &snap,
+        now,
+        &q,
+        restrict.as_ref(),
+        limit,
+    )))
 }
 
 /// The cross-unit patient lookup, for the flows that must reach someone who is

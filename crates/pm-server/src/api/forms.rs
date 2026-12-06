@@ -23,9 +23,9 @@ use serde_json::Value;
 use uuid::Uuid;
 
 use crate::auth::AuthUser;
-use pm_core::rules::Role;
 use crate::error::{ApiError, ApiResult};
 use crate::state::AppState;
+use pm_core::rules::Role;
 
 pub fn routes() -> Router<AppState> {
     Router::new()
@@ -33,7 +33,10 @@ pub fn routes() -> Router<AppState> {
         .route("/forms/templates/{id}", get(get_template))
         .route("/forms/templates", post(create_template))
         .route("/forms/templates/{id}/activate", post(activate_template))
-        .route("/forms/responses", get(list_responses).post(submit_response))
+        .route(
+            "/forms/responses",
+            get(list_responses).post(submit_response),
+        )
 }
 
 // ---------------------------------------------------------------------------
@@ -181,10 +184,14 @@ async fn create_template(
 ) -> ApiResult<Json<TemplateView>> {
     user.require(Role::Admin)?;
     if body.code.trim().is_empty() || body.title.trim().is_empty() {
-        return Err(ApiError::BadRequest("a template needs a code and a title".into()));
+        return Err(ApiError::BadRequest(
+            "a template needs a code and a title".into(),
+        ));
     }
     if !body.schema.is_object() {
-        return Err(ApiError::BadRequest("the schema must be a JSON object".into()));
+        return Err(ApiError::BadRequest(
+            "the schema must be a JSON object".into(),
+        ));
     }
 
     let mut tx = state.pool.begin().await?;
@@ -241,12 +248,11 @@ async fn activate_template(
         ));
     }
 
-    let tpl: Option<(String, Option<String>, String)> = sqlx::query_as(
-        "SELECT code, industry, status FROM form_templates WHERE id = $1",
-    )
-    .bind(id)
-    .fetch_optional(&state.pool)
-    .await?;
+    let tpl: Option<(String, Option<String>, String)> =
+        sqlx::query_as("SELECT code, industry, status FROM form_templates WHERE id = $1")
+            .bind(id)
+            .fetch_optional(&state.pool)
+            .await?;
     let (code, industry, status) = ApiError::required(tpl, "form template")?;
     if status != "draft" {
         return Err(ApiError::Conflict(format!(
@@ -316,12 +322,11 @@ async fn submit_response(
     if !body.answers.is_object() {
         return Err(ApiError::BadRequest("answers must be a JSON object".into()));
     }
-    let tpl: Option<(String, i32, Value, String)> = sqlx::query_as(
-        "SELECT code, version, schema, status FROM form_templates WHERE id = $1",
-    )
-    .bind(body.template_id)
-    .fetch_optional(&state.pool)
-    .await?;
+    let tpl: Option<(String, i32, Value, String)> =
+        sqlx::query_as("SELECT code, version, schema, status FROM form_templates WHERE id = $1")
+            .bind(body.template_id)
+            .fetch_optional(&state.pool)
+            .await?;
     let (code, version, schema, status) = ApiError::required(tpl, "form template")?;
     if status == "retired" {
         return Err(ApiError::Conflict(

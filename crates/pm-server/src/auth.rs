@@ -63,9 +63,8 @@ pub fn verify_password(password: &str, stored: &str) -> bool {
 pub fn dummy_verify(password: &str) {
     use std::sync::OnceLock;
     static HASH: OnceLock<String> = OnceLock::new();
-    let hash = HASH.get_or_init(|| {
-        hash_password("not-a-real-password-timing-equalizer").unwrap_or_default()
-    });
+    let hash = HASH
+        .get_or_init(|| hash_password("not-a-real-password-timing-equalizer").unwrap_or_default());
     if !hash.is_empty() {
         let _ = verify_password(password, hash);
     }
@@ -102,7 +101,10 @@ pub fn bearer_token(headers: &axum::http::HeaderMap) -> Option<&str> {
     headers
         .get(axum::http::header::AUTHORIZATION)
         .and_then(|v| v.to_str().ok())
-        .and_then(|h| h.strip_prefix("Bearer ").or_else(|| h.strip_prefix("bearer ")))
+        .and_then(|h| {
+            h.strip_prefix("Bearer ")
+                .or_else(|| h.strip_prefix("bearer "))
+        })
         .filter(|t| !t.is_empty())
 }
 
@@ -224,9 +226,8 @@ fn constant_eq(a: &str, b: &str) -> bool {
 /// `serve --http` run would make the browser silently discard the cookie and
 /// lock everybody out of the unencrypted dev path.
 pub fn session_cookie(raw: &str, ttl_seconds: i64, secure: bool) -> String {
-    let mut v = format!(
-        "{SESSION_COOKIE}={raw}; Path=/; HttpOnly; SameSite=Strict; Max-Age={ttl_seconds}"
-    );
+    let mut v =
+        format!("{SESSION_COOKIE}={raw}; Path=/; HttpOnly; SameSite=Strict; Max-Age={ttl_seconds}");
     if secure {
         v.push_str("; Secure");
     }
@@ -678,17 +679,33 @@ mod tests {
         };
         // Deny by default, for every non-admin role.
         assert!(!base.may_export());
-        assert!(!AuthUser { role: Role::UnitCoordinator, ..base.clone() }.may_export());
+        assert!(!AuthUser {
+            role: Role::UnitCoordinator,
+            ..base.clone()
+        }
+        .may_export());
         // A bed manager reads the whole hospital, which is not the same thing
         // as being allowed to carry it out.
-        assert!(!AuthUser { role: Role::BedManager, ..base.clone() }.may_export());
+        assert!(!AuthUser {
+            role: Role::BedManager,
+            ..base.clone()
+        }
+        .may_export());
 
         // Switch the flag on and the coordinator may export — the unit scope
         // still decides how much of it they get.
-        assert!(AuthUser { export_allowed: true, ..base.clone() }.may_export());
+        assert!(AuthUser {
+            export_allowed: true,
+            ..base.clone()
+        }
+        .may_export());
 
         // Admins hold it implicitly, with the column still false.
-        assert!(AuthUser { role: Role::Admin, ..base }.may_export());
+        assert!(AuthUser {
+            role: Role::Admin,
+            ..base
+        }
+        .may_export());
     }
 
     #[test]
@@ -761,7 +778,10 @@ mod tests {
         assert!(!constant_eq("", "a"));
         // Differing only in the last byte must still compare unequal — the case a
         // short-circuiting compare would get wrong in a way that leaks.
-        assert!(!constant_eq("aaaaaaaaaaaaaaaaaaaaaaax", "aaaaaaaaaaaaaaaaaaaaaaay"));
+        assert!(!constant_eq(
+            "aaaaaaaaaaaaaaaaaaaaaaax",
+            "aaaaaaaaaaaaaaaaaaaaaaay"
+        ));
     }
 
     #[test]
@@ -769,10 +789,7 @@ mod tests {
         let c = session_cookie("tok-1", 43200, true);
         assert!(c.starts_with("pm_session=tok-1; "), "{c}");
         assert!(c.contains("HttpOnly"), "script must not read it: {c}");
-        assert!(
-            c.contains("SameSite=Strict"),
-            "the primary CSRF layer: {c}"
-        );
+        assert!(c.contains("SameSite=Strict"), "the primary CSRF layer: {c}");
         assert!(c.contains("Path=/"), "{c}");
         assert!(c.contains("Max-Age=43200"), "{c}");
         assert!(c.contains("Secure"), "TLS run must set Secure: {c}");

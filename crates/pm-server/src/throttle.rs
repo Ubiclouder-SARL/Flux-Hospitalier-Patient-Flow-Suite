@@ -84,7 +84,10 @@ mod tests {
         let t = LoginThrottle::new();
         let ip: IpAddr = "10.0.0.5".parse().unwrap();
         for i in 0..5 {
-            assert!(!t.is_throttled(ip, 5), "must not throttle below the limit (attempt {i})");
+            assert!(
+                !t.is_throttled(ip, 5),
+                "must not throttle below the limit (attempt {i})"
+            );
             t.record_failure(ip, Duration::from_secs(600));
         }
         assert!(t.is_throttled(ip, 5), "five failures reach the limit");
@@ -99,7 +102,10 @@ mod tests {
         }
         assert!(t.is_throttled(ip, 5));
         t.record_success(ip);
-        assert!(!t.is_throttled(ip, 5), "a genuine login clears the strike count");
+        assert!(
+            !t.is_throttled(ip, 5),
+            "a genuine login clears the strike count"
+        );
     }
 
     #[test]
@@ -111,7 +117,10 @@ mod tests {
         for _ in 0..10 {
             t.record_failure(ip, Duration::ZERO);
         }
-        assert!(!t.is_throttled(ip, 5), "a decayed window must not accumulate");
+        assert!(
+            !t.is_throttled(ip, 5),
+            "a decayed window must not accumulate"
+        );
     }
 
     #[test]
@@ -121,6 +130,9 @@ mod tests {
         for _ in 0..100 {
             t.record_failure(ip, Duration::from_secs(600));
         }
-        assert!(!t.is_throttled(ip, 0), "max == 0 is the documented off switch");
+        assert!(
+            !t.is_throttled(ip, 0),
+            "max == 0 is the documented off switch"
+        );
     }
 }

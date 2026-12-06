@@ -88,7 +88,6 @@ pub fn security_headers(gtm: bool) -> Vec<(HeaderName, HeaderValue)> {
     ]
 }
 
-
 #[derive(Embed)]
 #[folder = "../../apps/ui/dist"]
 #[prefix = ""]
@@ -240,8 +239,14 @@ mod tests {
     #[test]
     fn csp_blocks_framing_and_foreign_origin_without_gtm() {
         let csp = csp(false);
-        assert!(csp.contains("frame-ancestors 'none'"), "must stop clickjacking");
-        assert!(csp.contains("default-src 'self'"), "default must be same-origin");
+        assert!(
+            csp.contains("frame-ancestors 'none'"),
+            "must stop clickjacking"
+        );
+        assert!(
+            csp.contains("default-src 'self'"),
+            "default must be same-origin"
+        );
         // The shipped default has no inline script or style anywhere, so the
         // policy must NOT widen to 'unsafe-inline' — that is the whole point of
         // the hardening (verified against the real built bundle in a browser).
@@ -249,31 +254,49 @@ mod tests {
             !csp.contains("'unsafe-inline'"),
             "no 'unsafe-inline' may be granted when GTM is unset: {csp}"
         );
-        assert!(csp.contains("script-src 'self'"), "scripts pinned to self: {csp}");
-        assert!(csp.contains("style-src 'self'"), "styles pinned to self: {csp}");
+        assert!(
+            csp.contains("script-src 'self'"),
+            "scripts pinned to self: {csp}"
+        );
+        assert!(
+            csp.contains("style-src 'self'"),
+            "styles pinned to self: {csp}"
+        );
         // No GTM configured: no third-party analytics origin may be allowed.
         assert!(
             !csp.contains("googletagmanager") && !csp.contains("google-analytics"),
             "no analytics origin may be granted when GTM is unset: {csp}"
         );
-        assert!(csp.contains("connect-src 'self'"), "exfil channel must be pinned: {csp}");
+        assert!(
+            csp.contains("connect-src 'self'"),
+            "exfil channel must be pinned: {csp}"
+        );
     }
 
     #[test]
     fn csp_allows_gtm_origins_only_when_configured() {
         let csp = csp(true);
-        assert!(csp.contains("https://www.googletagmanager.com"), "GTM script must load");
+        assert!(
+            csp.contains("https://www.googletagmanager.com"),
+            "GTM script must load"
+        );
         assert!(
             csp.contains("'unsafe-inline'"),
             "GTM injects inline scripts; script-src must allow it"
         );
         // Even with GTM on, styles stay pinned: GTM injects no inline style.
-        assert!(csp.contains("style-src 'self'"), "styles stay pinned with GTM on");
+        assert!(
+            csp.contains("style-src 'self'"),
+            "styles stay pinned with GTM on"
+        );
         assert!(
             !csp.contains("style-src 'self' 'unsafe-inline'"),
             "style-src must not widen for GTM: {csp}"
         );
-        assert!(csp.contains("frame-ancestors 'none'"), "framing stays blocked with GTM on");
+        assert!(
+            csp.contains("frame-ancestors 'none'"),
+            "framing stays blocked with GTM on"
+        );
     }
 
     #[test]

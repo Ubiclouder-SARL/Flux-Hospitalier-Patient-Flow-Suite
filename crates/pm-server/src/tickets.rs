@@ -140,7 +140,10 @@ mod tests {
         let (uid, _) = ids();
         // A zero-length TTL is already dead the moment it is minted.
         let raw = store.mint(uid, "h".into(), Duration::ZERO);
-        assert!(store.redeem(&raw).is_none(), "a dead ticket must not redeem");
+        assert!(
+            store.redeem(&raw).is_none(),
+            "a dead ticket must not redeem"
+        );
     }
 
     #[test]
@@ -172,12 +175,7 @@ mod tests {
         assert_eq!(raw.len(), 64);
         assert_ne!(raw, hash_token(&raw));
         assert!(
-            !store
-                .entries
-                .lock()
-                .unwrap()
-                .keys()
-                .any(|k| k == &raw),
+            !store.entries.lock().unwrap().keys().any(|k| k == &raw),
             "the raw ticket must never be the stored key"
         );
     }

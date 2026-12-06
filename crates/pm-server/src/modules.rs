@@ -423,12 +423,7 @@ static PLAN_BLANC: ModuleDef = ModuleDef {
             "users",
             Role::Viewer,
         ),
-        nav(
-            "/plan-blanc/triage",
-            "nav.pbTriage",
-            "alert",
-            Role::Viewer,
-        ),
+        nav("/plan-blanc/triage", "nav.pbTriage", "alert", Role::Viewer),
         nav(
             "/plan-blanc/supervision",
             "nav.pbSupervision",
@@ -447,12 +442,7 @@ static PLAN_BLANC: ModuleDef = ModuleDef {
             "check",
             Role::Viewer,
         ),
-        nav(
-            "/plan-blanc/fiches",
-            "nav.pbFiches",
-            "save",
-            Role::Viewer,
-        ),
+        nav("/plan-blanc/fiches", "nav.pbFiches", "save", Role::Viewer),
         nav(
             "/plan-blanc/journal",
             "nav.pbJournal",

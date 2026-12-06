@@ -39,10 +39,9 @@ pub struct UpdateStatus {
 
 /// The staged binary's path for this platform.
 pub fn staged_path(data_dir: &Path) -> PathBuf {
-    data_dir.join("update").join(format!(
-        "flux-hospitalier{}",
-        std::env::consts::EXE_SUFFIX
-    ))
+    data_dir
+        .join("update")
+        .join(format!("flux-hospitalier{}", std::env::consts::EXE_SUFFIX))
 }
 
 /// Inspect the update folder without changing anything.

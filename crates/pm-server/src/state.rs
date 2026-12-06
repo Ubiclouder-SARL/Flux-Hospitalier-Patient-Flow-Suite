@@ -27,12 +27,7 @@ pub struct AppState {
 }
 
 impl AppState {
-    pub fn new(
-        pool: PgPool,
-        config: Arc<Config>,
-        hub: Arc<Hub>,
-        serving_tls: bool,
-    ) -> Self {
+    pub fn new(pool: PgPool, config: Arc<Config>, hub: Arc<Hub>, serving_tls: bool) -> Self {
         Self {
             pool,
             config,

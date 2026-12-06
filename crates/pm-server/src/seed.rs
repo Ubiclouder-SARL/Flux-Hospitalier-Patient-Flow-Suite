@@ -886,9 +886,19 @@ async fn seed_form_templates(pool: &PgPool, report: &mut SeedReport) -> Result<(
     });
 
     let templates: [(&str, Option<&str>, &str, serde_json::Value); 3] = [
-        ("diagramme_soins", None, "Diagramme de soins (Braden)", braden),
+        (
+            "diagramme_soins",
+            None,
+            "Diagramme de soins (Braden)",
+            braden,
+        ),
         ("admission", None, "Fiche d'admission", admission_core),
-        ("admission", Some("autisme"), "Admission — fédération autisme", admission_autisme),
+        (
+            "admission",
+            Some("autisme"),
+            "Admission — fédération autisme",
+            admission_autisme,
+        ),
     ];
 
     for (code, industry, title, schema) in templates.iter() {
@@ -897,7 +907,10 @@ async fn seed_form_templates(pool: &PgPool, report: &mut SeedReport) -> Result<(
              VALUES ($1,$2,1,$3,$4,$5,'active')
              ON CONFLICT (id) DO NOTHING",
         )
-        .bind(id(&format!("formtpl:{code}:{}", industry.unwrap_or("core"))))
+        .bind(id(&format!(
+            "formtpl:{code}:{}",
+            industry.unwrap_or("core")
+        )))
         .bind(code)
         .bind(industry)
         .bind(title)
@@ -1451,7 +1464,13 @@ const CHECKLISTS: &[(&str, &str, &str, bool, i32)] = &[
         true,
         40,
     ),
-    ("discharge", "floors", "Sols lavés / Floors mopped", true, 50),
+    (
+        "discharge",
+        "floors",
+        "Sols lavés / Floors mopped",
+        true,
+        50,
+    ),
     (
         "discharge",
         "waste",
@@ -1480,7 +1499,13 @@ const CHECKLISTS: &[(&str, &str, &str, bool, i32)] = &[
         true,
         20,
     ),
-    ("scheduled", "floors", "Sols lavés / Floors mopped", true, 30),
+    (
+        "scheduled",
+        "floors",
+        "Sols lavés / Floors mopped",
+        true,
+        30,
+    ),
     ("scheduled", "ventilate", "Aération / Ventilated", false, 40),
     (
         "scheduled",

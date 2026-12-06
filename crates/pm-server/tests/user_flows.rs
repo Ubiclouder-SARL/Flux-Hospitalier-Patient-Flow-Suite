@@ -87,7 +87,9 @@ impl Drop for TestGuard {
 
 fn shutdown_server() {
     let Some(srv) = SERVER.get() else { return };
-    let Ok(mut slot) = srv.child.lock() else { return };
+    let Ok(mut slot) = srv.child.lock() else {
+        return;
+    };
     let Some(mut child) = slot.take() else { return };
 
     #[cfg(unix)]
@@ -241,22 +243,22 @@ async fn ensure_database_exists(url: &str) -> Result<(), String> {
     };
     let maint = format!("{}{}{}", &url[..at], "/postgres", query);
 
-    let mut conn = sqlx::postgres::PgConnection::connect(&maint).await.map_err(|e| {
-        let msg = e.to_string();
-        if is_unreachable(&msg) {
-            print_skip_notice(&msg);
-            format!("the database host is unreachable ({msg})")
-        } else {
-            format!("cannot reach the maintenance database: {msg}")
-        }
-    })?;
+    let mut conn = sqlx::postgres::PgConnection::connect(&maint)
+        .await
+        .map_err(|e| {
+            let msg = e.to_string();
+            if is_unreachable(&msg) {
+                print_skip_notice(&msg);
+                format!("the database host is unreachable ({msg})")
+            } else {
+                format!("cannot reach the maintenance database: {msg}")
+            }
+        })?;
     // The interpolated name is validated above to `[A-Za-z0-9_]+`; DDL cannot
     // be bound as a parameter, so the audit is asserted explicitly.
-    let _ = sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
-        "CREATE DATABASE \"{dbname}\""
-    )))
-    .execute(&mut conn)
-    .await;
+    let _ = sqlx::raw_sql(sqlx::AssertSqlSafe(format!("CREATE DATABASE \"{dbname}\"")))
+        .execute(&mut conn)
+        .await;
     sqlx::postgres::PgConnection::connect(url)
         .await
         .map_err(|e| format!("database `{dbname}` still unreachable: {e}"))?;
@@ -298,7 +300,9 @@ fn wait_for_health(base: &str, log_path: &std::path::Path) -> Result<(), String>
     if let Ok(mut f) = std::fs::File::open(log_path) {
         let _ = f.read_to_string(&mut log);
     }
-    Err(format!("server never answered /health within 90s. Log:\n{log}"))
+    Err(format!(
+        "server never answered /health within 90s. Log:\n{log}"
+    ))
 }
 
 // ---------------------------------------------------------------------------
@@ -375,7 +379,9 @@ impl Api {
             req = req.set(k, v);
         }
         let sent = match body {
-            Some(v) => req.set("content-type", "application/json").send_string(&v.to_string()),
+            Some(v) => req
+                .set("content-type", "application/json")
+                .send_string(&v.to_string()),
             None => req.send_string(""),
         };
         // A 4xx/5xx is an answer, not a transport failure: the scenarios assert
@@ -386,7 +392,11 @@ impl Api {
             Err(other) => panic!("HTTP {method} {url} failed: {other}"),
         };
         let content_type = resp.header("content-type").unwrap_or("").to_owned();
-        let set_cookie = resp.all("set-cookie").into_iter().map(str::to_owned).collect();
+        let set_cookie = resp
+            .all("set-cookie")
+            .into_iter()
+            .map(str::to_owned)
+            .collect();
         let mut raw = String::new();
         let _ = resp.into_reader().read_to_string(&mut raw);
         let body = serde_json::from_str(&raw).unwrap_or(Value::Null);
@@ -506,8 +516,7 @@ fn create_patient(api: &Api) -> Uuid {
         }),
     );
     assert_eq!(r.status, 200, "create patient failed: {}", r.raw);
-    Uuid::parse_str(r.json()["id"].as_str().expect("patient id"))
-        .expect("patient id is a uuid")
+    Uuid::parse_str(r.json()["id"].as_str().expect("patient id")).expect("patient id is a uuid")
 }
 
 /// Admit like the UI does: evaluate first, then feed whatever needs a human
@@ -537,7 +546,12 @@ fn admit(api: &Api, patient: Uuid, bed: Uuid) -> Uuid {
     );
     let ack: Vec<String> = ev.json()["needs_acknowledgement"]
         .as_array()
-        .map(|a| a.iter().filter_map(Value::as_str).map(str::to_owned).collect())
+        .map(|a| {
+            a.iter()
+                .filter_map(Value::as_str)
+                .map(str::to_owned)
+                .collect()
+        })
         .unwrap_or_default();
 
     let mut admit_body = base;
@@ -609,7 +623,12 @@ async fn coordinator_full_patient_journey() {
     assert_eq!(ev.status, 200, "move evaluate failed: {}", ev.raw);
     let ack: Vec<String> = ev.json()["needs_acknowledgement"]
         .as_array()
-        .map(|a| a.iter().filter_map(Value::as_str).map(str::to_owned).collect())
+        .map(|a| {
+            a.iter()
+                .filter_map(Value::as_str)
+                .map(str::to_owned)
+                .collect()
+        })
         .unwrap_or_default();
     move_body["acknowledge"] = json!(ack);
     let r = api.post(&format!("/api/stays/{stay}/move"), move_body);
@@ -694,7 +713,11 @@ async fn double_discharge_is_exactly_one_discharge() {
     let (bed, _, _) = free_beds(&db, "CAR", 1).await[0];
     let patient = create_patient(&api);
     let stay = admit(&api, patient, bed);
-    assert_eq!(api.post_empty(&format!("/api/stays/{stay}/activate")).status, 200);
+    assert_eq!(
+        api.post_empty(&format!("/api/stays/{stay}/activate"))
+            .status,
+        200
+    );
 
     // Both terminals had the stay open at the same version and both nurses
     // click now.
@@ -814,7 +837,10 @@ async fn hygiene_turnover_claim_check_signoff() {
     // The one who claimed it walks the checklist: every required item.
     let view = api.get(&format!("/api/hygiene/turnovers/{id}"));
     assert_eq!(view.status, 200);
-    let checks = view.json()["checks"].as_array().cloned().unwrap_or_default();
+    let checks = view.json()["checks"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default();
     assert!(!checks.is_empty(), "a turnover must carry its checklist");
     for c in &checks {
         if c["required"].as_bool().unwrap_or(false) && !c["checked"].as_bool().unwrap_or(false) {
@@ -833,7 +859,12 @@ async fn hygiene_turnover_claim_check_signoff() {
 
     let idu = Uuid::parse_str(&id).unwrap();
     assert_eq!(
-        text(&db, "SELECT state::text FROM hk_turnovers WHERE id = $1", &[idu]).await,
+        text(
+            &db,
+            "SELECT state::text FROM hk_turnovers WHERE id = $1",
+            &[idu]
+        )
+        .await,
         "cleaned"
     );
 
@@ -849,7 +880,12 @@ async fn hygiene_turnover_claim_check_signoff() {
     );
     assert_eq!(r.status, 200, "inspection failed: {}", r.raw);
     assert_eq!(
-        text(&db, "SELECT state::text FROM hk_turnovers WHERE id = $1", &[idu]).await,
+        text(
+            &db,
+            "SELECT state::text FROM hk_turnovers WHERE id = $1",
+            &[idu]
+        )
+        .await,
         "released"
     );
     let still_locked: i64 = sqlx::query_scalar(
@@ -928,21 +964,30 @@ async fn permission_doors_hold() {
             "sex": "male", "birth_date": "1990-01-01",
         }),
     );
-    assert_eq!(r.status, 403, "a viewer must not create patients: {}", r.raw);
+    assert_eq!(
+        r.status, 403,
+        "a viewer must not create patients: {}",
+        r.raw
+    );
 
     // Housekeeping is scoped to its own units (PED, GER by the shipped seed):
     // a CAR room is not theirs to claim.
     let cleaning = anon.login("cleaning", "menage-libre-2026");
-    let car_room: Uuid =
-        sqlx::query_scalar("SELECT r.id FROM rooms r JOIN units u ON u.id = r.unit_id WHERE u.code = 'CAR' LIMIT 1")
-            .fetch_one(&db)
-            .await
-            .unwrap();
+    let car_room: Uuid = sqlx::query_scalar(
+        "SELECT r.id FROM rooms r JOIN units u ON u.id = r.unit_id WHERE u.code = 'CAR' LIMIT 1",
+    )
+    .fetch_one(&db)
+    .await
+    .unwrap();
     let r = cleaning.post(
         "/api/hygiene/turnovers",
         json!({ "room_id": car_room, "kind": "standard" }),
     );
-    assert_eq!(r.status, 403, "PED/GER housekeeping must not touch CAR: {}", r.raw);
+    assert_eq!(
+        r.status, 403,
+        "PED/GER housekeeping must not touch CAR: {}",
+        r.raw
+    );
 
     // A coordinator placed outside their own ward: the placement rules refuse
     // the cross-unit admission (403 door, or a rule verdict that says no and
@@ -1031,10 +1076,7 @@ async fn permission_doors_hold() {
     // And the minted ticket is not usable as a bearer credential for the rest
     // of the API: it is scoped to the handshake and nothing else.
     assert_eq!(
-        admin
-            .with_token(&ticket)
-            .get("/api/auth/me")
-            .status,
+        admin.with_token(&ticket).get("/api/auth/me").status,
         401,
         "a handshake ticket must not authenticate ordinary API calls"
     );
@@ -1093,9 +1135,17 @@ async fn cookie_session_requires_the_csrf_echo_and_bearer_does_not() {
         .iter()
         .find(|c| c.starts_with("pm_session="))
         .cloned()
-        .unwrap_or_else(|| panic!("login must set the session cookie, got {:?}", login.set_cookie));
+        .unwrap_or_else(|| {
+            panic!(
+                "login must set the session cookie, got {:?}",
+                login.set_cookie
+            )
+        });
     // HttpOnly is the whole reason for the change: script cannot read it.
-    assert!(cookie.contains("HttpOnly"), "session cookie must be HttpOnly: {cookie}");
+    assert!(
+        cookie.contains("HttpOnly"),
+        "session cookie must be HttpOnly: {cookie}"
+    );
     // SameSite=Strict is the first CSRF layer — a cross-site request does not
     // carry this cookie at all.
     assert!(
@@ -1104,10 +1154,16 @@ async fn cookie_session_requires_the_csrf_echo_and_bearer_does_not() {
     );
     assert!(cookie.contains("Path=/"), "{cookie}");
     let lc = cookie.to_ascii_lowercase();
-    assert!(lc.contains("max-age=") && !lc.contains("max-age=0"), "{cookie}");
+    assert!(
+        lc.contains("max-age=") && !lc.contains("max-age=0"),
+        "{cookie}"
+    );
     // The harness runs plain HTTP, so `Secure` must be absent: setting it there
     // makes the browser discard the cookie and nothing works at all.
-    assert!(!cookie.contains("Secure"), "no Secure on an http run: {cookie}");
+    assert!(
+        !cookie.contains("Secure"),
+        "no Secure on an http run: {cookie}"
+    );
 
     let session_value = cookie
         .split(';')
@@ -1131,7 +1187,11 @@ async fn cookie_session_requires_the_csrf_echo_and_bearer_does_not() {
     // Reads ride on the cookie alone, and re-issue the csrf token so a lost
     // local copy is recoverable from the session itself.
     let me = by_cookie.get("/api/auth/me");
-    assert_eq!(me.status, 200, "a cookie must authenticate a read: {}", me.raw);
+    assert_eq!(
+        me.status, 200,
+        "a cookie must authenticate a read: {}",
+        me.raw
+    );
     assert_eq!(me.json()["username"].as_str(), Some("admin"));
     assert_eq!(
         me.json()["csrf_token"].as_str(),
@@ -1205,7 +1265,10 @@ async fn cookie_session_requires_the_csrf_echo_and_bearer_does_not() {
         .cloned()
         .unwrap_or_else(|| panic!("logout must clear the cookie, got {:?}", out.set_cookie));
     assert!(cleared.contains("Max-Age=0"), "{cleared}");
-    assert!(cleared.contains("Path=/") && cleared.contains("SameSite=Strict"), "{cleared}");
+    assert!(
+        cleared.contains("Path=/") && cleared.contains("SameSite=Strict"),
+        "{cleared}"
+    );
 
     // And the old cookie is dead: the session behind it is revoked.
     let after = by_cookie.get("/api/auth/me");
@@ -1236,7 +1299,8 @@ fn auth_hash(raw: &str) -> String {
 /// session — a control that exists only where it cannot be enforced.
 #[tokio::test]
 async fn export_requires_the_flag_and_stays_inside_the_units_you_were_given() {
-    if !db_configured_or_skip("export_requires_the_flag_and_stays_inside_the_units_you_were_given") {
+    if !db_configured_or_skip("export_requires_the_flag_and_stays_inside_the_units_you_were_given")
+    {
         return;
     }
     let _serial = lock();
@@ -1308,8 +1372,7 @@ async fn export_requires_the_flag_and_stays_inside_the_units_you_were_given() {
     // revoked account cannot keep riding on a cached copy.
     let scoped = coord.get("/api/export/patients");
     assert_eq!(
-        scoped.status,
-        200,
+        scoped.status, 200,
         "a granted coordinator must be able to export: {}",
         scoped.raw
     );
@@ -1329,8 +1392,7 @@ async fn export_requires_the_flag_and_stays_inside_the_units_you_were_given() {
     // not one of those three is the worst possible answer.
     let reach = coord.get(&format!("/api/export/patients?units={ped_unit}"));
     assert_eq!(
-        reach.status,
-        403,
+        reach.status, 403,
         "narrowing to a unit outside the caller's scope must be refused: {}",
         reach.raw
     );
@@ -1339,8 +1401,7 @@ async fn export_requires_the_flag_and_stays_inside_the_units_you_were_given() {
     // the outsider.
     let narrowed = coord.get(&format!("/api/export/patients?units={car_unit}"));
     assert_eq!(
-        narrowed.status,
-        200,
+        narrowed.status, 200,
         "narrowing inside the scope must work: {}",
         narrowed.raw
     );
@@ -1351,8 +1412,14 @@ async fn export_requires_the_flag_and_stays_inside_the_units_you_were_given() {
     // the scope, and not from a query that simply returns nothing.
     let whole = admin.get("/api/export/patients");
     assert_eq!(whole.status, 200, "admin export failed: {}", whole.raw);
-    assert!(whole.raw.contains(&inside_ref), "admin must see the CAR patient");
-    assert!(whole.raw.contains(&outside_ref), "admin must see the PED patient");
+    assert!(
+        whole.raw.contains(&inside_ref),
+        "admin must see the CAR patient"
+    );
+    assert!(
+        whole.raw.contains(&outside_ref),
+        "admin must see the PED patient"
+    );
 
     // --- a coordinator cannot grant it to themselves, or to anyone ---
     let selfgrant = coord.put(
@@ -1360,8 +1427,7 @@ async fn export_requires_the_flag_and_stays_inside_the_units_you_were_given() {
         json!({ "allowed": true }),
     );
     assert_eq!(
-        selfgrant.status,
-        403,
+        selfgrant.status, 403,
         "only an administrator may move this flag: {}",
         selfgrant.raw
     );
@@ -1391,8 +1457,7 @@ async fn export_requires_the_flag_and_stays_inside_the_units_you_were_given() {
         json!({ "allowed": false }),
     );
     assert_eq!(
-        on_admin.status,
-        400,
+        on_admin.status, 400,
         "the flag must refuse to pretend it restricted an administrator: {}",
         on_admin.raw
     );
@@ -1442,8 +1507,9 @@ fn create_patient_with_ref(api: &Api, reference: &str) -> Uuid {
 /// every call. The bounded surface is silent; the crossing surface is watched.
 #[tokio::test]
 async fn the_patient_directory_is_scoped_and_the_cross_unit_lookup_is_audited() {
-    if !db_configured_or_skip("the_patient_directory_is_scoped_and_the_cross_unit_lookup_is_audited")
-    {
+    if !db_configured_or_skip(
+        "the_patient_directory_is_scoped_and_the_cross_unit_lookup_is_audited",
+    ) {
         return;
     }
     let _serial = lock();
@@ -1497,13 +1563,20 @@ async fn the_patient_directory_is_scoped_and_the_cross_unit_lookup_is_audited() 
         "GET /api/patients?q= must NOT cross into another unit — that is /search's job"
     );
     assert!(
-        coord.get(&format!("/api/patients?q={car_ref}")).raw.contains(&car_ref),
+        coord
+            .get(&format!("/api/patients?q={car_ref}"))
+            .raw
+            .contains(&car_ref),
         "a query inside the scope still works"
     );
 
     // --- the audited lookup: it does cross units, on purpose ---
     let find_ped = coord.get(&format!("/api/patients/search?q={ped_ref}"));
-    assert_eq!(find_ped.status, 200, "cross-unit lookup failed: {}", find_ped.raw);
+    assert_eq!(
+        find_ped.status, 200,
+        "cross-unit lookup failed: {}",
+        find_ped.raw
+    );
     assert!(
         find_ped.raw.contains(&ped_ref),
         "search must find the out-of-unit patient"
@@ -1532,9 +1605,7 @@ async fn the_patient_directory_is_scoped_and_the_cross_unit_lookup_is_audited() 
     let all = admin.get("/api/patients");
     assert_eq!(all.status, 200);
     assert!(
-        all.raw.contains(&car_ref)
-            && all.raw.contains(&ped_ref)
-            && all.raw.contains(&fresh_ref),
+        all.raw.contains(&car_ref) && all.raw.contains(&ped_ref) && all.raw.contains(&fresh_ref),
         "an administrator browses everyone, including the patient with no stay"
     );
 
@@ -1646,8 +1717,12 @@ fn start_crisis(api: &Api) -> Uuid {
         json!({ "reason": "user-flow victim chain" }),
     );
     assert_eq!(r.status, 200, "activate failed: {}", r.raw);
-    Uuid::parse_str(r.json()["activation"]["id"].as_str().expect("activation id"))
-        .expect("activation uuid")
+    Uuid::parse_str(
+        r.json()["activation"]["id"]
+            .as_str()
+            .expect("activation id"),
+    )
+    .expect("activation uuid")
 }
 
 #[tokio::test]
@@ -1683,15 +1758,17 @@ async fn victim_chain_triage_routes_to_target_unit() {
     );
 
     let stay = Uuid::parse_str(t.json()["stay_id"].as_str().expect("stay_id")).expect("stay uuid");
-    let (bcp, act_id): (bool, Uuid) = sqlx::query_as(
-        "SELECT bcp, activation_id FROM stays WHERE id = $1",
-    )
-    .bind(stay)
-    .fetch_one(&db)
-    .await
-    .unwrap();
+    let (bcp, act_id): (bool, Uuid) =
+        sqlx::query_as("SELECT bcp, activation_id FROM stays WHERE id = $1")
+            .bind(stay)
+            .fetch_one(&db)
+            .await
+            .unwrap();
     assert!(bcp, "a crisis stay must carry the bcp flag");
-    assert_eq!(act_id, activation, "the stay must be owned by this activation");
+    assert_eq!(
+        act_id, activation,
+        "the stay must be owned by this activation"
+    );
 
     // 'none' is a decision: U2A creates no stay, but the victim is still traced.
     let victim2 = pb_patient(&db, "PB4-002").await;
@@ -1702,7 +1779,10 @@ async fn victim_chain_triage_routes_to_target_unit() {
     );
     assert_eq!(t2.status, 200, "U2A triage failed: {}", t2.raw);
     assert_eq!(t2.json()["status"], "not_taken");
-    assert!(t2.json()["stay_id"].is_null(), "'none' must not create a stay");
+    assert!(
+        t2.json()["stay_id"].is_null(),
+        "'none' must not create a stay"
+    );
 
     crisis.post(
         &format!("/api/plan-blanc/{activation}/lift"),
@@ -1739,9 +1819,15 @@ async fn victim_chain_deviation_raises_supervision_and_four_eyes() {
         }),
     );
     assert_eq!(t.status, 200, "override triage failed: {}", t.raw);
-    assert_eq!(t.json()["approval_state"], "pending", "an override must be flagged pending");
+    assert_eq!(
+        t.json()["approval_state"],
+        "pending",
+        "an override must be flagged pending"
+    );
     let req = Uuid::parse_str(
-        t.json()["supervision_request_id"].as_str().expect("supervision request id"),
+        t.json()["supervision_request_id"]
+            .as_str()
+            .expect("supervision request id"),
     )
     .expect("request uuid");
 
@@ -1750,14 +1836,21 @@ async fn victim_chain_deviation_raises_supervision_and_four_eyes() {
         &format!("/api/plan-blanc/{activation}/supervision/{req}/approve"),
         json!({ "note": "let me approve my own" }),
     );
-    assert_eq!(self_approve.status, 403, "four-eyes must block self-approval: {}", self_approve.raw);
+    assert_eq!(
+        self_approve.status, 403,
+        "four-eyes must block self-approval: {}",
+        self_approve.raw
+    );
 
     // A crisis_manager is not a supervision approver either.
     let wrong_role = crisis.post(
         &format!("/api/plan-blanc/{activation}/supervision/{req}/approve"),
         json!({}),
     );
-    assert_eq!(wrong_role.status, 403, "crisis_manager must not approve supervision");
+    assert_eq!(
+        wrong_role.status, 403,
+        "crisis_manager must not approve supervision"
+    );
 
     // The supervision cell clears it.
     let ok = supervisor.post(
@@ -1766,7 +1859,12 @@ async fn victim_chain_deviation_raises_supervision_and_four_eyes() {
     );
     assert_eq!(ok.status, 200, "supervision approve failed: {}", ok.raw);
 
-    let status = text(&db, "SELECT status FROM pb_supervision_requests WHERE id = $1", &[req]).await;
+    let status = text(
+        &db,
+        "SELECT status FROM pb_supervision_requests WHERE id = $1",
+        &[req],
+    )
+    .await;
     assert_eq!(status, "approved");
 
     crisis.post(
@@ -1796,7 +1894,10 @@ async fn recoupement_reconciles_identity_and_preserves_birth_name() {
         &[victim],
     )
     .await;
-    assert_eq!(birth_name_before, "PB4-004", "the pool seeds birth_name = the PB code");
+    assert_eq!(
+        birth_name_before, "PB4-004",
+        "the pool seeds birth_name = the PB code"
+    );
 
     // Propose the real identity.
     let prop = crisis.post(
@@ -1810,14 +1911,23 @@ async fn recoupement_reconciles_identity_and_preserves_birth_name() {
         }),
     );
     assert_eq!(prop.status, 200, "propose correction failed: {}", prop.raw);
-    let cid = Uuid::parse_str(prop.json()["correction_id"].as_str().expect("correction id")).unwrap();
+    let cid = Uuid::parse_str(
+        prop.json()["correction_id"]
+            .as_str()
+            .expect("correction id"),
+    )
+    .unwrap();
 
     // The proposer cannot approve their own proposal.
     let self_approve = crisis.post(
         &format!("/api/plan-blanc/{activation}/corrections/{cid}/approve"),
         json!({}),
     );
-    assert_eq!(self_approve.status, 403, "four-eyes must block self-approval: {}", self_approve.raw);
+    assert_eq!(
+        self_approve.status, 403,
+        "four-eyes must block self-approval: {}",
+        self_approve.raw
+    );
 
     // A supervision approver is not a recoupement officer.
     let supervisor = Api::anonymous(&srv.base).login("supervision", "supervision-libre-2026");
@@ -1825,7 +1935,10 @@ async fn recoupement_reconciles_identity_and_preserves_birth_name() {
         &format!("/api/plan-blanc/{activation}/corrections/{cid}/approve"),
         json!({}),
     );
-    assert_eq!(wrong_role.status, 403, "supervision_approver must not reconcile identity");
+    assert_eq!(
+        wrong_role.status, 403,
+        "supervision_approver must not reconcile identity"
+    );
 
     // The recoupement cell approves: the identity changes, the birth name stays.
     let ok = recoupeur.post(
@@ -1889,7 +2002,11 @@ async fn reconciliation_checklist_tracks_what_blocks_return_to_normal() {
     assert_eq!(rec.status, 200, "reconciliation failed: {}", rec.raw);
     assert_eq!(rec.json()["pending_supervision"], 1);
     assert_eq!(rec.json()["active_crisis_stays"], 1);
-    assert_eq!(rec.json()["ready"], false, "an open deviation blocks return to normal");
+    assert_eq!(
+        rec.json()["ready"],
+        false,
+        "an open deviation blocks return to normal"
+    );
 
     // Approving the deviation clears the supervision item (the stay still
     // stands, so `ready` is still false until the patient is discharged).
@@ -1900,8 +2017,16 @@ async fn reconciliation_checklist_tracks_what_blocks_return_to_normal() {
     assert_eq!(ok.status, 200, "approve failed: {}", ok.raw);
 
     let rec2 = crisis.get(&format!("/api/plan-blanc/{activation}/reconciliation"));
-    assert_eq!(rec2.json()["pending_supervision"], 0, "the deviation is now cleared");
-    assert_eq!(rec2.json()["active_crisis_stays"], 1, "the stay still occupies a bed");
+    assert_eq!(
+        rec2.json()["pending_supervision"],
+        0,
+        "the deviation is now cleared"
+    );
+    assert_eq!(
+        rec2.json()["active_crisis_stays"],
+        1,
+        "the stay still occupies a bed"
+    );
 
     crisis.post(
         &format!("/api/plan-blanc/{activation}/lift"),
@@ -1926,9 +2051,11 @@ async fn form_engine_scores_a_braden_fiche_and_freezes_during_crisis() {
     let list = admin.get("/api/forms/templates?code=diagramme_soins");
     assert_eq!(list.status, 200, "list templates failed: {}", list.raw);
     let bradens = list.json().as_array().cloned().unwrap_or_default();
-    assert!(!bradens.is_empty(), "the Braden template should be seeded active");
-    let braden_id =
-        Uuid::parse_str(bradens[0]["id"].as_str().unwrap()).unwrap();
+    assert!(
+        !bradens.is_empty(),
+        "the Braden template should be seeded active"
+    );
+    let braden_id = Uuid::parse_str(bradens[0]["id"].as_str().unwrap()).unwrap();
 
     // A patient to attach the fiche to.
     let patient = create_patient(&admin);
@@ -1958,7 +2085,10 @@ async fn form_engine_scores_a_braden_fiche_and_freezes_during_crisis() {
     .fetch_one(&db)
     .await
     .unwrap();
-    assert!(snap_has_schema, "the response must snapshot the template schema");
+    assert!(
+        snap_has_schema,
+        "the response must snapshot the template schema"
+    );
 
     // During a live crisis, activating a new template version is refused.
     let activation = start_crisis(&crisis);
@@ -1977,7 +2107,11 @@ async fn form_engine_scores_a_braden_fiche_and_freezes_during_crisis() {
         &format!("/api/forms/templates/{draft_id}/activate"),
         json!({}),
     );
-    assert_eq!(frozen.status, 409, "activation must be frozen during a crisis: {}", frozen.raw);
+    assert_eq!(
+        frozen.status, 409,
+        "activation must be frozen during a crisis: {}",
+        frozen.raw
+    );
 
     crisis.post(
         &format!("/api/plan-blanc/{activation}/lift"),

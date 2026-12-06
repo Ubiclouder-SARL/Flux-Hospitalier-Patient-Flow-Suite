@@ -48,7 +48,10 @@ pub fn routes() -> Router<AppState> {
         .route("/{id}/supervision", get(list_supervision))
         .route("/{id}/supervision/{rid}/approve", post(approve_supervision))
         .route("/{id}/supervision/{rid}/refuse", post(refuse_supervision))
-        .route("/{id}/corrections", get(list_corrections).post(propose_correction))
+        .route(
+            "/{id}/corrections",
+            get(list_corrections).post(propose_correction),
+        )
         .route("/{id}/corrections/{cid}/approve", post(approve_correction))
         .route("/{id}/corrections/{cid}/refuse", post(refuse_correction))
         .route("/{id}/reconciliation", get(reconciliation))
@@ -169,10 +172,11 @@ fn require_recoupement(user: &AuthUser) -> ApiResult<()> {
 /// The activation must exist and be the live one. A triage written against a
 /// lifted crisis is a record with no surge to belong to.
 async fn active_activation(pool: &sqlx::PgPool, id: Uuid) -> ApiResult<()> {
-    let status: Option<String> = sqlx::query_scalar("SELECT status FROM pb_activations WHERE id = $1")
-        .bind(id)
-        .fetch_optional(pool)
-        .await?;
+    let status: Option<String> =
+        sqlx::query_scalar("SELECT status FROM pb_activations WHERE id = $1")
+            .bind(id)
+            .fetch_optional(pool)
+            .await?;
     match status.as_deref() {
         Some("active") => Ok(()),
         Some(other) => Err(ApiError::Conflict(format!(
@@ -299,7 +303,9 @@ async fn triage(
         .transpose()?;
     if let Some(e) = &end {
         if *e <= start {
-            return Err(ApiError::BadRequest("planned_end must be after planned_start".into()));
+            return Err(ApiError::BadRequest(
+                "planned_end must be after planned_start".into(),
+            ));
         }
     }
     let window = TimeRange::new(start, end);
@@ -803,7 +809,9 @@ async fn propose_correction(
     }
     if let Some(s) = &body.sex {
         if !["female", "male", "other"].contains(&s.as_str()) {
-            return Err(ApiError::BadRequest("sex must be female, male or other".into()));
+            return Err(ApiError::BadRequest(
+                "sex must be female, male or other".into(),
+            ));
         }
     }
     let birth = body
@@ -854,7 +862,9 @@ async fn propose_correction(
         serde_json::json!({ "patient": body.patient_id, "note": body.note }),
     )
     .await;
-    Ok(Json(serde_json::json!({ "correction_id": cid, "status": "pending" })))
+    Ok(Json(
+        serde_json::json!({ "correction_id": cid, "status": "pending" }),
+    ))
 }
 
 /// Approve a correction: this is the moment the patient's identity changes.
@@ -956,7 +966,9 @@ async fn approve_correction(
         crate::modules::topics::PATIENT_CHANGED,
         serde_json::json!({ "patient_id": patient_id }),
     ));
-    Ok(Json(serde_json::json!({ "status": "approved", "patient_id": patient_id })))
+    Ok(Json(
+        serde_json::json!({ "status": "approved", "patient_id": patient_id }),
+    ))
 }
 
 async fn refuse_correction(
