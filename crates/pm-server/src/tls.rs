@@ -393,8 +393,10 @@ pub fn chain_pem(material: &TlsMaterial) -> String {
 
 /// The rustls server config for this material: leaf **and** CA on the wire.
 ///
-/// Split out from [`server_config`] so a test can drive a real handshake against
-/// exactly what the server will present, without axum in the way.
+/// Handed to the acceptor in `sniff.rs` as an `Arc<ServerConfig>` rather than
+/// wrapped in a `RustlsConfig`, because that acceptor decides per connection
+/// whether to run a TLS handshake at all — and it needs the raw config to do
+/// the handshake itself.
 pub fn rustls_server_config(
     material: &TlsMaterial,
 ) -> Result<Arc<rustls::ServerConfig>, Box<dyn std::error::Error>> {
@@ -413,15 +415,6 @@ pub fn rustls_server_config(
     cfg.alpn_protocols = vec![b"h2".to_vec(), b"http/1.1".to_vec()];
 
     Ok(Arc::new(cfg))
-}
-
-/// Build a rustls server config from the material, for axum-server.
-pub fn server_config(
-    material: &TlsMaterial,
-) -> Result<axum_server::tls_rustls::RustlsConfig, Box<dyn std::error::Error>> {
-    Ok(axum_server::tls_rustls::RustlsConfig::from_config(
-        rustls_server_config(material)?,
-    ))
 }
 
 #[cfg(test)]

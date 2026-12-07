@@ -37,6 +37,7 @@ distance non authentifiée, **90 jours** autrement. Publication conjointe sur de
 | Jeu de données `users` | Réservé admin, **sans `password_hash` ni `failed_logins`** |
 | Import CSV | Dry-run par défaut, tout-ou-rien, rapport ligne par ligne. L'import opérationnel (verrous, réservations, commandes de repas) n'existe **pas** en CSV |
 | TLS | HTTPS par défaut, autorité interne générée localement (`rcgen` + `rustls`). Le serveur présente **la feuille et la CA** ; le certificat couvre `localhost`, `127.0.0.1` et `::1` en plus des noms fournis ; `ca.pem` est réconcilié à chaque démarrage avec la CA qui signe réellement, et **n'est réécrit que si son identité (nom + clé) a changé** |
+| Requête en clair sur le port TLS | Elle reçoit une **307 vers l'URL `https`** du même hôte plutôt qu'une alerte TLS brute (celle que Docker Desktop affiche quand son lien `http://` envoie du HTTP en clair sur le port chiffré). Le `Host` demandé n'est reporté dans `Location` **que s'il figure au certificat** ; sinon repli sur `localhost`, pour que le redirectionne puisse pas devenir une redirection ouverte |
 | Télémétrie | Aucune par défaut. Le chargement d'un tiers (Google Tag Manager) est opt-in, par `gtm_id` ; il élargit alors `script-src`, `img-src`, `connect-src` et `frame-src`, jamais `style-src` |
 
 Le détail, finding par finding, est dans

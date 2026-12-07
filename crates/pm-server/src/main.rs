@@ -14,6 +14,7 @@ mod loader;
 mod modules;
 mod patterns;
 mod seed;
+mod sniff;
 mod state;
 mod throttle;
 mod tickets;
@@ -424,7 +425,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 }
                 let paths = tls::TlsPaths::new(&config.data_dir);
                 let material = tls::ensure_server_cert(&paths, &subjects)?;
-                let tls_config = tls::server_config(&material)?;
+                let server_cfg = tls::rustls_server_config(&material)?;
 
                 eprintln!();
                 eprintln!("  Flux Hospitalier {version}", version = pm_core::VERSION);
@@ -435,6 +436,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 );
                 eprintln!("  certificate  : {}", subjects.join(", "));
                 eprintln!("  trust once   : {}", paths.ca_cert.display());
+                eprintln!("  plain http   : redirected to https on this port");
                 eprintln!();
 
                 let handle = axum_server::Handle::new();
@@ -444,7 +446,18 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                     shutdown.graceful_shutdown(None);
                 });
 
-                axum_server::bind_rustls(addr, tls_config)
+                // One port, both protocols. A plaintext request here used to
+                // get a TLS alert record, which a browser paints as garbage and
+                // which reads like a crash to whoever typed the address. The
+                // acceptor looks at the first byte and redirects plaintext onto
+                // the https URL of the same host instead.
+                let acceptor = sniff::SniffAcceptor::new(
+                    server_cfg,
+                    std::sync::Arc::new(sniff::Redirect::new(subjects.clone())),
+                );
+
+                axum_server::bind(addr)
+                    .acceptor(acceptor)
                     .handle(handle)
                     .serve(app.into_make_service_with_connect_info::<SocketAddr>())
                     .await?;

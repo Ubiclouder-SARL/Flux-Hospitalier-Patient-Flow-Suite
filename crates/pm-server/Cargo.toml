@@ -18,8 +18,13 @@ serde_json.workspace = true
 thiserror.workspace = true
 
 axum = { version = "0.8", features = ["ws", "macros", "multipart"] }
-tokio = { version = "1", features = ["rt-multi-thread", "macros", "signal", "fs", "process", "time", "sync"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "signal", "fs", "process", "time", "sync", "net"] }
 tower-http = { version = "0.7", features = ["trace", "cors", "set-header"] }
+tower-service = "0.3"
+pin-project-lite = "0.2"
+# Named directly because the acceptor in sniff.rs dispatches on the request
+# body type axum-server hands over, which is hyper's, not axum's.
+hyper = "1"
 sqlx = { version = "0.9", default-features = false, features = ["runtime-tokio", "postgres", "chrono", "uuid", "json", "migrate", "derive"] }
 
 argon2 = { version = "0.6", features = ["password-hash", "rand_core", "getrandom"] }
@@ -38,6 +43,7 @@ futures-util = "0.3"
 # Deployment: internal CA, TLS serving, cert handling.
 rcgen = "0.13"
 axum-server = { version = "0.7", features = ["tls-rustls-no-provider"] }
+tokio-rustls = { version = "0.26", default-features = false, features = ["logging", "tls12", "ring"] }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12", "logging"] }
 rustls-pemfile = "2"
 time = { version = "0.3", features = ["std"] }
