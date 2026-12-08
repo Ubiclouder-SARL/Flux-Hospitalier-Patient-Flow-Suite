@@ -36,12 +36,26 @@ export function LoginPage({ onSignedIn }: Props) {
       const boot = await api.bootstrap();
       onSignedIn(res.user, boot);
     } catch (err) {
+      // Each of these means something different and the person at the terminal
+      // has to be able to tell them apart. Reporting everything as a bad
+      // password sends someone whose password is fine — a throttled address, a
+      // server that is down, a cable unplugged — off to reset a credential they
+      // never got wrong, which is how a five-second problem turns into an hour.
       setError(
         err instanceof ApiError
           ? err.code === 'locked'
             ? t('auth.locked')
-            : t('auth.badCredentials')
-          : String(err),
+            : err.code === 'too_many_logins'
+              ? t('auth.throttled')
+              : err.status >= 500
+                ? t('auth.serverError')
+                : t('auth.badCredentials')
+          : // fetch rejects with a TypeError when the request never made it:
+            // no route, refused, offline, blocked. Nothing was answered, so
+            // nothing was rejected — the credentials were never looked at.
+            err instanceof TypeError
+            ? t('auth.unreachable')
+            : String(err),
       );
       setCsrf(null);
     } finally {

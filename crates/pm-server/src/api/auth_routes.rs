@@ -131,6 +131,24 @@ async fn login(
         // text.
         auth::dummy_verify(&req.password);
         state.login_throttle.record_failure(ip, throttle_window);
+        // Recorded the way a wrong password is, because at the terminal the two
+        // are indistinguishable: a mistyped name earns this same 401, and an
+        // operator asking "why can't they get in" is left with nothing at all
+        // when the only answer we keep is silence. The tally above bounds how
+        // many rows anyone can cause, and the name is truncated because it is
+        // unauthenticated input — the log is not somewhere to store a payload.
+        crate::audit::record(
+            &state.pool,
+            None,
+            "login.failed",
+            "user",
+            None,
+            serde_json::json!({
+                "username": username.chars().take(64).collect::<String>(),
+                "reason": "unknown_user",
+            }),
+        )
+        .await;
         return Err(ApiError::Unauthorized(
             "invalid username or password".into(),
         ));
@@ -148,6 +166,18 @@ async fn login(
         // exists or hand out the exact unlock time as a lockout oracle. Still a
         // failed attempt from this source, so it counts toward the IP tally.
         state.login_throttle.record_failure(ip, throttle_window);
+        // Same reasoning as above: the response stays generic, the record is
+        // ours alone, and without it a locked account that keeps being retried
+        // looks identical to an account nobody ever tried.
+        crate::audit::record(
+            &state.pool,
+            None,
+            "login.failed",
+            "user",
+            Some(user.id),
+            serde_json::json!({ "username": username, "reason": "locked" }),
+        )
+        .await;
         return Err(ApiError::Unauthorized(
             "invalid username or password".into(),
         ));
