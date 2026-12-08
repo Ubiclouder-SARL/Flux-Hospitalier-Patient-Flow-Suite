@@ -99,10 +99,12 @@ pub struct Redirect {
     /// always on the certificate, so this always resolves and is always
     /// trusted.
     fallback: String,
+    /// The port this server actually listens on.
+    port: u16,
 }
 
 impl Redirect {
-    pub fn new(allowed: Vec<String>) -> Self {
+    pub fn new(allowed: Vec<String>, port: u16) -> Self {
         let fallback = allowed
             .iter()
             .find(|s| *s == "localhost")
@@ -112,15 +114,25 @@ impl Redirect {
         Self {
             allowed: allowed.into(),
             fallback,
+            port,
         }
     }
 
     /// Builds the `Location` value. `host` comes off the request and is only
-    /// used if it is one of ours.
+    /// used if it is one of ours; its port is ignored either way, because the
+    /// port we serve on is a fact about us and not something the client gets
+    /// to assert.
     fn location(&self, host: Option<&str>, path: &str, query: Option<&str>) -> String {
-        let authority = match host {
-            Some(h) if self.is_allowed(h) => h.to_string(),
+        let name = match host {
+            Some(h) if self.is_allowed(h) => strip_port(h),
             _ => self.fallback.clone(),
+        };
+        // 443 is what https already means; any other port has to be spelled
+        // out or the browser goes looking on a port nobody listens on.
+        let authority = if self.port == 443 {
+            name
+        } else {
+            format!("{name}:{}", self.port)
         };
         match query {
             Some(q) => format!("https://{authority}{path}?{q}"),
@@ -348,17 +360,20 @@ mod tests {
     use super::*;
 
     fn policy() -> Redirect {
-        Redirect::new(vec![
-            "localhost".into(),
-            "UBIVICTUS".into(),
-            "127.0.0.1".into(),
-            "::1".into(),
-            "192.168.1.87".into(),
-        ])
+        Redirect::new(
+            vec![
+                "localhost".into(),
+                "UBIVICTUS".into(),
+                "127.0.0.1".into(),
+                "::1".into(),
+                "192.168.1.87".into(),
+            ],
+            8443,
+        )
     }
 
     #[test]
-    fn a_known_host_is_echoed_with_its_port() {
+    fn a_known_host_is_echoed() {
         let p = policy();
         assert_eq!(
             p.location(Some("localhost:8443"), "/cockpit", None),
@@ -371,24 +386,46 @@ mod tests {
     }
 
     #[test]
+    fn the_listening_port_wins_over_the_claimed_one() {
+        // A Host header that omits the port, or names someone else's, must not
+        // send the client to 443 or to the port it invented. We serve on 8443;
+        // that is a fact about us, not a client assertion.
+        let p = policy();
+        assert_eq!(
+            p.location(Some("ubivictus"), "/", None),
+            "https://ubivictus:8443/"
+        );
+        assert_eq!(
+            p.location(Some("localhost:9999"), "/x", None),
+            "https://localhost:8443/x"
+        );
+        // And on 443 the port is simply not written out.
+        let p443 = Redirect::new(vec!["localhost".into()], 443);
+        assert_eq!(
+            p443.location(Some("localhost"), "/", None),
+            "https://localhost/"
+        );
+    }
+
+    #[test]
     fn an_unknown_host_is_never_echoed() {
         // The whole point: a Host header we did not issue must not end up in
         // Location, or the redirect becomes an open redirect.
         let p = policy();
         assert_eq!(
             p.location(Some("evil.example.com"), "/admin", None),
-            "https://localhost/admin"
+            "https://localhost:8443/admin"
         );
         assert_eq!(
             p.location(Some("localhost.evil.example.com"), "/", None),
-            "https://localhost/"
+            "https://localhost:8443/"
         );
     }
 
     #[test]
     fn a_missing_host_falls_back_to_loopback() {
         let p = policy();
-        assert_eq!(p.location(None, "/x", None), "https://localhost/x");
+        assert_eq!(p.location(None, "/x", None), "https://localhost:8443/x");
     }
 
     #[test]
@@ -411,12 +448,12 @@ mod tests {
         );
         assert_eq!(
             p.location(Some("LOCALHOST"), "/x", None),
-            "https://LOCALHOST/x"
+            "https://LOCALHOST:8443/x"
         );
         // Still not a licence to echo something merely similar in case.
         assert_eq!(
             p.location(Some("ubivictusX"), "/", None),
-            "https://localhost/"
+            "https://localhost:8443/"
         );
     }
 

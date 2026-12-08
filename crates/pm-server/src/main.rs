@@ -453,7 +453,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 // the https URL of the same host instead.
                 let acceptor = sniff::SniffAcceptor::new(
                     server_cfg,
-                    std::sync::Arc::new(sniff::Redirect::new(subjects.clone())),
+                    std::sync::Arc::new(sniff::Redirect::new(subjects.clone(), addr.port())),
                 );
 
                 axum_server::bind(addr)
