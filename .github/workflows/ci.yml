@@ -14,7 +14,28 @@ jobs:
     name: Rust — tests
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
+
+      # The server embeds the UI at compile time (`rust_embed` reads
+      # apps/ui/dist from web.rs), and that folder is a build product, not a
+      # tracked file. On a fresh checkout it does not exist, the derive panics
+      # with `folder '../../apps/ui/dist' does not exist`, and cargo reports
+      # that as exit 101 — which is what this job was failing on, before any
+      # test had run. rust-embed offers `allow_missing` to silence this, and it
+      # is deliberately not used: that panic is the only thing standing between
+      # a packaging run and a binary that serves no interface at all. So the
+      # folder is produced here rather than the guard turned off. The ui job
+      # builds the same tree for typechecking; keeping the two independent means
+      # a Rust failure still reports without waiting on npm.
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: apps/ui/package-lock.json
+
+      - name: Build the UI the server embeds
+        run: npm ci && npx vite build
+        working-directory: apps/ui
 
       - uses: dtolnay/rust-toolchain@stable
         with:
@@ -25,7 +46,11 @@ jobs:
       - name: Build
         run: cargo build --workspace
 
-      - name: Tests (200)
+      # The count is deliberately not written here: it has drifted before, and a
+      # job titled with a number nobody re-counts is worse than one with no number.
+      # The user-flow tests skip to a pass when PM_TEST_DATABASE_URL is absent,
+      # which CI has no Postgres for, so this job covers the unit and wire tests.
+      - name: Tests
         run: cargo test --workspace
 
       # Gating: the tree was reformatted with `cargo fmt --all` in a dedicated
@@ -44,9 +69,9 @@ jobs:
       run:
         working-directory: apps/ui
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
           node-version: 22
           cache: npm
@@ -65,9 +90,9 @@ jobs:
     name: i18n — coverage gate
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
           node-version: 22
           cache: npm
@@ -89,7 +114,7 @@ jobs:
     name: Third-party licenses
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - uses: dtolnay/rust-toolchain@stable
 
@@ -110,7 +135,7 @@ jobs:
       - name: Fail on unavoidable copyleft dependency
         run: sh scripts/license-check.sh < third-party-licenses.tsv
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: third-party-licenses
           path: |
