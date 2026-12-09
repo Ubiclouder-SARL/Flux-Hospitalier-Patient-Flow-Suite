@@ -205,7 +205,16 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 }
                 CaAction::TrustScript { out } => {
                     let dest = out.unwrap_or_else(|| config.data_dir.join("install-trust.ps1"));
-                    write_trust_script(&paths, &dest)?;
+                    // The listening port goes into the script so that the hint it
+                    // prints when the certificate is missing is a URL someone can
+                    // actually open, rather than a path they cannot reach.
+                    let port = config
+                        .bind_addr
+                        .rsplit(':')
+                        .next()
+                        .and_then(|p| p.parse::<u16>().ok())
+                        .unwrap_or(8443);
+                    write_trust_script(&paths, port, &dest)?;
                     println!("trust script written to {}", dest.display());
                     Ok(())
                 }
@@ -646,8 +655,20 @@ fn confirm(prompt: &str) -> bool {
 /// trusting that is precisely what makes a browser report
 /// `SEC_ERROR_BAD_SIGNATURE`. A name-only check would also report a false
 /// "already trusted" and skip the import the machine actually needed.
+///
+/// Scope, stated because it is where operators stall: the Windows store covers
+/// Edge, Chrome and the Windows tools. Firefox keeps its own NSS store, so this
+/// script cannot reach it and no browser restart makes Firefox read what was
+/// written here — hence the two Firefox steps printed at the end, and the anchor
+/// offered at `GET /ca.pem` for a machine with nothing else to work from.
+///
+/// The certificate is looked up next to the script first because that is how it
+/// reaches a ward PC: the two files are copied together, and the generated path
+/// belongs to the server — a container path, in this stack, which resolves to
+/// nothing on Windows at all.
 fn write_trust_script(
     paths: &tls::TlsPaths,
+    port: u16,
     dest: &std::path::Path,
 ) -> Result<(), Box<dyn std::error::Error>> {
     let ca_path = paths.ca_cert.display().to_string();
@@ -655,11 +676,24 @@ fn write_trust_script(
         r#"# Installs the Flux Hospitalier internal CA into the current user's trust store.
 # Run once per client machine. No administrator rights required.
 $ErrorActionPreference = 'Stop'
-$ca = '{ca_path}'
-if (-not (Test-Path $ca)) {{ Write-Error "CA certificate not found at $ca"; exit 1 }}
+# Where the certificate is, in the order a client machine really has it: copied
+# next to this script, then the path it was generated from. That second one is a
+# server path — inside a container it is not even a Windows path — so a script
+# that only knew it would fail on every ward PC it was copied to.
+$candidates = @((Join-Path $PSScriptRoot 'ca.pem'), '{ca_path}')
+$ca = $candidates | Where-Object {{ Test-Path $_ }} | Select-Object -First 1
+if (-not $ca) {{
+    Write-Error "ca.pem is not next to this script. Fetch it from https://<server-address>:{port}/ca.pem on a machine that already trusts the server, copy it next to this script, then run it again."
+    exit 1
+}}
 
 $store = 'Cert:\CurrentUser\Root'
-$want = (New-Object Security.Cryptography.X509Certificates.X509Certificate2 $ca).Thumbprint
+$cert = New-Object Security.Cryptography.X509Certificates.X509Certificate2 $ca
+$want = $cert.Thumbprint
+# Firefox reports the SHA-256 fingerprint when a certificate is imported, so it
+# is printed here: the operator can compare it against what the browser shows and
+# know they are holding the right file, rather than a same-named one.
+$sha256 = (([regex]::Matches($cert.GetCertHashString('SHA256'), '..') | ForEach-Object {{ $_.Value }}) -join ':')
 
 # Any internal CA this machine trusts, under today's name or the pre-rename one,
 # that is not *this* certificate, cannot verify this server. It comes out.
@@ -679,7 +713,18 @@ if (@(Get-ChildItem $store | Where-Object {{ $_.Thumbprint -eq $want }}).Count -
     Import-Certificate -FilePath $ca -CertStoreLocation $store | Out-Null
     Write-Host "Installed Flux Hospitalier Internal CA (thumbprint $want) into $store."
 }}
-Write-Host "Restart your browser for the change to take effect."
+Write-Host ""
+Write-Host "Windows trust installed: Edge, Chrome and Windows tools pick it up after a restart."
+Write-Host ""
+Write-Host "Firefox is NOT covered by that store, and no restart changes that: Firefox keeps"
+Write-Host "its own trust database and does not read the Windows one. Do one of these:"
+Write-Host "  1. about:preferences#privacy -> Certificates -> View Certificates ->"
+Write-Host "     Authorities -> Import -> $ca -> trust it to identify websites."
+Write-Host "  2. Or about:config -> security.enterprise_roots.enabled -> true, which makes"
+Write-Host "     Firefox read the store this script just wrote."
+Write-Host "Either way, the fingerprint Firefox shows must read SHA-256 $sha256."
+Write-Host "Skip both and Firefox refuses the connection, which sends nothing at all to the"
+Write-Host "server: on the ward that looks exactly like a login that does not work."
 "#
     );
     if let Some(parent) = dest.parent() {

@@ -89,7 +89,9 @@ le port **5433**, conforme à l'URL par défaut `postgres://pm:pm-dev@localhost:
 | `version` | affiche la version |
 
 Le certificat et l'autorité interne sont générés au premier `serve`. Pour que les postes clients
-n'aient pas d'avertissement : `ca trust-script`, puis exécuter le script sur chaque poste.
+n'aient pas d'avertissement : `ca trust-script`, puis exécuter le script sur chaque poste en l'ayant
+copié **avec `ca.pem` dans le même dossier** — sans le fichier à côté de lui, le script indique l'URL
+`https://<serveur>/ca.pem` où le prendre.
 `--host` sert quand le serveur est atteint par un nom ou une IP autre que `localhost`, `127.0.0.1`
 ou `::1` : ces trois-là sont toujours couverts par le certificat.
 
