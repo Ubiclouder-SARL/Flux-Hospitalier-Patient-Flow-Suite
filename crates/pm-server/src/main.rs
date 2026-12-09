@@ -362,7 +362,28 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 );
             }
 
-            let state = AppState::new(
+            // The transport is settled before the app is assembled, because the
+            // app is what hands a client the certificate it has to trust. A
+            // browser that rejects the anchor cannot load a page explaining how
+            // to fix that — Firefox keeps its own trust store and does not read
+            // the one Windows already has — so the anchor has to be reachable
+            // over TLS, from the one name that already works.
+            let use_tls = config.tls && !plain_http;
+            let local = local_address();
+            let tls_paths = tls::TlsPaths::new(&config.data_dir);
+            let mut subjects = Vec::new();
+            let mut tls_material = None;
+            if use_tls {
+                subjects = tls::default_subjects(&hosts);
+                // Include the LAN address we will actually be reached on, so a
+                // client that types the IP does not hit a name mismatch.
+                if !subjects.iter().any(|s| s == &local) {
+                    subjects.push(local.clone());
+                }
+                tls_material = Some(tls::ensure_server_cert(&tls_paths, &subjects)?);
+            }
+
+            let mut state = AppState::new(
                 pool,
                 Arc::new(config.clone()),
                 Arc::new(ws::Hub::new()),
@@ -370,8 +391,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 // actually running, not the config default: `serve --http` sets
                 // `tls` aside, and a `Secure` cookie over plain HTTP is silently
                 // discarded by the browser — nobody could log in at all.
-                config.tls && !plain_http,
+                use_tls,
             );
+            if let Some(material) = &tls_material {
+                state = state.with_ca_pem(&material.ca_cert_pem);
+            }
             // Security headers on every response. The CSP allowance is chosen
             // by whether the operator configured a GTM id, so the policy stays
             // as tight as the served HTML actually allows.
@@ -413,19 +437,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 .parse()
                 .map_err(|_| format!("`{}` is not a valid listen address", config.bind_addr))?;
 
-            let use_tls = config.tls && !plain_http;
-            let local = local_address();
-
             if use_tls {
-                let mut subjects = tls::default_subjects(&hosts);
-                // Include the LAN address we will actually be reached on, so a
-                // client that types the IP does not hit a name mismatch.
-                if !subjects.iter().any(|s| s == &local) {
-                    subjects.push(local.clone());
-                }
-                let paths = tls::TlsPaths::new(&config.data_dir);
-                let material = tls::ensure_server_cert(&paths, &subjects)?;
-                let server_cfg = tls::rustls_server_config(&material)?;
+                let material = tls_material
+                    .as_ref()
+                    .expect("the TLS material was prepared above whenever use_tls holds");
+                let server_cfg = tls::rustls_server_config(material)?;
 
                 eprintln!();
                 eprintln!("  Flux Hospitalier {version}", version = pm_core::VERSION);
@@ -435,7 +451,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                     addr.port()
                 );
                 eprintln!("  certificate  : {}", subjects.join(", "));
-                eprintln!("  trust once   : {}", paths.ca_cert.display());
+                eprintln!("  trust anchor : https://localhost:{}/ca.pem", addr.port());
+                eprintln!("                 (also at {})", tls_paths.ca_cert.display());
                 eprintln!("  plain http   : redirected to https on this port");
                 eprintln!();
 

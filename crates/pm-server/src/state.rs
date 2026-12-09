@@ -24,6 +24,14 @@ pub struct AppState {
     /// operator's preference; `serve --http` overrides it, and the session
     /// cookie's `Secure` flag must follow the transport rather than the wish.
     pub serving_tls: bool,
+    /// The internal CA certificate, when this process serves TLS.
+    ///
+    /// Not a secret: these are the same bytes the handshake already sends to
+    /// every client. It is nevertheless the one file each machine on the
+    /// network needs in order to trust us, so it is offered at `GET /ca.pem`.
+    /// `None` when the server runs plain http, where there is no authority to
+    /// install and nothing to hand out.
+    pub ca_pem: Option<Arc<str>>,
 }
 
 impl AppState {
@@ -35,6 +43,15 @@ impl AppState {
             login_throttle: Arc::new(LoginThrottle::new()),
             tickets: Arc::new(TicketStore::new()),
             serving_tls,
+            ca_pem: None,
         }
+    }
+
+    /// Attach the internal CA certificate, which `/ca.pem` then hands out to
+    /// any machine that needs to be taught to trust this server.
+    #[must_use]
+    pub fn with_ca_pem(mut self, pem: &str) -> Self {
+        self.ca_pem = Some(Arc::from(pem));
+        self
     }
 }

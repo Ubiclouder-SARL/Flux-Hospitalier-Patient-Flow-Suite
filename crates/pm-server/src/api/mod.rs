@@ -185,6 +185,89 @@ async fn health(axum::extract::State(state): axum::extract::State<AppState>) -> 
     })
 }
 
+/// Builds the `GET /ca.pem` response as plain data: status, headers, body.
+///
+/// Plain data rather than a `Response`, so the two promises this endpoint exists
+/// to keep — the anchor arrives as a file a browser can save, and what goes out
+/// is only ever the certificate — are checkable without a router, a pool or a
+/// runtime.
+fn ca_pem_payload(
+    ca: Option<&str>,
+) -> (
+    axum::http::StatusCode,
+    Vec<(
+        axum::http::header::HeaderName,
+        axum::http::header::HeaderValue,
+    )>,
+    String,
+) {
+    use axum::http::header::{CACHE_CONTROL, CONTENT_DISPOSITION, CONTENT_TYPE};
+    match ca {
+        Some(pem) => (
+            axum::http::StatusCode::OK,
+            vec![
+                (
+                    CONTENT_TYPE,
+                    axum::http::HeaderValue::from_static("application/x-pem-file"),
+                ),
+                (
+                    // Without this a browser paints the PEM as a page, and a
+                    // page is not something the certificate importer accepts.
+                    CONTENT_DISPOSITION,
+                    axum::http::HeaderValue::from_static(
+                        "attachment; filename=\"flux-hospitalier-ca.pem\"",
+                    ),
+                ),
+                // The anchor outlives every leaf, but when it does rotate, a
+                // cached copy would keep a workstation trusting the old one.
+                (
+                    CACHE_CONTROL,
+                    axum::http::HeaderValue::from_static("no-store"),
+                ),
+            ],
+            pem.to_owned(),
+        ),
+        // Plain http has no authority to install, and handing out an empty file
+        // named `ca.pem` would read as a broken install rather than as nothing
+        // to do.
+        None => (
+            axum::http::StatusCode::NOT_FOUND,
+            vec![(
+                CONTENT_TYPE,
+                axum::http::HeaderValue::from_static("application/json"),
+            )],
+            "{\"code\":\"not_found\",\"message\":\"this server is not serving TLS\"}".to_owned(),
+        ),
+    }
+}
+
+/// The internal CA certificate, for a machine that has to be told to trust us.
+///
+/// Unauthenticated, and safe being so: these are the same bytes the TLS
+/// handshake already sends to anyone who connects, which is how `openssl
+/// s_client -showcerts` gets them today. What it fixes is the reach — the file
+/// otherwise sits in the server's data folder, which a workstation on the LAN
+/// has no way to read.
+///
+/// That matters most for Firefox, which keeps its own trust store and does not
+/// read the Windows one: an anchor installed for the system leaves Firefox
+/// rejecting the connection, and a browser that rejects the connection cannot
+/// load a page explaining how to fix it. Downloading the anchor from a name that
+/// already works, and importing it once, settles every name at once — where a
+/// per-host security exception has to be repeated for each one.
+async fn ca_pem(
+    axum::extract::State(state): axum::extract::State<AppState>,
+) -> axum::response::Response {
+    let (status, headers, body) = ca_pem_payload(state.ca_pem.as_deref());
+    let mut builder = axum::response::Response::builder().status(status);
+    for (name, value) in headers {
+        builder = builder.header(name, value);
+    }
+    builder
+        .body(axum::body::Body::from(body))
+        .expect("the certificate response is built from validated parts")
+}
+
 /// A mistyped API path must not answer 200 with the SPA shell.
 ///
 /// Without this, `/api/materiel/work_orders` — a plural nobody wrote — returns
@@ -207,6 +290,9 @@ async fn api_not_found(
 pub fn router(state: AppState) -> Router {
     Router::new()
         .route("/health", get(health))
+        // Public, like /health: a machine that needs to be taught to trust us is
+        // by definition not signed in yet.
+        .route("/ca.pem", get(ca_pem))
         .route("/ws", get(crate::ws::upgrade_handler))
         .nest("/api/auth", auth_routes::routes())
         .nest("/api", board::routes())
@@ -245,4 +331,56 @@ pub fn router(state: AppState) -> Router {
         .route("/api/{*rest}", axum::routing::any(api_not_found))
         .fallback(crate::web::serve_frontend)
         .with_state(state)
+}
+
+#[cfg(test)]
+mod ca_pem_tests {
+    use super::ca_pem_payload;
+    use axum::http::header::{CACHE_CONTROL, CONTENT_DISPOSITION, CONTENT_TYPE};
+    use axum::http::{HeaderName, HeaderValue, StatusCode};
+
+    const PEM: &str = "-----BEGIN CERTIFICATE-----\nMIIBplaceholder\n-----END CERTIFICATE-----\n";
+
+    fn header<'a>(headers: &'a [(HeaderName, HeaderValue)], name: &HeaderName) -> Option<&'a str> {
+        headers
+            .iter()
+            .find(|(k, _)| k == name)
+            .and_then(|(_, v)| v.to_str().ok())
+    }
+
+    #[test]
+    fn the_anchor_arrives_as_a_file_a_browser_can_save() {
+        let (status, headers, body) = ca_pem_payload(Some(PEM));
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(
+            header(&headers, &CONTENT_TYPE),
+            Some("application/x-pem-file")
+        );
+        // Rendered as a page instead, the certificate importer has nothing to
+        // take, and the operator is left with text on screen.
+        assert_eq!(
+            header(&headers, &CONTENT_DISPOSITION),
+            Some("attachment; filename=\"flux-hospitalier-ca.pem\"")
+        );
+        assert_eq!(header(&headers, &CACHE_CONTROL), Some("no-store"));
+        assert_eq!(body, PEM);
+    }
+
+    #[test]
+    fn only_the_public_half_is_ever_offered() {
+        // The route is unauthenticated on purpose: a handshake already gives
+        // these bytes away. That stays acceptable only while what leaves is a
+        // certificate, so a key anywhere in the payload is what this refuses.
+        let (_status, _headers, body) = ca_pem_payload(Some(PEM));
+        assert!(body.contains("BEGIN CERTIFICATE"));
+        assert!(!body.contains("PRIVATE KEY"));
+    }
+
+    #[test]
+    fn a_server_without_tls_says_so_rather_than_handing_out_nothing() {
+        let (status, headers, body) = ca_pem_payload(None);
+        assert_eq!(status, StatusCode::NOT_FOUND);
+        assert_eq!(header(&headers, &CONTENT_TYPE), Some("application/json"));
+        assert!(body.contains("not serving TLS"));
+    }
 }

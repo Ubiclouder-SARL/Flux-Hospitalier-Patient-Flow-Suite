@@ -70,9 +70,9 @@ impl TlsPaths {
 /// PEM blobs for the CA and the current server certificate.
 pub struct TlsMaterial {
     /// Kept as part of the returned bundle so a caller can hand the CA to a
-    /// client without re-reading it from disk; the server itself only needs the
-    /// leaf and key.
-    #[allow(dead_code)]
+    /// client without re-reading it from disk — which is exactly what `/ca.pem`
+    /// does, so a machine that rejects the certificate can be given the anchor
+    /// that fixes it. The server itself only needs the leaf and key.
     pub ca_cert_pem: String,
     pub server_cert_pem: String,
     pub server_key_pem: String,

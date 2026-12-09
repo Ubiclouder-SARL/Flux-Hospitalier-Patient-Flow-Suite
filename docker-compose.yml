@@ -59,9 +59,12 @@ services:
       - cargo build -p pm-server --quiet && exec /bin/sh /src/docker/serve.sh
     ports:
       # app_protocol is the Compose-spec way to say this port speaks TLS. Docker
-      # Desktop currently ignores it and still offers an http:// link, which is a
-      # known upstream gap (docker/for-win#13200) — opening that link returns a
-      # raw TLS alert rather than a page. Use https:// explicitly.
+      # Desktop ignores it on Windows (docker/for-win#13200) and still offers an
+      # http:// link, and nothing in Compose changes the host it spells: that link
+      # is built from the published port, so it always says localhost. The server
+      # answers the plaintext request with a 307 onto the same URL over https, so
+      # the link works. What no server-side fix can do is reach a client that
+      # rejects the certificate — hence the anchor at /ca.pem.
       - target: 8443
         published: "8443"
         mode: ingress

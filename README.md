@@ -105,6 +105,13 @@ dans *Paramètres → Vie privée et sécurité → Certificats → Afficher les
 **toutes** les entrées du même nom avant d'importer : une seule ancienne clé restante produit
 `SEC_ERROR_BAD_SIGNATURE`, le nom correspondant sans que la clé corresponde.
 
+Le fichier à importer se télécharge sans accès au serveur : `https://<adresse-du-serveur>/ca.pem`, depuis un
+poste qui accepte déjà le certificat. C'est le seul chemin possible pour un poste qui le refuse — un navigateur
+qui rejette la connexion ne peut pas afficher une page expliquant comment la réparer. L'import règle tous les
+noms d'un coup, alors qu'une exception accordée sur l'écran d'avertissement ne vaut que pour le nom tapé ce
+jour-là : `ubivictus` accepté et `localhost` refusé est le résultat habituel, et il ressemble à s'y méprendre
+à « le login ne marche pas ».
+
 ## Configuration
 
 Fichier `pm.toml` posé **à côté de l'exécutable**, une clé par ligne. Priorité : variables
