@@ -84,13 +84,14 @@ le port **5433**, conforme à l'URL par défaut `postgres://pm:pm-dev@localhost:
 | `restore -i <fichier> [--yes]` | restaure une sauvegarde |
 | `db init \| start \| stop \| status \| url` | gère le cluster embarqué |
 | `ca show` | affiche le certificat de l'autorité interne |
-| `ca trust-script [-o <fichier>]` | écrit le script Windows qui installe cette autorité dans le magasin de confiance |
+| `ca trust-script [-o <fichier>]` | écrit les scripts client (Windows **et** Linux) qui installent cette autorité dans le magasin de confiance du système |
 | `update check \| apply` | met à jour à partir d'un binaire déposé dans le dossier `update/` |
 | `version` | affiche la version |
 
 Le certificat et l'autorité interne sont générés au premier `serve`. Pour que les postes clients
-n'aient pas d'avertissement : `ca trust-script`, puis exécuter le script sur chaque poste en l'ayant
-copié **avec `ca.pem` dans le même dossier** — sans le fichier à côté de lui, le script indique l'URL
+n'aient pas d'avertissement : `ca trust-script` écrit `install-trust.ps1` **et** `install-trust.sh`,
+à exécuter sur chaque poste — le `.ps1` sous Windows, le `.sh` sous Linux (`sudo` requis) — en l'ayant
+copié **avec `ca.pem` dans le même dossier**. Sans le fichier à côté de lui, le script indique l'URL
 `https://<serveur>/ca.pem` où le prendre.
 `--host` sert quand le serveur est atteint par un nom ou une IP autre que `localhost`, `127.0.0.1`
 ou `::1` : ces trois-là sont toujours couverts par le certificat.
@@ -101,10 +102,14 @@ Démarré sans `--host`, tout client qui passe par le nom de la machine obtient 
 même avec l'autorité correctement importée. Lister donc explicitement le nom de la machine et les adresses
 utilisées : `docker/serve-lan.sh` le fait et vérifie chaque nom après le démarrage.
 
-Chaque navigateur a son propre magasin de confiance. `ca trust-script` écrit dans le magasin Windows, qui
-couvre Edge, Chrome et les outils Windows — **pas Firefox**, qui garde son magasin NSS et se corrige à la main
-dans *Paramètres → Vie privée et sécurité → Certificats → Afficher les certificats → Autorités*. Supprimer
-**toutes** les entrées du même nom avant d'importer : une seule ancienne clé restante produit
+Chaque navigateur a son propre magasin de confiance. Côté Windows, `install-trust.ps1` écrit dans le magasin
+de l'utilisateur, qui couvre Edge, Chrome et les outils Windows — **pas Firefox**, qui garde son magasin NSS.
+Côté Linux, `install-trust.sh` passe par `update-ca-certificates` (Debian, Ubuntu) ou `update-ca-trust`
+(Fedora, RHEL) ; `curl`, `wget`, `openssl` et Chromium lisent ce magasin, et **Firefox ne le lit que s'il a
+été lié à `p11-kit-trust`** — ce que font les versions de bureau Ubuntu et Debian. Firefox se corrige donc à
+la main dans *Paramètres → Vie privée et sécurité → Certificats → Afficher les certificats → Autorités*, ou
+en passant `security.enterprise_roots.enabled` à `true` dans `about:config`. Supprimer **toutes** les entrées
+du même nom avant d'importer : une seule ancienne clé restante produit
 `SEC_ERROR_BAD_SIGNATURE`, le nom correspondant sans que la clé corresponde.
 
 Le fichier à importer se télécharge sans accès au serveur : `https://<adresse-du-serveur>/ca.pem`, depuis un

@@ -159,9 +159,13 @@ enum CaAction {
     },
     /// Print the CA certificate PEM (to hand to a client or a trust script).
     Show,
-    /// Write a Windows script that installs the CA into the current user's trust store.
+    /// Write the client scripts that install this CA into the system trust store.
+    ///
+    /// One for Windows (PowerShell) and one for Linux (sh), because the ward PCs
+    /// are not all Windows and neither store reaches the other.
     TrustScript {
-        /// Where to write the script. Defaults to <data_dir>/install-trust.ps1.
+        /// Where to write the Windows script. Defaults to <data_dir>/install-trust.ps1.
+        /// The Linux script goes beside it, same name with a `.sh` extension.
         #[arg(short, long)]
         out: Option<std::path::PathBuf>,
     },
@@ -205,9 +209,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 }
                 CaAction::TrustScript { out } => {
                     let dest = out.unwrap_or_else(|| config.data_dir.join("install-trust.ps1"));
-                    // The listening port goes into the script so that the hint it
-                    // prints when the certificate is missing is a URL someone can
-                    // actually open, rather than a path they cannot reach.
+                    // The listening port goes into the scripts so that the hint
+                    // they print when the certificate is missing is a URL someone
+                    // can actually open, rather than a path they cannot reach.
                     let port = config
                         .bind_addr
                         .rsplit(':')
@@ -215,7 +219,16 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                         .and_then(|p| p.parse::<u16>().ok())
                         .unwrap_or(8443);
                     write_trust_script(&paths, port, &dest)?;
-                    println!("trust script written to {}", dest.display());
+                    // A POSIX client cannot run a `.ps1`, and the Linux store is
+                    // the only one a Linux ward PC has, so the pair is written
+                    // together: one command covers every machine on the network.
+                    let sh_dest = dest.with_extension("sh");
+                    write_trust_script_sh(&paths, port, &sh_dest)?;
+                    println!(
+                        "trust scripts written to {} and {}",
+                        dest.display(),
+                        sh_dest.display()
+                    );
                     Ok(())
                 }
             }
@@ -731,6 +744,115 @@ Write-Host "server: on the ward that looks exactly like a login that does not wo
         std::fs::create_dir_all(parent).ok();
     }
     std::fs::write(dest, script)?;
+    Ok(())
+}
+
+/// Emit a POSIX script that installs our internal CA into the system trust store,
+/// for Linux ward PCs — which is also what the server itself runs on.
+///
+/// Two stores are named because the two families of distributions keep the anchor
+/// in different places and no single command covers both. The result is then read
+/// back out of the bundle, rather than taken on the tool's exit code: this CA has
+/// already shipped once with an anchor that *looked* distributed and verified
+/// nothing, and a store under central policy is exactly the case where the tool
+/// exits 0 and changes nothing.
+///
+/// Same scope note as [`write_trust_script`], and it applies harder here: Firefox
+/// reads the system store only when linked against p11-kit-trust, so the two
+/// Firefox steps are printed as well, with the fingerprint to compare against.
+fn write_trust_script_sh(
+    paths: &tls::TlsPaths,
+    port: u16,
+    dest: &std::path::Path,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let ca_path = paths.ca_cert.display().to_string();
+    let script = format!(
+        r#"#!/bin/sh
+# Installs the Flux Hospitalier internal CA into this machine's trust store.
+# Run once per Linux client. Needs root, directly or through sudo.
+set -eu
+
+# Where the certificate is, in the order a client machine really has it: copied
+# next to this script, then the path it was generated from, which lives on the
+# server and is no use once the script has been copied elsewhere.
+here=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+ca=""
+for candidate in "$here/ca.pem" "{ca_path}"; do
+    if [ -f "$candidate" ]; then ca=$candidate; break; fi
+done
+if [ -z "$ca" ]; then
+    echo "ca.pem is not next to this script. Fetch it from https://<server-address>:{port}/ca.pem on a machine that already trusts the server, copy it next to this script, then run it again." >&2
+    exit 1
+fi
+
+if ! command -v openssl >/dev/null 2>&1; then
+    echo "openssl is needed to read the certificate and to check the store that receives it." >&2
+    exit 1
+fi
+# Printed so the operator can compare it against what the browser shows, which is
+# how a same-named CA from another installation gets caught here instead of
+# turning into SEC_ERROR_BAD_SIGNATURE on the ward later.
+sha256=$(openssl x509 -in "$ca" -noout -fingerprint -sha256 | sed 's/.*=//')
+
+if [ "$(id -u)" -ne 0 ]; then
+    if command -v sudo >/dev/null 2>&1; then SUDO=sudo; else
+        echo "Not root and no sudo: the system trust store cannot be written." >&2
+        exit 1
+    fi
+else
+    SUDO=""
+fi
+
+if command -v update-ca-certificates >/dev/null 2>&1; then
+    $SUDO cp "$ca" /usr/local/share/ca-certificates/flux-hospitalier-ca.crt
+    $SUDO update-ca-certificates >/dev/null
+    bundle=/etc/ssl/certs/ca-certificates.crt
+elif command -v update-ca-trust >/dev/null 2>&1; then
+    $SUDO cp "$ca" /etc/pki/ca-trust/source/anchors/flux-hospitalier-ca.pem
+    $SUDO update-ca-trust extract
+    bundle=/etc/pki/tls/certs/ca-bundle.crt
+else
+    echo "Neither update-ca-certificates nor update-ca-trust is installed, so this" >&2
+    echo "distribution keeps its trust store where this script cannot reach it." >&2
+    echo "Import $ca by hand and check it lands in the bundle clients read." >&2
+    exit 1
+fi
+
+if openssl crl2pkcs7 -nocrl -certfile "$bundle" 2>/dev/null \
+    | openssl pkcs7 -print_certs -noout 2>/dev/null \
+    | grep -q 'Flux Hospitalier Internal CA'; then
+    echo "Installed and verified in $bundle."
+else
+    echo "The store tool reported no error, yet the CA is not in $bundle." >&2
+    echo "Check for central policy or a read-only store managing this machine before" >&2
+    echo "trusting that exit code." >&2
+    exit 1
+fi
+
+echo ""
+echo "Fingerprint to compare against the browser: SHA-256 $sha256"
+echo "curl, wget, openssl and Chromium read the store above."
+echo ""
+echo "Firefox reads that store only when built against p11-kit-trust, which the Ubuntu"
+echo "and Debian desktop builds are. Where Firefox still refuses the connection:"
+echo "  1. about:preferences#privacy -> Certificates -> View Certificates ->"
+echo "     Authorities -> Import -> $ca -> trust it to identify websites."
+echo "  2. Or about:config -> security.enterprise_roots.enabled -> true."
+echo "Skip both and Firefox refuses the connection, which sends nothing at all to the"
+echo "server: on the ward that looks exactly like a login that does not work."
+"#
+    );
+    if let Some(parent) = dest.parent() {
+        std::fs::create_dir_all(parent).ok();
+    }
+    std::fs::write(dest, script)?;
+    // A script an operator has to `chmod +x` before every use is a script that
+    // gets copy-pasted instead, so it arrives executable where that exists.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(dest, std::fs::Permissions::from_mode(0o755)).ok();
+    }
     Ok(())
 }
 
