@@ -18,7 +18,7 @@
 //! Harness lifecycle per run: create the test database if missing → run
 //! `flux-hospitalier seed --demo --force` (the shipped seeding path, not a
 //! fixture copy) → spawn `flux-hospitalier serve --http` on a free loopback
-//! port → wait for `/api/health`. Actions then go through HTTP exactly as a
+//! port → wait for `/health`. Actions then go through HTTP exactly as a
 //! browser would send them; only fixtures (picking free beds) and assertions
 //! (ledger counts, audit rows) use SQL directly.
 //!
@@ -200,7 +200,14 @@ async fn bring_up() -> Result<Server, String> {
         .arg("--bind")
         .arg(format!("127.0.0.1:{port}"))
         .args(["serve", "--http"])
-        .env("PM_DATA_FOLDER", &data_dir)
+        // PM_DATA_DIR, not PM_DATA_FOLDER: the config layer reads the former
+        // (config.rs), and the name below was the only thing standing between a
+        // test run and the folder the binary lives in. With the wrong name the
+        // server silently used target/debug instead, so a leftover db_password
+        // or update/ folder from an earlier run was inherited by the next one —
+        // and CI now runs this on a shared runner, where "inherits state" is how
+        // a suite goes green for the wrong reason.
+        .env("PM_DATA_DIR", &data_dir)
         .stdout(std::process::Stdio::from(log_file))
         .stderr(std::process::Stdio::from(err_file))
         .spawn()

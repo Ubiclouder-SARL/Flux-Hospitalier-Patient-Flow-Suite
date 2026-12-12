@@ -7,6 +7,10 @@ node_modules/
 npm-debug.log*
 .pnpm-debug.log*
 
+# Written by the CI test step (and by anyone replaying it locally) so the job can
+# read its own log back. Never a source file.
+/test-output.log
+
 # Frontend bundles. `apps/ui/dist` is baked into the server binary by
 # rust-embed at compile time, so committing it would mean the shipped UI
 # could silently disagree with the source that produced it.

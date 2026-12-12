@@ -13,6 +13,32 @@ jobs:
   rust:
     name: Rust — tests
     runs-on: ubuntu-latest
+    # The user-flow suite (crates/pm-server/tests/user_flows.rs) drives the real
+    # binary over HTTP against a real Postgres, and it skips to a green pass when
+    # this is unset — which is how CI kept reporting coverage it had never run.
+    # 127.0.0.1 rather than localhost: the service is published on the IPv4
+    # loopback, and a resolver that prefers ::1 turns a working job into one that
+    # spends its retries connecting to nothing.
+    #
+    # Postgres 16-alpine is the same image the development compose file runs, so
+    # CI exercises the version the product is actually developed against instead
+    # of the newest one nobody has installed.
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: postgres
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
+    env:
+      PM_TEST_DATABASE_URL: postgres://postgres:postgres@127.0.0.1:5432/fluxhospitalier_test
     steps:
       - uses: actions/checkout@v7
 
@@ -46,12 +72,30 @@ jobs:
       - name: Build
         run: cargo build --workspace
 
-      # The count is deliberately not written here: it has drifted before, and a
-      # job titled with a number nobody re-counts is worse than one with no number.
-      # The user-flow tests skip to a pass when PM_TEST_DATABASE_URL is absent,
-      # which CI has no Postgres for, so this job covers the unit and wire tests.
+      # --nocapture so the harness's own output is visible: the seeding summary it
+      # prints is what proves below that these runs reached a database at all.
+      # Postgres is published, not socket-attached, so the tests run over TCP the
+      # way a ward PC does rather than through the loopback shortcut that hides
+      # firewall and address-family mistakes.
       - name: Tests
-        run: cargo test --workspace
+        run: cargo test --workspace -- --nocapture 2>&1 | tee test-output.log
+
+      # A suite that skips is a suite that passes, and "passing" is exactly what
+      # hid the gap this closes. So the log is read for both directions: the
+      # harness's own skip notice must be absent, and the demo-account summary the
+      # shipped seeding path prints must be present. Either check alone is
+      # satisfiable by a run that tested nothing; together they are not.
+      - name: Fail if the user flows skipped instead of running
+        run: |
+          if grep -q "set PM_TEST_DATABASE_URL" test-output.log; then
+            echo "::error::user-flow tests skipped: the harness never reached Postgres"
+            exit 1
+          fi
+          if ! grep -q "Demo accounts" test-output.log; then
+            echo "::error::no demo seeding in the log: the user-flow harness never came up"
+            exit 1
+          fi
+          echo "User flows ran against a real Postgres."
 
       # Gating: the tree was reformatted with `cargo fmt --all` in a dedicated
       # commit, so this check is expected to stay green.
