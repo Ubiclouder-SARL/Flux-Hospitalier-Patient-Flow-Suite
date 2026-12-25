@@ -151,14 +151,25 @@ pub fn csrf_token(raw_session: &str) -> String {
 /// a dependency. Values are trimmed; an empty value reads as absent so a cleared
 /// cookie cannot be mistaken for a live one.
 pub fn cookie_value<'h>(headers: &'h axum::http::HeaderMap, name: &str) -> Option<&'h str> {
-    let raw = headers
-        .get(axum::http::header::COOKIE)
-        .and_then(|v| v.to_str().ok())?;
-    raw.split(';').find_map(|pair| {
-        let (k, v) = pair.trim().split_once('=')?;
-        let v = v.trim();
-        (k.trim() == name && !v.is_empty()).then_some(v)
-    })
+    // A client may split one request's cookies across several `Cookie` header
+    // lines. RFC 9110 §5.3 says a recipient must treat them as if they had been
+    // joined with ", " — and real clients do split: a headless Chrome hitting
+    // this server sends `cookie: c_full=1` and `cookie: pm_session=…` as two
+    // separate header fields, one per cookie bucket. Reading only the first line
+    // makes the session cookie simply not exist, which looks exactly like a
+    // wrong password at the sign-in form and like an expired session on every
+    // other page. So: walk every `Cookie` header, and within each, every pair.
+    headers
+        .get_all(axum::http::header::COOKIE)
+        .into_iter()
+        .filter_map(|v| v.to_str().ok())
+        .find_map(|raw| {
+            raw.split(';').find_map(|pair| {
+                let (k, v) = pair.trim().split_once('=')?;
+                let v = v.trim();
+                (k.trim() == name && !v.is_empty()).then_some(v)
+            })
+        })
 }
 
 /// How a request proved who it is — and therefore what else it must prove.
@@ -746,6 +757,22 @@ mod tests {
         // cookie the browser has not yet dropped would be a live session.
         let h = headers_with(&[("cookie", "pm_session=")]);
         assert_eq!(cookie_value(&h, SESSION_COOKIE), None);
+    }
+
+    #[test]
+    fn cookie_value_survives_split_cookie_headers() {
+        // A client may split its cookies over several `Cookie` header lines
+        // (a headless Chrome does exactly this against this server). The
+        // recipient must consider all of them; reading only the first line
+        // silently loses the session and turns every request into a 401 that
+        // reads to the user like a wrong password.
+        let mut h = headers_with(&[("cookie", "_ga=GA1.1.69907064.1798036371")]);
+        h.append(
+            axum::http::header::COOKIE,
+            axum::http::HeaderValue::from_str("pm_session=tok-split").unwrap(),
+        );
+        assert_eq!(cookie_value(&h, SESSION_COOKIE), Some("tok-split"));
+        assert_eq!(cookie_value(&h, "_ga"), Some("GA1.1.69907064.1798036371"));
     }
 
     #[test]
