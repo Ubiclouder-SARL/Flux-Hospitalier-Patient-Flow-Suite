@@ -36,14 +36,14 @@ const BASE = process.env.PM_BASE_URL || 'http://127.0.0.1:8446';
 
 /** The seeded accounts, each picked for the one thing it proves about permissions. */
 const ACCOUNTS = {
-  admin: ['admin', 'admin-libre-2026'],
-  coord: ['car-coord', 'coordinator-libre-2026'],
-  beds: ['lit-manager', 'beds-libre-2026'],
-  viewer: ['viewer', 'viewer-libre-2026'],
-  tech: ['tech', 'technique-libre-2026'],
-  catering: ['catering', 'cuisine-libre-2026'],
-  crew: ['driver', 'transport-libre-2026'],
-  reception: ['reception', 'accueil-libre-2026'],
+  admin: ['demo-admin', 'admin-libre-2026'],
+  coord: ['demo-car-coord', 'coordinator-libre-2026'],
+  beds: ['demo-lit-manager', 'beds-libre-2026'],
+  viewer: ['demo-viewer', 'viewer-libre-2026'],
+  tech: ['demo-tech', 'technique-libre-2026'],
+  catering: ['demo-catering', 'cuisine-libre-2026'],
+  crew: ['demo-driver', 'transport-libre-2026'],
+  reception: ['demo-reception', 'accueil-libre-2026'],
   svc: ['svc', 'services-libre-2026'],
   crisis: ['crisis', 'crise-libre-2026'],
   recall: ['recall', 'rappel-libre-2026'],
@@ -232,7 +232,7 @@ async function main() {
     const res = await fetch(`${BASE}/api/auth/login`, {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ username: 'admin', password: 'wrong' }),
+      body: JSON.stringify({ username: 'demo-admin', password: 'wrong' }),
     });
     const j = await res.json();
     status({ status: res.status, msg: j.message }, 401);

@@ -56,7 +56,7 @@ Geen installatie: het programma en zijn gegevens passen in één map, en die map
 .\flux-hospitalier.exe serve --embedded
 ```
 
-Interface: **https://localhost:8443** — aanmelden met `admin` / `admin-libre-2026`, **meteen
+Interface: **https://localhost:8443** — aanmelden met `demo-admin` / `admin-libre-2026`, **meteen
 wijzigen**.
 
 - `seed` plaatst de meegeleverde configuratie (eenheden, leeftijdsklassen, regels,
@@ -75,7 +75,7 @@ Ontwikkelingsdatabase (tests, bijdragen): `docker compose up -d` geeft PostgreSQ
 | Commando | Effect |
 |---|---|
 | `migrate` | maakt of vernieuwt het schema |
-| `seed` | plaatst de meegeleverde configuratie — `--demo`: verzonnen patiënten, `--force`: eerst wissen |
+| `seed` | plaatst de meegeleverde configuratie — `--demo`: verzonnen patiënten, `--force`: eerst wissen, `--no-demo-accounts`: schakelt `demo-*`-accounts uit |
 | `serve` | start de server (standaard HTTPS, automatische migraties) |
 | `serve --embedded` | gebruikt het ingesloten PostgreSQL-cluster |
 | `serve --http` | gewone HTTP — alleen op een vertrouwd netwerk |

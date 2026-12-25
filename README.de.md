@@ -56,7 +56,7 @@ Keine Installation: Programm und Daten liegen in einem Ordner, und dieser Ordner
 .\flux-hospitalier.exe serve --embedded
 ```
 
-Oberfläche: **https://localhost:8443** — Anmeldung `admin` / `admin-libre-2026`, **sofort ändern**.
+Oberfläche: **https://localhost:8443** — Anmeldung `demo-admin` / `admin-libre-2026`, **sofort ändern**.
 
 - `seed` einspielt die Auslieferungskonfiguration (Einheiten, Altersgruppen, Regeln,
   Demonstrationskonten). `seed --demo` fügt zusätzlich erfundene Patienten, Aufenthalte und
@@ -75,7 +75,7 @@ Port **5433** bereit, entsprechend der Standard-URL
 | Befehl | Wirkung |
 |---|---|
 | `migrate` | erstellt oder aktualisiert das Schema |
-| `seed` | spielt die Auslieferungskonfiguration ein — `--demo`: erfundene Patienten, `--force`: vorher löschen |
+| `seed` | spielt die Auslieferungskonfiguration ein — `--demo`: erfundene Patienten, `--force`: vorher löschen, `--no-demo-accounts`: `demo-*`-Konten deaktivieren |
 | `serve` | startet den Server (standardmäßig HTTPS, automatische Migrationen) |
 | `serve --embedded` | nutzt das mitgelieferte PostgreSQL-Cluster |
 | `serve --http` | einfaches HTTP — nur in einem vertrauenswürdigen Netz |

@@ -37,7 +37,9 @@ use crate::state::AppState;
 pub const BRANDING_KEY: &str = "branding";
 
 pub fn public_routes() -> Router<AppState> {
-    Router::new().route("/branding", get(get_branding_public))
+    Router::new()
+        .route("/branding", get(get_branding_public))
+        .route("/demo-accounts", get(get_demo_accounts_public))
 }
 
 pub fn admin_routes() -> Router<AppState> {
@@ -80,12 +82,28 @@ pub struct Branding {
 
 /// Branding is readable without a session.
 ///
-/// The login screen has to be branded before anyone has a token. This is the
-/// only settings read that is not admin-gated, and it is deliberately the
-/// only one: nothing in here is secret, it is the hospital's own colours and
-/// name.
+/// The login screen has to be branded before anyone has a token. This read and
+/// [`get_demo_accounts_public`] are the only settings reads that are not
+/// admin-gated, and they are deliberately the only two: nothing in either is
+/// secret — the hospital's own colours and name, and whether its sign-in page
+/// advertises the demo logins.
 async fn get_branding_public(State(state): State<AppState>) -> ApiResult<Json<Branding>> {
     Ok(Json(load_branding(&state.pool).await?))
+}
+
+/// Whether the sign-in page may still advertise the demo logins.
+///
+/// The seed flag is the switch, this is the read that honours it. Left
+/// advertised after `--no-demo-accounts`, the login screen would keep printing
+/// the passwords of accounts that no longer open anything — noise at best, and
+/// at worst the habit of typing a shipped password into a box that used to work.
+async fn get_demo_accounts_public(
+    State(state): State<AppState>,
+) -> ApiResult<Json<serde_json::Value>> {
+    let enabled = crate::seed::demo_accounts_enabled(&state.pool)
+        .await
+        .map_err(|e| ApiError::Internal(e.to_string()))?;
+    Ok(Json(serde_json::json!({ "demo_accounts_enabled": enabled })))
 }
 
 async fn get_branding(State(state): State<AppState>, user: AuthUser) -> ApiResult<Json<Branding>> {

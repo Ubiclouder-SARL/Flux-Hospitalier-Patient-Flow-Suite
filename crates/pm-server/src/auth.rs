@@ -450,7 +450,7 @@ impl AuthUser {
         async move {
             let row = sqlx::query_as::<_, SessionRow>(
                 "SELECT u.id, u.username, u.display_name, u.role, u.locale, u.unit_scope, \
-                        u.export_allowed, s.expires_at, s.revoked_at \
+                        u.is_active, u.export_allowed, s.expires_at, s.revoked_at \
                    FROM sessions s \
                    JOIN users u ON u.id = s.user_id \
                   WHERE s.token_hash = $1",
@@ -473,6 +473,16 @@ impl AuthUser {
             }
             if row.expires_at <= chrono::Utc::now() {
                 return Err(ApiError::Unauthorized("this session has expired".into()));
+            }
+            // The account behind the session was switched off after the session
+            // was minted. The session dies now rather than at its TTL, the same
+            // way a revoked export right lands immediately: `AuthUser` is read
+            // from the database on every request precisely so that there is no
+            // cached copy of a person's standing for a stale session to ride.
+            if !row.is_active {
+                return Err(ApiError::Unauthorized(
+                    "this account has been deactivated".into(),
+                ));
             }
 
             Ok(AuthUser {
@@ -497,6 +507,7 @@ struct SessionRow {
     role: String,
     locale: String,
     unit_scope: Vec<Uuid>,
+    is_active: bool,
     export_allowed: bool,
     expires_at: chrono::DateTime<chrono::Utc>,
     revoked_at: Option<chrono::DateTime<chrono::Utc>>,

@@ -46,7 +46,7 @@ Le détail, finding par finding, est dans
 
 ## Ce qui n'est pas considéré comme une vulnérabilité
 
-- Les **comptes de démonstration** (`admin / admin-libre-2026` et les 15 autres) : ils ne sont créés
+- Les **comptes de démonstration** (`demo-admin / admin-libre-2026` et les 15 autres) : ils ne sont créés
   **que** derrière `--demo`, et le programme l'imprime en les créant. Les retrouver sur une instance
   `--demo` est le comportement attendu. **Ne jamais déployer `--demo` en production.**
 - L'**absence de chiffrement au repos** de la base PostgreSQL : c'est du ressort de l'opérateur

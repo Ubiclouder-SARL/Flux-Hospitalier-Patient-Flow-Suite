@@ -56,7 +56,7 @@ Nessuna installazione: l'eseguibile e i suoi dati stanno in una cartella, e la c
 .\flux-hospitalier.exe serve --embedded
 ```
 
-Interfaccia: **https://localhost:8443** — accesso `admin` / `admin-libre-2026`, **da cambiare
+Interfaccia: **https://localhost:8443** — accesso `demo-admin` / `admin-libre-2026`, **da cambiare
 subito**.
 
 - `seed` inserisce la configurazione fornita (unità, fasce d'età, regole, account dimostrativi).
@@ -74,7 +74,7 @@ Database di sviluppo (test, contributi): `docker compose up -d` fornisce Postgre
 | Comando | Effetto |
 |---|---|
 | `migrate` | crea o aggiorna lo schema |
-| `seed` | inserisce la configurazione fornita — `--demo`: pazienti fittizi, `--force`: cancella prima |
+| `seed` | inserisce la configurazione fornita — `--demo`: pazienti fittizi, `--force`: cancella prima, `--no-demo-accounts`: disattiva gli account `demo-*` |
 | `serve` | avvia il server (HTTPS per impostazione predefinita, migrazioni automatiche) |
 | `serve --embedded` | usa il cluster PostgreSQL integrato |
 | `serve --http` | HTTP semplice — solo su una rete fidata |

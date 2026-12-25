@@ -56,11 +56,15 @@ No installation: the executable and its data fit in one folder, and the folder m
 .\flux-hospitalier.exe serve --embedded
 ```
 
-Interface: **https://localhost:8443** — sign in as `admin` / `admin-libre-2026`, **change it
+Interface: **https://localhost:8443** — sign in as `demo-admin` / `admin-libre-2026`, **change it
 immediately**.
 
 - `seed` inserts the shipped configuration (units, age bands, rules, demonstration accounts).
   `seed --demo` additionally adds fictional patients, stays and movements — for a demo or a test.
+  `seed --no-demo-accounts` deactivates every `demo-*` account — `demo-admin` included — and drops
+  their reminders from the login page. The only way in becomes the hospital's own administrator
+  account; the seed creates one if the database has none. This is final: nothing reactivates the
+  demo accounts.
 - `serve` applies migrations at startup, so `migrate` is only needed once.
 - `--embedded` starts the bundled PostgreSQL (created on first run). Without it, the application
   connects to the database given in `pm.toml` or `PM_DATABASE_URL`.
@@ -74,7 +78,7 @@ port **5433**, matching the default URL `postgres://pm:pm-dev@localhost:5433/flu
 | Command | Effect |
 |---|---|
 | `migrate` | creates or updates the schema |
-| `seed` | inserts the shipped configuration — `--demo`: fictional patients, `--force`: erase first |
+| `seed` | inserts the shipped configuration — `--demo`: fictional patients, `--force`: erase first, `--no-demo-accounts`: deactivate the `demo-*` accounts for good |
 | `serve` | starts the server (HTTPS by default, automatic migrations) |
 | `serve --embedded` | uses the bundled PostgreSQL cluster |
 | `serve --http` | plain HTTP — trusted network only |

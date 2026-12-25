@@ -56,7 +56,7 @@ Bez instalacji: program i jego dane mieszczą się w jednym katalogu, a katalog 
 .\flux-hospitalier.exe serve --embedded
 ```
 
-Interfejs: **https://localhost:8443** — logowanie `admin` / `admin-libre-2026`, **zmień je
+Interfejs: **https://localhost:8443** — logowanie `demo-admin` / `admin-libre-2026`, **zmień je
 natychmiast**.
 
 - `seed` wprowadza konfigurację dostarczaną z produktem (jednostki, przedziały wiekowe, zasady, konta
@@ -75,7 +75,7 @@ zgodnie z domyślnym adresem `postgres://pm:pm-dev@localhost:5433/fluxhospitalie
 | Polecenie | Działanie |
 |---|---|
 | `migrate` | tworzy lub aktualizuje schemat |
-| `seed` | wprowadza dostarczoną konfigurację — `--demo`: fikcyjni pacjenci, `--force`: najpierw wyczyść |
+| `seed` | wprowadza dostarczoną konfigurację — `--demo`: fikcyjni pacjenci, `--force`: najpierw wyczyść, `--no-demo-accounts`: dezaktywuje konta `demo-*` |
 | `serve` | uruchamia serwer (domyślnie HTTPS, automatyczne migracje) |
 | `serve --embedded` | używa dołączonego klastra PostgreSQL |
 | `serve --http` | zwykłe HTTP — tylko w zaufanej sieci |

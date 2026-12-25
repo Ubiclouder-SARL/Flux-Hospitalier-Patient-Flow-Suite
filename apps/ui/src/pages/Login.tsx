@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { api, ApiError, setCsrf } from '../api';
 import type { Bootstrap, CurrentUser } from '../types';
@@ -10,10 +10,10 @@ interface Props {
 }
 
 const DEMO = [
-  ['admin', 'admin-libre-2026', 'role.admin'],
-  ['lit-manager', 'beds-libre-2026', 'role.bed_manager'],
-  ['car-coord', 'coordinator-libre-2026', 'role.unit_coordinator'],
-  ['viewer', 'viewer-libre-2026', 'role.viewer'],
+  ['demo-admin', 'admin-libre-2026', 'role.admin'],
+  ['demo-lit-manager', 'beds-libre-2026', 'role.bed_manager'],
+  ['demo-car-coord', 'coordinator-libre-2026', 'role.unit_coordinator'],
+  ['demo-viewer', 'viewer-libre-2026', 'role.viewer'],
 ] as const;
 
 export function LoginPage({ onSignedIn }: Props) {
@@ -22,6 +22,25 @@ export function LoginPage({ onSignedIn }: Props) {
   const [password, setPassword] = useState('');
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [demoHint, setDemoHint] = useState(true);
+
+  // The seed decides whether this installation still advertises the demo
+  // logins (`seed --no-demo-accounts`); this asks, and keeps the hint out of
+  // the page when it says otherwise. A failed ask leaves the hint visible:
+  // an old server without the endpoint behaved this way, and a network
+  // hiccup is not a reason to hide the credentials a test installation still
+  // needs. The accounts themselves are refused server-side either way — this
+  // block is advertising, never the gate.
+  useEffect(() => {
+    let live = true;
+    api
+      .demoAccounts()
+      .then((r) => live && setDemoHint(r.demo_accounts_enabled))
+      .catch(() => {});
+    return () => {
+      live = false;
+    };
+  }, []);
 
   async function submit(e: React.FormEvent) {
     e.preventDefault();
@@ -115,16 +134,18 @@ export function LoginPage({ onSignedIn }: Props) {
           {busy ? t('auth.signingIn') : t('auth.signIn')}
         </button>
 
-        <div className="demo-accounts">
-          <div style={{ marginBottom: '0.4rem' }}>{t('auth.demoHint')}</div>
-          {DEMO.map(([u, p, role]) => (
-            <div key={u}>
-              <code onClick={() => { setUsername(u); setPassword(p); }}>{u}</code> /{' '}
-              <code onClick={() => { setUsername(u); setPassword(p); }}>{p}</code>{' '}
-              <span className="muted">— {t(role)}</span>
-            </div>
-          ))}
-        </div>
+        {demoHint && (
+          <div className="demo-accounts">
+            <div style={{ marginBottom: '0.4rem' }}>{t('auth.demoHint')}</div>
+            {DEMO.map(([u, p, role]) => (
+              <div key={u}>
+                <code onClick={() => { setUsername(u); setPassword(p); }}>{u}</code> /{' '}
+                <code onClick={() => { setUsername(u); setPassword(p); }}>{p}</code>{' '}
+                <span className="muted">— {t(role)}</span>
+              </div>
+            ))}
+          </div>
+        )}
       </form>
     </div>
   );

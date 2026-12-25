@@ -88,6 +88,14 @@ enum Command {
         /// Erase existing data first.
         #[arg(long)]
         force: bool,
+        /// Switch the `demo-*` logins off for good — every one of them,
+        /// `demo-admin` included — and stop the login screen from advertising
+        /// them. The hospital's own administrator account is the only way in
+        /// afterwards; the seed creates one if the database has none, and
+        /// refuses to proceed if it cannot ask for the credentials. Nothing
+        /// reactivates the demo accounts afterwards.
+        #[arg(long = "no-demo-accounts", default_value_t = true, action = clap::ArgAction::SetFalse)]
+        demo_accounts: bool,
     },
     /// Dump the database to a file.
     Backup {
@@ -239,7 +247,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             println!("migrations applied");
             Ok(())
         }
-        Command::Seed { demo, force } => {
+        Command::Seed { demo, force, demo_accounts } => {
             let pool = connect(&config).await?;
             run_migrations(&pool).await?;
             let report = seed::seed(
@@ -247,23 +255,30 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 seed::SeedOptions {
                     demo_data: demo,
                     force,
+                    demo_accounts,
                 },
             )
             .await?;
             for line in report.lines {
                 println!("  · {line}");
             }
-            if demo {
+            if demo && demo_accounts {
                 println!("\nDemo accounts (change these before any real use):");
                 for a in seed::demo_accounts() {
                     match a.grant {
                         Some((module, role)) => println!(
-                            "  {:<12} {:<22} {:<17} + {module} as {role}",
+                            "  {:<18} {:<22} {:<17} + {module} as {role}",
                             a.username, a.password, a.base_role
                         ),
-                        None => println!("  {:<12} {:<22} {}", a.username, a.password, a.base_role),
+                        None => println!("  {:<18} {:<22} {}", a.username, a.password, a.base_role),
                     }
                 }
+            } else if !demo_accounts {
+                println!(
+                    "\nDemo accounts deactivated for good, `demo-admin` included.\n\
+                     Sign in with the hospital's own administrator account — the one\n\
+                     that already existed, or the one this seed just created."
+                );
             }
             Ok(())
         }

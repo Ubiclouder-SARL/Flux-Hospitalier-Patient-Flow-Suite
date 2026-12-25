@@ -56,11 +56,15 @@ Aucune installation : l'exécutable et ses données tiennent dans un dossier, d�
 .\flux-hospitalier.exe serve --embedded
 ```
 
-Interface : **https://localhost:8443** — connexion `admin` / `admin-libre-2026`, **à changer
+Interface : **https://localhost:8443** — connexion `demo-admin` / `admin-libre-2026`, **à changer
 immédiatement**.
 
 - `seed` insère la configuration livrée (unités, tranches d'âge, règles, comptes de démonstration).
   `seed --demo` ajoute en plus des patients, séjours et mouvements fictifs — pour une démo ou un test.
+  `seed --no-demo-accounts` désactive tous les comptes `demo-*` — `demo-admin` compris — et retire
+  leur rappel de la page de connexion. La seule porte d'entrée devient un compte administrateur de
+  l'hôpital ; le seed en crée un si la base n'en a aucun. Cette opération est définitive : rien ne
+  réactive les comptes de démonstration.
 - `serve` applique les migrations au démarrage : `migrate` n'est utile qu'une seule fois.
 - `--embedded` démarre le PostgreSQL embarqué (créé au premier lancement). Sans cette option,
   l'application se connecte à la base indiquée dans `pm.toml` ou `PM_DATABASE_URL`.
@@ -74,7 +78,7 @@ le port **5433**, conforme à l'URL par défaut `postgres://pm:pm-dev@localhost:
 | Commande | Effet |
 |---|---|
 | `migrate` | crée ou met à jour le schéma |
-| `seed` | insère la configuration livrée — `--demo` : patients fictifs, `--force` : efface avant |
+| `seed` | insère la configuration livrée — `--demo` : patients fictifs, `--force` : efface avant, `--no-demo-accounts` : désactive définitivement les comptes `demo-*` |
 | `serve` | démarre le serveur (HTTPS par défaut, migrations automatiques) |
 | `serve --embedded` | utilise le cluster PostgreSQL embarqué |
 | `serve --http` | HTTP simple — réseau de confiance uniquement |

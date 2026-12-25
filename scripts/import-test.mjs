@@ -80,7 +80,7 @@ function lineOf(csv, n) {
   return (csv.split('\n')[n - 1] ?? '').trim();
 }
 
-const admin = await login('admin', 'admin-libre-2026');
+const admin = await login('demo-admin', 'admin-libre-2026');
 const coord = await login('car-coord', 'coordinator-libre-2026');
 
 // The suite asserts `created` counts, which only mean anything on a

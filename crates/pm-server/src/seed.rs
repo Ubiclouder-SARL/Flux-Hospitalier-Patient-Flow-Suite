@@ -29,6 +29,16 @@ pub struct SeedOptions {
     pub demo_data: bool,
     /// Wipe existing rows first.
     pub force: bool,
+    /// Switch the `demo-*` logins off for good — every one of them,
+    /// `demo-admin` included — and stop the login screen from advertising
+    /// them. From then on the only way in is an account the hospital created
+    /// itself, so the seed refuses to pull the ladder away unless such an
+    /// administrator exists: when the database has nothing else to offer it
+    /// creates one through a prompt (or from `PM_ADMIN_USERNAME` /
+    /// `PM_ADMIN_PASSWORD` for an unattended run). Deactivation is final —
+    /// neither this seed nor any later one brings the demo accounts back,
+    /// and nothing in the admin surface reactivates them.
+    pub demo_accounts: bool,
 }
 
 pub async fn seed(pool: &PgPool, opts: SeedOptions) -> Result<SeedReport, String> {
@@ -47,10 +57,17 @@ pub async fn seed(pool: &PgPool, opts: SeedOptions) -> Result<SeedReport, String
     seed_settings(pool, &mut report).await?;
     seed_structure(pool, &mut report).await?;
     seed_crisis_structure(pool, &mut report).await?;
-    seed_users(pool, &mut report).await?;
+    // Checked before anything is switched off: the demo logins go dark only
+    // once the database demonstrably has another way in. Failing here aborts
+    // the seed with the demo accounts exactly as they were.
+    if !opts.demo_accounts {
+        ensure_real_admin(pool, &mut report).await?;
+    }
+    seed_users(pool, &mut report, opts.demo_accounts).await?;
     seed_module_access(pool, &mut report).await?;
     seed_module_reference(pool, &mut report).await?;
     seed_form_templates(pool, &mut report).await?;
+    seed_demo_flag(pool, opts.demo_accounts, &mut report).await?;
 
     if opts.demo_data {
         seed_patients(pool, &mut report).await?;
@@ -999,80 +1016,89 @@ async fn seed_form_templates(pool: &PgPool, report: &mut SeedReport) -> Result<(
 /// The last four are the trades. They sit at the bottom of the base ladder on
 /// purpose: a cook should read the ward board to know where the beds are, and
 /// nothing more. What opens their own module is the grant below, not the ladder.
+///
+/// Every name starts with `demo-` on purpose. These accounts carry passwords
+/// that are printed in the README and in the login screen; a username that
+/// says `admin` and a username that says `demo-admin` are the same credential,
+/// but only one of them tells an auditor, at a glance in the users list, which
+/// accounts the installation is expected to replace and which are the hospital's
+/// own. The prefix sorts them together, and it is what makes
+/// `--no-demo-accounts` and the admin's cleanup pass a search rather than a
+/// guess.
 const USERS: [(&str, &str, &str, &str, &[&str]); 16] = [
-    ("admin", "Admin", "admin-libre-2026", "admin", &[]),
+    ("demo-admin", "Admin", "admin-libre-2026", "admin", &[]),
     (
-        "lit-manager",
+        "demo-lit-manager",
         "Lit Manager",
         "beds-libre-2026",
         "bed_manager",
         &[],
     ),
     (
-        "car-coord",
+        "demo-car-coord",
         "Carla (Cardio)",
         "coordinator-libre-2026",
         "unit_coordinator",
         &["CAR", "MED"],
     ),
     (
-        "ped-coord",
+        "demo-ped-coord",
         "Petra (Pédiatrie)",
         "coordinator-libre-2026",
         "unit_coordinator",
         &["PED"],
     ),
     (
-        "ger-coord",
+        "demo-ger-coord",
         "Gerry (Gériatrie)",
         "coordinator-libre-2026",
         "unit_coordinator",
         &["GER"],
     ),
     (
-        "viewer",
+        "demo-viewer",
         "Vue seule / View only",
         "viewer-libre-2026",
         "viewer",
         &[],
     ),
     (
-        "catering",
+        "demo-catering",
         "Cuisine / Catering",
         "cuisine-libre-2026",
         "viewer",
         &[],
     ),
     (
-        "cleaning",
+        "demo-cleaning",
         "Équipe Ménage",
         "menage-libre-2026",
         "viewer",
         &[],
     ),
     (
-        "driver",
+        "demo-driver",
         "Transport Sanitaire",
         "transport-libre-2026",
         "viewer",
         &[],
     ),
     (
-        "reception",
+        "demo-reception",
         "Accueil / Reception",
         "accueil-libre-2026",
         "viewer",
         &[],
     ),
     (
-        "tech",
+        "demo-tech",
         "Atelier Technique",
         "technique-libre-2026",
         "viewer",
         &[],
     ),
     (
-        "svc",
+        "demo-svc",
         "Services Hospitaliers",
         "services-libre-2026",
         "viewer",
@@ -1082,7 +1108,7 @@ const USERS: [(&str, &str, &str, &str, &[&str]); 16] = [
     // a coordinator scoped to one unit who needs to trigger the plan for the
     // whole building would find the button and not be able to press it.
     (
-        "crisis",
+        "demo-crisis",
         "Cellule de crise",
         "crise-libre-2026",
         "unit_coordinator",
@@ -1093,14 +1119,14 @@ const USERS: [(&str, &str, &str, &str, &[&str]); 16] = [
     // supervision officer standing in another, and the four-eyes rule is
     // about the person, not the location.
     (
-        "supervision",
+        "demo-supervision",
         "Cellule Supervision",
         "supervision-libre-2026",
         "viewer",
         &[],
     ),
     (
-        "recoupement",
+        "demo-recoupement",
         "Cellule Recoupement",
         "recoupement-libre-2026",
         "viewer",
@@ -1112,7 +1138,7 @@ const USERS: [(&str, &str, &str, &str, &[&str]); 16] = [
     // read/write split is a claim in a comment rather than something a person
     // can log in and see.
     (
-        "recall",
+        "demo-recall",
         "Standard de rappel",
         "rappel-libre-2026",
         "viewer",
@@ -1127,24 +1153,24 @@ const USERS: [(&str, &str, &str, &str, &[&str]); 16] = [
 /// between a cook seeing the kitchen and a cook seeing a locked door — the
 /// base ladder no longer decides it.
 const MODULE_GRANTS: [(&str, &str, &str, &[&str]); 10] = [
-    ("catering", "repas", "catering", &[]),
-    ("cleaning", "hygiene", "housekeeping", &["PED", "GER"]),
-    ("driver", "transports", "crew", &[]),
-    ("reception", "visites", "reception", &[]),
-    ("tech", "materiel", "technician", &[]),
-    ("svc", "services", "service_provider", &[]),
+    ("demo-catering", "repas", "catering", &[]),
+    ("demo-cleaning", "hygiene", "housekeeping", &["PED", "GER"]),
+    ("demo-driver", "transports", "crew", &[]),
+    ("demo-reception", "visites", "reception", &[]),
+    ("demo-tech", "materiel", "technician", &[]),
+    ("demo-svc", "services", "service_provider", &[]),
     // The role string is load-bearing, not decorative: the write paths check
     // it by name rather than checking that a grant exists, so that someone
     // granted the module to work the recall list cannot stand up forty beds.
-    ("crisis", "plan-blanc", "crisis_manager", &[]),
+    ("demo-crisis", "plan-blanc", "crisis_manager", &[]),
     // Same module, different role, and the difference is the whole point.
-    ("recall", "plan-blanc", "recall_worker", &[]),
+    ("demo-recall", "plan-blanc", "recall_worker", &[]),
     // The two gates. Neither can activate a plan nor open a bed: they sign
     // off on other people's decisions, which is a different job — and the
     // write paths check these role strings by name, so a crisis_manager
     // cannot approve their own deviation and a supervisor cannot admit.
-    ("supervision", "plan-blanc", "supervision_approver", &[]),
-    ("recoupement", "plan-blanc", "recoupement_officer", &[]),
+    ("demo-supervision", "plan-blanc", "supervision_approver", &[]),
+    ("demo-recoupement", "plan-blanc", "recoupement_officer", &[]),
 ];
 
 /// One line of the demo-account printout.
@@ -1182,7 +1208,7 @@ pub fn demo_accounts() -> Vec<DemoAccount> {
         .collect()
 }
 
-async fn seed_users(pool: &PgPool, report: &mut SeedReport) -> Result<(), String> {
+async fn seed_users(pool: &PgPool, report: &mut SeedReport, active: bool) -> Result<(), String> {
     for (username, display, password, role, scope) in USERS.iter() {
         let uid = id(&format!("user:{username}"));
         let hash = crate::auth::hash_password(password)
@@ -1190,9 +1216,15 @@ async fn seed_users(pool: &PgPool, report: &mut SeedReport) -> Result<(), String
 
         let scope_ids: Vec<Uuid> = scope.iter().map(|c| id(&format!("unit:{c}"))).collect();
 
+        // `ON CONFLICT DO NOTHING` without naming a column on purpose. The ids
+        // are derived from the usernames, so an installation renamed after the
+        // fact — `admin` becoming `demo-admin` in place — has the row under a
+        // different id than this list would compute. Resolving on any unique
+        // violation (id or username) keeps a re-seed a no-op there instead of
+        // an outage on the username constraint.
         sqlx::query(
             "INSERT INTO users (id, username, display_name, password_hash, role, locale, unit_scope, is_active)
-             VALUES ($1,$2,$3,$4,$5,'fr',$6,true) ON CONFLICT (id) DO NOTHING",
+             VALUES ($1,$2,$3,$4,$5,'fr',$6,$7) ON CONFLICT DO NOTHING",
         )
         .bind(uid)
         .bind(username)
@@ -1200,18 +1232,220 @@ async fn seed_users(pool: &PgPool, report: &mut SeedReport) -> Result<(), String
         .bind(&hash)
         .bind(role)
         .bind(&scope_ids)
+        .bind(active)
         .execute(pool)
         .await
         .map_err(|e| e.to_string())?;
     }
-    report.note(format!("{} accounts", USERS.len()));
+
+    // Re-running a seed converges rather than re-inserting: an installation
+    // that first seeded the demo logins and later decides it is going live has
+    // every one of them switched off by the second run — `demo-admin` too.
+    // That is the whole point of the prefix: after this there is no account
+    // whose password ships in the README, and the only way in is an account
+    // somebody in the hospital made. Deactivation is one-way by design; the
+    // reverse direction has no path here, no path in the admin surface, and
+    // is deliberately not automated. `ensure_real_admin` has already verified
+    // a hospital administrator exists before this ever runs.
+    if !active {
+        sqlx::query("UPDATE users SET is_active = false WHERE username LIKE 'demo-%'")
+            .execute(pool)
+            .await
+            .map_err(|e| e.to_string())?;
+    }
+
+    report.note(format!(
+        "{} accounts{}",
+        USERS.len(),
+        if active {
+            String::new()
+        } else {
+            " (demo logins deactivated)".to_owned()
+        }
+    ));
+    Ok(())
+}
+
+/// The ladder the demo logins are replaced by, checked before they go dark.
+///
+/// Switching off every `demo-*` account — `demo-admin` included — is only a
+/// hardening step if the hospital can still open its own box. So the seed
+/// looks for an active administrator whose name is not a demo name, and when
+/// there is none it makes one, here, now, as part of the same decision that
+/// closes the demo doors. The alternative — switch off first, discover the
+/// lockout later — is the one failure mode of this feature that cannot be
+/// fixed from outside, because the only outside is the login page.
+///
+/// The password is asked for interactively, and a run that cannot ask (no
+/// terminal: a script, a CI job) says so and stops rather than inventing a
+/// credential or accepting one on the command line where it would sit in a
+/// shell history and a process list.
+async fn ensure_real_admin(pool: &PgPool, report: &mut SeedReport) -> Result<(), String> {
+    let exists: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM users \
+          WHERE is_active AND role = 'admin' AND username NOT LIKE 'demo-%')",
+    )
+    .fetch_one(pool)
+    .await
+    .map_err(|e| e.to_string())?;
+    if exists {
+        report.note("administrator outside the demo accounts present — demo logins can go dark");
+        return Ok(());
+    }
+
+    let (username, password) = match (
+        std::env::var("PM_ADMIN_USERNAME"),
+        std::env::var("PM_ADMIN_PASSWORD"),
+    ) {
+        (Ok(u), Ok(p)) if !u.trim().is_empty() && !p.is_empty() => {
+            (u.trim().to_lowercase(), p)
+        }
+        _ => {
+            use std::io::{IsTerminal, Write};
+            if !std::io::stdin().is_terminal() {
+                return Err(
+                    "this database has no administrator outside the demo accounts.\n\
+                     Run the seed where you can answer a prompt, or set\n\
+                     PM_ADMIN_USERNAME and PM_ADMIN_PASSWORD for an unattended run.\n\
+                     Nothing was deactivated — the demo accounts are untouched."
+                        .to_owned(),
+                );
+            }
+            let ask = |prompt: &str| -> Result<String, String> {
+                print!("{prompt}");
+                std::io::stdout().flush().map_err(|e| e.to_string())?;
+                let mut line = String::new();
+                let n = std::io::stdin().read_line(&mut line).map_err(|e| e.to_string())?;
+                if n == 0 {
+                    return Err("input ended before an administrator was given".to_owned());
+                }
+                Ok(line.trim_end_matches(['\r', '\n']).to_owned())
+            };
+            println!(
+                "\nNo account outside the demo logins can administer this installation.\n\
+                 One is created now — it is the account you will sign in with once the\n\
+                 demo accounts are switched off."
+            );
+            let name = ask("Administrator username: ")?;
+            // The password echoes: this terminal is the operator's own, and a
+            // silent line you cannot reread invites a typo that locks the one
+            // account that matters. The prompt says so.
+            let pass = ask("Password, at least 10 characters (echoed, not hidden): ")?;
+            (name.trim().to_lowercase(), pass)
+        }
+    };
+
+    let username = username.trim().to_lowercase();
+    if username.is_empty() {
+        return Err("the administrator username is required".to_owned());
+    }
+    if password.len() < 10 {
+        return Err(
+            "the password must be at least 10 characters — this account is the only way in"
+                .to_owned(),
+        );
+    }
+
+    let hash = crate::auth::hash_password(&password).map_err(|e| e.message().to_owned())?;
+    let id = Uuid::now_v7();
+    sqlx::query(
+        "INSERT INTO users (id, username, display_name, password_hash, role, locale, unit_scope, is_active)
+         VALUES ($1,$2,$2,$3,'admin','fr','{}',true)",
+    )
+    .bind(id)
+    .bind(&username)
+    .bind(&hash)
+    .execute(pool)
+    .await
+    .map_err(|e| match &e {
+        sqlx::Error::Database(db) if db.message().contains("unique") => {
+            format!("`{username}` is already taken — pick another name")
+        }
+        other => other.to_string(),
+    })?;
+
+    crate::audit::record(
+        pool,
+        None,
+        "user.created",
+        "user",
+        Some(id),
+        serde_json::json!({ "username": username, "role": "admin", "bootstrap": true }),
+    )
+    .await;
+
+    report.note(format!(
+        "created administrator `{username}` — the demo logins are no longer the way in"
+    ));
+    Ok(())
+}
+
+/// What the login screen may advertise.
+///
+/// The block of demo credentials on the sign-in page has to answer to the
+/// same switch as the accounts themselves — otherwise `--no-demo-accounts`
+/// removes the logins and leaves the front door still printed with their
+/// passwords. Absent means on: an installation seeded before the switch
+/// existed behaved that way, and a settings read must not change it by
+/// missing.
+pub const DEMO_ACCOUNTS_KEY: &str = "demo_accounts_enabled";
+
+pub async fn demo_accounts_enabled(pool: &PgPool) -> sqlx::Result<bool> {
+    let row: Option<(serde_json::Value,)> =
+        sqlx::query_as("SELECT value FROM settings WHERE key = $1")
+            .bind(DEMO_ACCOUNTS_KEY)
+            .fetch_optional(pool)
+            .await?;
+    Ok(row
+        .and_then(|(v,)| v.as_bool())
+        .unwrap_or(true))
+}
+
+async fn seed_demo_flag(
+    pool: &PgPool,
+    enabled: bool,
+    report: &mut SeedReport,
+) -> Result<(), String> {
+    // One-way like the accounts themselves. A plain seed — someone refreshing
+    // reference data six months later, forgetting the flag — must not silently
+    // re-advertise credentials whose accounts are dead. Turning the switch off
+    // is a decision; turning it back on is not something a forgotten flag does
+    // by accident, it is done by writing the settings row by hand or by a
+    // future admin surface, where somebody means it.
+    let sql = if enabled {
+        "INSERT INTO settings (key, value, updated_at) VALUES ($1, $2, now())
+         ON CONFLICT (key) DO NOTHING"
+    } else {
+        "INSERT INTO settings (key, value, updated_at) VALUES ($1, $2, now())
+         ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = now()"
+    };
+    sqlx::query(sql)
+        .bind(DEMO_ACCOUNTS_KEY)
+        .bind(serde_json::json!(enabled))
+        .execute(pool)
+        .await
+        .map_err(|e| e.to_string())?;
+    report.note(format!(
+        "demo accounts {}",
+        if enabled { "enabled" } else { "deactivated for good" }
+    ));
     Ok(())
 }
 
 /// The module axis. Re-running refreshes the grants rather than leaving stale
 /// ones behind, because a seed is how a site is brought up to date.
 async fn seed_module_access(pool: &PgPool, report: &mut SeedReport) -> Result<(), String> {
-    let admin = id("user:admin");
+    // The granting hand, read back rather than recomputed. `seed_users` has
+    // just run, so the account exists — but on an installation renamed after
+    // the fact its id is not the one the seed namespace would derive from the
+    // name. `granted_by` is a foreign key into `users`, so binding a derived
+    // id that no row carries would fail the insert exactly where the lookup
+    // cannot.
+    let admin: Option<Uuid> = sqlx::query_scalar("SELECT id FROM users WHERE username = 'demo-admin'")
+        .fetch_optional(pool)
+        .await
+        .map_err(|e| e.to_string())?;
+    let admin = admin.unwrap_or_else(|| id("user:demo-admin"));
     for (username, module, role, scope) in MODULE_GRANTS.iter() {
         let scope_ids: Vec<Uuid> = scope.iter().map(|c| id(&format!("unit:{c}"))).collect();
         sqlx::query(

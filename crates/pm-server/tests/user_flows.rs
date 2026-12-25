@@ -580,7 +580,7 @@ async fn coordinator_full_patient_journey() {
     let _serial = lock();
     let srv = server().await;
     let db = pool().await;
-    let api = Api::anonymous(&srv.base).login("admin", "admin-libre-2026");
+    let api = Api::anonymous(&srv.base).login("demo-admin", "admin-libre-2026");
 
     let beds = free_beds(&db, "CAR", 2).await;
     let (bed_a, _room_a, _) = beds[0];
@@ -715,7 +715,7 @@ async fn double_discharge_is_exactly_one_discharge() {
     let _serial = lock();
     let srv = server().await;
     let db = pool().await;
-    let api = Api::anonymous(&srv.base).login("admin", "admin-libre-2026");
+    let api = Api::anonymous(&srv.base).login("demo-admin", "admin-libre-2026");
 
     let (bed, _, _) = free_beds(&db, "CAR", 1).await[0];
     let patient = create_patient(&api);
@@ -798,7 +798,7 @@ async fn hygiene_turnover_claim_check_signoff() {
     let _serial = lock();
     let srv = server().await;
     let db = pool().await;
-    let api = Api::anonymous(&srv.base).login("admin", "admin-libre-2026");
+    let api = Api::anonymous(&srv.base).login("demo-admin", "admin-libre-2026");
 
     // A room comes due for a turnover. `standard` is the kind the shipped
     // seed attaches a checklist template to — see the note in the test report
@@ -955,13 +955,13 @@ async fn permission_doors_hold() {
     // account exists.
     let r = anon.post(
         "/api/auth/login",
-        json!({ "username": "admin", "password": "not-the-password" }),
+        json!({ "username": "demo-admin", "password": "not-the-password" }),
     );
     assert_eq!(r.status, 401);
     assert_eq!(r.json()["code"], "unauthorized");
 
     // The view-only account may look but may not write.
-    let viewer = anon.login("viewer", "viewer-libre-2026");
+    let viewer = anon.login("demo-viewer", "viewer-libre-2026");
     assert_eq!(viewer.get("/api/auth/me").status, 200);
     let r = viewer.post(
         "/api/patients",
@@ -1043,7 +1043,7 @@ async fn permission_doors_hold() {
         "minting a ticket must require a session"
     );
 
-    let admin = anon.login("admin", "admin-libre-2026");
+    let admin = anon.login("demo-admin", "admin-libre-2026");
     let token = admin.token.clone().unwrap();
     // The raw session token in the URL is refused outright. It used to work, and
     // it was the whole reason the long-lived credential appeared in proxy logs
@@ -1132,7 +1132,7 @@ async fn cookie_session_requires_the_csrf_echo_and_bearer_does_not() {
 
     let login = anon.post(
         "/api/auth/login",
-        json!({ "username": "admin", "password": "admin-libre-2026" }),
+        json!({ "username": "demo-admin", "password": "admin-libre-2026" }),
     );
     assert_eq!(login.status, 200, "login failed: {}", login.raw);
 
@@ -1199,7 +1199,7 @@ async fn cookie_session_requires_the_csrf_echo_and_bearer_does_not() {
         "a cookie must authenticate a read: {}",
         me.raw
     );
-    assert_eq!(me.json()["username"].as_str(), Some("admin"));
+    assert_eq!(me.json()["username"].as_str(), Some("demo-admin"));
     assert_eq!(
         me.json()["csrf_token"].as_str(),
         Some(csrf.as_str()),
@@ -1315,7 +1315,7 @@ async fn export_requires_the_flag_and_stays_inside_the_units_you_were_given() {
     let db = pool().await;
     let anon = Api::anonymous(&srv.base);
 
-    let admin = anon.login("admin", "admin-libre-2026");
+    let admin = anon.login("demo-admin", "admin-libre-2026");
     // car-coord sees CAR and MED, and nothing else.
     let coord = anon.login("car-coord", "coordinator-libre-2026");
 
@@ -1455,7 +1455,7 @@ async fn export_requires_the_flag_and_stays_inside_the_units_you_were_given() {
     // --- an administrator cannot be "revoked" with this flag ---
     // They hold export implicitly, so writing false would change nothing; the
     // route refuses rather than letting someone believe they had revoked it.
-    let admin_id: Uuid = sqlx::query_scalar("SELECT id FROM users WHERE username = 'admin'")
+    let admin_id: Uuid = sqlx::query_scalar("SELECT id FROM users WHERE username = 'demo-admin'")
         .fetch_one(&db)
         .await
         .expect("the seeded admin exists");
@@ -1524,7 +1524,7 @@ async fn the_patient_directory_is_scoped_and_the_cross_unit_lookup_is_audited() 
     let db = pool().await;
     let anon = Api::anonymous(&srv.base);
 
-    let admin = anon.login("admin", "admin-libre-2026");
+    let admin = anon.login("demo-admin", "admin-libre-2026");
     // car-coord is scoped to CAR and MED. PED is outside the scope.
     let coord = anon.login("car-coord", "coordinator-libre-2026");
 
@@ -1644,7 +1644,7 @@ async fn export_download_is_audited() {
     let _serial = lock();
     let srv = server().await;
     let db = pool().await;
-    let admin = Api::anonymous(&srv.base).login("admin", "admin-libre-2026");
+    let admin = Api::anonymous(&srv.base).login("demo-admin", "admin-libre-2026");
 
     let before: i64 =
         sqlx::query_scalar("SELECT count(*) FROM audit_log WHERE action = 'export.downloaded'")
@@ -2050,7 +2050,7 @@ async fn form_engine_scores_a_braden_fiche_and_freezes_during_crisis() {
     let _serial = lock();
     let srv = server().await;
     let db = pool().await;
-    let admin = Api::anonymous(&srv.base).login("admin", "admin-libre-2026");
+    let admin = Api::anonymous(&srv.base).login("demo-admin", "admin-libre-2026");
     let crisis = Api::anonymous(&srv.base).login("crisis", "crise-libre-2026");
     clear_active_crisis(&crisis);
 

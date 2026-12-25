@@ -201,6 +201,7 @@ export const api = {
   bootstrap: () => request<Bootstrap>('/api/bootstrap'),
   /** Public: the login screen needs the hospital's colours before it has a token. */
   branding: () => request<Branding>('/api/branding'),
+  demoAccounts: () => request<{ demo_accounts_enabled: boolean }>('/api/demo-accounts'),
   cockpit: (at?: string) =>
     request<Cockpit>(`/api/cockpit${at ? `?at=${encodeURIComponent(at)}` : ''}`),
   planning: (from: string, days: number) =>

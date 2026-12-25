@@ -116,7 +116,7 @@ async fn login(
     }
 
     let row: Option<UserRow> = sqlx::query_as(
-        "SELECT id, username, display_name, password_hash, role, locale, unit_scope, export_allowed, failed_logins, locked_until
+        "SELECT id, username, display_name, password_hash, role, locale, unit_scope, is_active, export_allowed, failed_logins, locked_until
            FROM users WHERE lower(username) = $1",
     )
     .bind(&username)
@@ -176,6 +176,30 @@ async fn login(
             "user",
             Some(user.id),
             serde_json::json!({ "username": username, "reason": "locked" }),
+        )
+        .await;
+        return Err(ApiError::Unauthorized(
+            "invalid username or password".into(),
+        ));
+    }
+
+    // A deactivated account gets the same generic answer, for the same reasons
+    // as a locked one. The distinction is real — somebody switched the account
+    // off — but it belongs in the audit trail, not in the response. Note what
+    // is *not* touched: the account's own failure counter. Its door is already
+    // shut by decision, not by suspicion, and failed tries against it must not
+    // rewrite that state. This is the check that makes `is_active` mean
+    // something; without it the column would be decoration and a deactivated
+    // demo account would still log in.
+    if !user.is_active {
+        state.login_throttle.record_failure(ip, throttle_window);
+        crate::audit::record(
+            &state.pool,
+            None,
+            "login.failed",
+            "user",
+            Some(user.id),
+            serde_json::json!({ "username": username, "reason": "inactive" }),
         )
         .await;
         return Err(ApiError::Unauthorized(
@@ -384,6 +408,7 @@ struct UserRow {
     role: String,
     locale: String,
     unit_scope: Vec<Uuid>,
+    is_active: bool,
     export_allowed: bool,
     failed_logins: i32,
     locked_until: Option<chrono::DateTime<Utc>>,

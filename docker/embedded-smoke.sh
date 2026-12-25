@@ -38,7 +38,7 @@ URL=$("$BIN" db url)
 tail -3 /tmp/seed.log
 
 echo "== login over HTTPS =="
-BODY='{"username":"admin","password":"admin-libre-2026"}'
+BODY='{"username":"demo-admin","password":"admin-libre-2026"}'
 timeout 15 sh -c "printf 'POST /api/auth/login HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\nContent-Length: ${#BODY}\r\nConnection: close\r\n\r\n$BODY' \
   | openssl s_client -CAfile '$CA' -connect 127.0.0.1:8443 -servername localhost -quiet 2>/dev/null" > /tmp/login 2>/dev/null
 LOGIN=$(tr -d '\r' < /tmp/login | tail -1)

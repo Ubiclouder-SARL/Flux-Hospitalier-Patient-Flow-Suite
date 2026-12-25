@@ -56,7 +56,7 @@ Sin instalación: el ejecutable y sus datos caben en una carpeta, y la carpeta s
 .\flux-hospitalier.exe serve --embedded
 ```
 
-Interfaz: **https://localhost:8443** — acceso `admin` / `admin-libre-2026`, **cámbielo de
+Interfaz: **https://localhost:8443** — acceso `demo-admin` / `admin-libre-2026`, **cámbielo de
 inmediato**.
 
 - `seed` inserta la configuración incluida en el producto (unidades, franjas de edad, reglas,
@@ -76,7 +76,7 @@ el puerto **5433**, conforme a la URL por defecto
 | Comando | Efecto |
 |---|---|
 | `migrate` | crea o actualiza el esquema |
-| `seed` | inserta la configuración incluida — `--demo`: pacientes ficticios, `--force`: borra antes |
+| `seed` | inserta la configuración incluida — `--demo`: pacientes ficticios, `--force`: borra antes, `--no-demo-accounts`: desactiva las cuentas `demo-*` |
 | `serve` | arranca el servidor (HTTPS por defecto, migraciones automáticas) |
 | `serve --embedded` | usa el clúster PostgreSQL integrado |
 | `serve --http` | HTTP simple — solo en una red de confianza |
