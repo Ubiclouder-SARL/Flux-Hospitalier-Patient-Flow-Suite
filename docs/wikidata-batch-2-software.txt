@@ -1,0 +1,21 @@
+CREATE
+LAST	Len	"Flux Hospitalier — Patient Flow Suite"
+LAST	Den	"free and open-source software for non-medical patient flow management in hospitals"
+LAST	Ffr	"Flux Hospitalier — Gestion non médicale des patients"
+LAST	Dfr	"logiciel libre de gestion non médicale du flux des patients à l'hôpital"
+LAST	Aliasesen	"Flux Hospitalier|Patient Flow Suite"
+LAST	Aliasesfr	"Flux Hospitalier|Gestion non médicale des patients"
+LAST	P31	Q7397
+LAST	P31	Q3751111
+LAST	P348	0.1.0
+LAST	P571	+2026-11-07T00:00:00Z/11
+LAST	P577	+2026-11-07T00:00:00Z/11
+LAST	P275	Q123162019
+LAST	P170	REMPLACER_PAR_Q_DU_DEVELOPPEUR
+LAST	P856	"https://www.ubiclouder.com"
+LAST	P1324	"https://github.com/Ubiclouder-SARL/Flux-Hospitalier-Patient-Flow-Suite"	S10627	Q364
+LAST	P277	Q575650
+LAST	P277	Q978185
+LAST	P277	Q47607
+LAST	P306	Q1406
+LAST	P306	Q388

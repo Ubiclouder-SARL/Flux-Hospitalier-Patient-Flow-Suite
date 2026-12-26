@@ -1,0 +1,8 @@
+CREATE
+LAST	Len	"UbiClouder SARL"
+LAST	Den	"French software company"
+LAST	Ffr	"UbiClouder SARL"
+LAST	Dfr	"entreprise française de logiciels de gestion hospitalière"
+LAST	P31	Q783794
+LAST	P856	"https://www.ubiclouder.com"
+LAST	P2037	"Ubiclouder-SARL"
