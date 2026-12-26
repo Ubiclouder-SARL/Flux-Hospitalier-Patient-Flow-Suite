@@ -44,7 +44,9 @@ Aucun diagnostic, aucun soin, aucune donnée clinique.
 | **Plan blanc** | Déclenchement, capacité de crise, rappels, triage, supervision, fiches dynamiques, recoupement, réconciliation, journal, levée |
 
 Les huit modules sont dans l'exécutable, sans option payante. Ce qu'un utilisateur voit dépend
-de son rôle et de ses unités, pas d'une licence.
+de son rôle et de ses unités, pas d'une licence. L'utilisation quotidienne des sept modules
+logistiques est documentée dans [docs/documentation-logistique.md](docs/documentation-logistique.md) ;
+le module Plan blanc (gestion de crise) dans [docs/documentation-plan-blanc.md](docs/documentation-plan-blanc.md).
 
 ## Démarrage rapide
 
@@ -213,6 +215,11 @@ est dans [SECURITY.md](SECURITY.md).
 
 ## Documentation
 
+- [docs/documentation-logistique.md](docs/documentation-logistique.md) — utilisation au
+  quotidien : lits, repas, transports, services, hygiène, matériel, visites.
+- [docs/documentation-plan-blanc.md](docs/documentation-plan-blanc.md) — gestion de crise :
+  déclenchement, capacité, rappels, triage, cellules, journal, levée.
+- [docs/README.md](docs/README.md) — index de la documentation utilisateur.
 - [SECURITY.md](SECURITY.md) — signaler une faille, durcissement d'exploitation, versions supportées.
 - [docs/security-release-2026-12-02.md](docs/security-release-2026-12-02.md) — contrôles appliqués
   lors de la dernière revue de sécurité, et éléments restants à surveiller.
