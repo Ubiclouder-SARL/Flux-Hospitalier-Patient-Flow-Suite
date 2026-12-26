@@ -99,11 +99,12 @@ export function PbTriggerPage({ boot, user, module }: Props) {
   // picks on this screen change what the plan owns — the plan id alone
   // never changes while the crisis runs.
   const [bedTick, setBedTick] = useState(0);
-  // Inline editing of the running plan's facts (reason, commander, hour).
+  // Inline editing of the running plan's facts (reason, beds, commander, hour).
   // Only one plan can be edited at a time, and only the active one.
   const [editing, setEditing] = useState(false);
   const [editReason, setEditReason] = useState('');
   const [editCommander, setEditCommander] = useState('');
+  const [editBeds, setEditBeds] = useState('');
   const [editWhen, setEditWhen] = useState('');
   // The "Nouveau plan blanc" dialog: lift (when one runs), then create.
   const [newOpen, setNewOpen] = useState(false);
@@ -435,6 +436,7 @@ export function PbTriggerPage({ boot, user, module }: Props) {
     if (!view) return;
     setEditReason(view.trigger_reason);
     setEditCommander(view.commander_name ?? '');
+    setEditBeds(view.beds_requested === null ? '' : String(view.beds_requested));
     setEditWhen(toLocalInput(view.triggered_at));
     setEditing(true);
   }
@@ -443,11 +445,24 @@ export function PbTriggerPage({ boot, user, module }: Props) {
     if (!view || view.status !== 'active') return;
     setBusy(true);
     try {
-      const body: { trigger_reason?: string; commander_name?: string; triggered_at?: string } = {};
+      const body: {
+        trigger_reason?: string;
+        commander_name?: string;
+        beds_requested?: number;
+        triggered_at?: string;
+      } = {};
       if (editReason.trim() && editReason.trim() !== view.trigger_reason)
         body.trigger_reason = editReason.trim();
       if (editCommander.trim() !== (view.commander_name ?? ''))
         body.commander_name = editCommander.trim();
+      // The estimate is revised as the situation unfolds — but only a real
+      // number counts. A blank box leaves the stated number untouched.
+      const bedsTyped = editBeds.trim();
+      if (bedsTyped !== '') {
+        const beds = Number(bedsTyped);
+        if (Number.isInteger(beds) && beds >= 0 && beds !== view.beds_requested)
+          body.beds_requested = beds;
+      }
       if (editWhen) {
         const when = new Date(editWhen).toISOString();
         if (when !== view.triggered_at) body.triggered_at = when;
@@ -689,13 +704,26 @@ export function PbTriggerPage({ boot, user, module }: Props) {
                 <dd>{printStamp(view.triggered_at)}</dd>
               )}
             </div>
-            {/* The number the plan was opened for, stated at the trigger —
-                shown next to what actually lives now, the gap between the
-                two being exactly what later openings and closings mean. */}
-            {view.beds_requested !== null && (
+            {/* The number the plan was opened for, stated at the trigger and
+                revisable like every other stated fact — the estimate made at
+                the PC is corrected as the situation unfolds. Shown while
+                editing even when it was never stated, so the blank can be
+                filled in. */}
+            {(view.beds_requested !== null || editing) && (
               <div>
                 <dt>{t('pb.trigger.bedsAskedLabel')}</dt>
-                <dd>{t('pb.trigger.bedsN', { count: view.beds_requested })}</dd>
+                {editing ? (
+                  <dd>
+                    <input
+                      type="number"
+                      min={0}
+                      value={editBeds}
+                      onChange={(e) => setEditBeds(e.target.value)}
+                    />
+                  </dd>
+                ) : (
+                  <dd>{t('pb.trigger.bedsN', { count: view.beds_requested ?? 0 })}</dd>
+                )}
               </div>
             )}
             {/* Triggerer and commander are the same person until the plan

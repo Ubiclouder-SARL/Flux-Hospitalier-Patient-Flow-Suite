@@ -547,10 +547,15 @@ export const api = {
         body: JSON.stringify({ reason }),
       }),
 
-    /** Correct the public facts of a running plan (reason, commander, hour). */
+    /** Correct the public facts of a running plan (reason, beds, commander, hour). */
     update: (
       id: string,
-      body: { trigger_reason?: string; commander_name?: string; triggered_at?: string },
+      body: {
+        trigger_reason?: string;
+        commander_name?: string;
+        beds_requested?: number;
+        triggered_at?: string;
+      },
     ) =>
       request<PbActivation>(`/api/plan-blanc/${id}`, {
         method: 'PATCH',

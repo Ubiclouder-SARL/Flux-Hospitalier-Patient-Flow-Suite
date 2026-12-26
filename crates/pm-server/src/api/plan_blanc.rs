@@ -188,6 +188,9 @@ struct ActivationPatch {
     trigger_reason: Option<String>,
     /// Who commands the plan. Blank reverts to "whoever triggered it".
     commander_name: Option<String>,
+    /// How many beds the plan asked for. The estimate is revised as the
+    /// situation unfolds; the revised number is what the next screen works to.
+    beds_requested: Option<i32>,
     /// The real start, RFC-3339. The call log arrives and the hour gets
     /// corrected — that is a fact being fixed, not a fact being laundered.
     triggered_at: Option<String>,
@@ -246,6 +249,21 @@ async fn update_activation(
                 .execute(&state.pool)
                 .await?;
             changed.push("responsable");
+        }
+    }
+    if let Some(beds) = body.beds_requested {
+        ApiError::ensure(
+            beds >= 0,
+            ApiError::BadRequest,
+            "the number of beds asked for cannot be negative",
+        )?;
+        if Some(beds) != act.beds_requested {
+            sqlx::query("UPDATE pb_activations SET beds_requested = $2 WHERE id = $1")
+                .bind(id)
+                .bind(beds)
+                .execute(&state.pool)
+                .await?;
+            changed.push("nombre de lits demandés");
         }
     }
     if let Some(ts) = &body.triggered_at {
