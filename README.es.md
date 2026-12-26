@@ -41,7 +41,7 @@ Sin diagnóstico, sin tratamiento, sin datos clínicos.
 | **Higiene** | Tablero de limpieza, rondas |
 | **Material** | Órdenes, registro, planes |
 | **Visitas** | Sala de recepción, horarios de visita |
-| **Plan de emergencias** | Activación, capacidad de crisis, llamamientos, triage, fichas, diario, levantamiento |
+| **Plan de emergencias** | Activación, capacidad de crisis, llamamientos, triage, supervisión, fichas dinámicas, contraste, conciliación, diario, levantamiento |
 
 Los ocho módulos están en el ejecutable, sin opción de pago. Lo que ve un usuario depende de su
 rol y de sus unidades, no de una licencia.

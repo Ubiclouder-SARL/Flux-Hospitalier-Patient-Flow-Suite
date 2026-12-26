@@ -979,7 +979,7 @@ async fn permission_doors_hold() {
 
     // Housekeeping is scoped to its own units (PED, GER by the shipped seed):
     // a CAR room is not theirs to claim.
-    let cleaning = anon.login("cleaning", "menage-libre-2026");
+    let cleaning = anon.login("demo-cleaning", "menage-libre-2026");
     let car_room: Uuid = sqlx::query_scalar(
         "SELECT r.id FROM rooms r JOIN units u ON u.id = r.unit_id WHERE u.code = 'CAR' LIMIT 1",
     )
@@ -999,7 +999,7 @@ async fn permission_doors_hold() {
     // A coordinator placed outside their own ward: the placement rules refuse
     // the cross-unit admission (403 door, or a rule verdict that says no and
     // writes nothing).
-    let ped = anon.login("ped-coord", "coordinator-libre-2026");
+    let ped = anon.login("demo-ped-coord", "coordinator-libre-2026");
     let (car_bed, _, _) = free_beds(&db, "CAR", 1).await[0];
     let patient = create_patient(&ped);
     let now = chrono::Utc::now().to_rfc3339();
@@ -1317,9 +1317,9 @@ async fn export_requires_the_flag_and_stays_inside_the_units_you_were_given() {
 
     let admin = anon.login("demo-admin", "admin-libre-2026");
     // car-coord sees CAR and MED, and nothing else.
-    let coord = anon.login("car-coord", "coordinator-libre-2026");
+    let coord = anon.login("demo-car-coord", "coordinator-libre-2026");
 
-    let coord_id: Uuid = sqlx::query_scalar("SELECT id FROM users WHERE username = 'car-coord'")
+    let coord_id: Uuid = sqlx::query_scalar("SELECT id FROM users WHERE username = 'demo-car-coord'")
         .fetch_one(&db)
         .await
         .expect("the seeded car-coord account exists");
@@ -1472,7 +1472,7 @@ async fn export_requires_the_flag_and_stays_inside_the_units_you_were_given() {
     // And the grant is auditable: both moves left a row behind.
     let audited: i64 = sqlx::query_scalar(
         "SELECT count(*) FROM audit_log WHERE action IN ('user.export.granted', 'user.export.revoked') \
-           AND detail->>'username' = 'car-coord'",
+           AND detail->>'username' = 'demo-car-coord'",
     )
     .fetch_one(&db)
     .await
@@ -1526,7 +1526,7 @@ async fn the_patient_directory_is_scoped_and_the_cross_unit_lookup_is_audited() 
 
     let admin = anon.login("demo-admin", "admin-libre-2026");
     // car-coord is scoped to CAR and MED. PED is outside the scope.
-    let coord = anon.login("car-coord", "coordinator-libre-2026");
+    let coord = anon.login("demo-car-coord", "coordinator-libre-2026");
 
     let tag = Uuid::now_v7().simple().to_string();
     let tag = tag.get(..8).expect("a uuid is at least 8 chars").to_owned();
@@ -1740,7 +1740,7 @@ async fn victim_chain_triage_routes_to_target_unit() {
     let _serial = lock();
     let srv = server().await;
     let db = pool().await;
-    let crisis = Api::anonymous(&srv.base).login("crisis", "crise-libre-2026");
+    let crisis = Api::anonymous(&srv.base).login("demo-crisis", "crise-libre-2026");
     clear_active_crisis(&crisis);
     let activation = start_crisis(&crisis);
 
@@ -1806,8 +1806,8 @@ async fn victim_chain_deviation_raises_supervision_and_four_eyes() {
     let _serial = lock();
     let srv = server().await;
     let db = pool().await;
-    let crisis = Api::anonymous(&srv.base).login("crisis", "crise-libre-2026");
-    let supervisor = Api::anonymous(&srv.base).login("supervision", "supervision-libre-2026");
+    let crisis = Api::anonymous(&srv.base).login("demo-crisis", "crise-libre-2026");
+    let supervisor = Api::anonymous(&srv.base).login("demo-supervision", "supervision-libre-2026");
     clear_active_crisis(&crisis);
     let activation = start_crisis(&crisis);
 
@@ -1889,8 +1889,8 @@ async fn recoupement_reconciles_identity_and_preserves_birth_name() {
     let _serial = lock();
     let srv = server().await;
     let db = pool().await;
-    let crisis = Api::anonymous(&srv.base).login("crisis", "crise-libre-2026");
-    let recoupeur = Api::anonymous(&srv.base).login("recoupement", "recoupement-libre-2026");
+    let crisis = Api::anonymous(&srv.base).login("demo-crisis", "crise-libre-2026");
+    let recoupeur = Api::anonymous(&srv.base).login("demo-recoupement", "recoupement-libre-2026");
     clear_active_crisis(&crisis);
     let activation = start_crisis(&crisis);
 
@@ -1937,7 +1937,7 @@ async fn recoupement_reconciles_identity_and_preserves_birth_name() {
     );
 
     // A supervision approver is not a recoupement officer.
-    let supervisor = Api::anonymous(&srv.base).login("supervision", "supervision-libre-2026");
+    let supervisor = Api::anonymous(&srv.base).login("demo-supervision", "supervision-libre-2026");
     let wrong_role = supervisor.post(
         &format!("/api/plan-blanc/{activation}/corrections/{cid}/approve"),
         json!({}),
@@ -1984,8 +1984,8 @@ async fn reconciliation_checklist_tracks_what_blocks_return_to_normal() {
     let _serial = lock();
     let srv = server().await;
     let db = pool().await;
-    let crisis = Api::anonymous(&srv.base).login("crisis", "crise-libre-2026");
-    let supervisor = Api::anonymous(&srv.base).login("supervision", "supervision-libre-2026");
+    let crisis = Api::anonymous(&srv.base).login("demo-crisis", "crise-libre-2026");
+    let supervisor = Api::anonymous(&srv.base).login("demo-supervision", "supervision-libre-2026");
     clear_active_crisis(&crisis);
     let activation = start_crisis(&crisis);
 
@@ -2051,7 +2051,7 @@ async fn form_engine_scores_a_braden_fiche_and_freezes_during_crisis() {
     let srv = server().await;
     let db = pool().await;
     let admin = Api::anonymous(&srv.base).login("demo-admin", "admin-libre-2026");
-    let crisis = Api::anonymous(&srv.base).login("crisis", "crise-libre-2026");
+    let crisis = Api::anonymous(&srv.base).login("demo-crisis", "crise-libre-2026");
     clear_active_crisis(&crisis);
 
     // The seeded Braden template is active.

@@ -250,7 +250,7 @@ export function PbRecallsPage({ boot, user, module }: Props) {
         busy={busy}
         actions={<ExportButton dataset="pb_recalls" />}
       >
-        <div className="filter-group">
+        <div className="filter-group pb-activation-picker">
           <label htmlFor="pb-rec-act">{t('pb.capacity.activation')}</label>
           <select id="pb-rec-act" value={activeId} onChange={(e) => setActiveId(e.target.value)}>
             {activations.length === 0 && <option value="">{t('pb.status.none')}</option>}

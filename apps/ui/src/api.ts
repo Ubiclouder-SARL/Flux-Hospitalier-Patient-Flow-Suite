@@ -527,6 +527,9 @@ export const api = {
     /** Trigger the plan, optionally standing beds up in the same breath. */
     activate: (body: {
       reason: string;
+      beds_requested?: number;
+      commander_name?: string;
+      triggered_at?: string;
       open?: {
         rooms?: { room_id: string; beds: number; convert?: boolean }[];
         reactivate?: string[];
@@ -542,6 +545,16 @@ export const api = {
       request<PbLiftReport>(`/api/plan-blanc/${id}/lift`, {
         method: 'POST',
         body: JSON.stringify({ reason }),
+      }),
+
+    /** Correct the public facts of a running plan (reason, commander, hour). */
+    update: (
+      id: string,
+      body: { trigger_reason?: string; commander_name?: string; triggered_at?: string },
+    ) =>
+      request<PbActivation>(`/api/plan-blanc/${id}`, {
+        method: 'PATCH',
+        body: JSON.stringify(body),
       }),
 
     capacity: (id: string) => request<PbCapacity>(`/api/plan-blanc/${id}/capacity`),

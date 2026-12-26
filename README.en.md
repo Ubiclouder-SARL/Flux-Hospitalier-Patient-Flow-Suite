@@ -41,7 +41,7 @@ No diagnosis, no care, no clinical data.
 | **Hygiene** | Housekeeping board, rounds |
 | **Equipment** | Work orders, register, plans |
 | **Visits** | Reception lobby, visiting hours |
-| **Surge plan** | Trigger, surge capacity, recalls, triage, patient sheets, journal, stand-down |
+| **Surge plan** | Trigger, surge capacity, recalls, triage, supervision, dynamic forms, cross-checking, reconciliation, journal, stand-down |
 
 All eight modules ship in the executable, with no paid option. What a user sees depends on their
 role and their units, not on a licence.

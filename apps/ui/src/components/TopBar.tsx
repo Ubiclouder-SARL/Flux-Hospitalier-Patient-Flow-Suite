@@ -18,7 +18,7 @@ export function TopBar({ user, onSignOut }: Props) {
       <span className="spacer" />
 
       <label className="lang-picker" style={{ marginBottom: 0, display: 'flex', alignItems: 'center', gap: '0.4rem' }}>
-        {t('auth.language')}
+        <span>{t('auth.language')}</span>
         <select
           value={i18n.language}
           style={{ width: 'auto' }}

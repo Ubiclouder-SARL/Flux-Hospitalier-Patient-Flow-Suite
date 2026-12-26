@@ -41,7 +41,7 @@ Aucun diagnostic, aucun soin, aucune donnée clinique.
 | **Hygiène** | Tableau ménage, tournées |
 | **Matériel** | Ordres, registre, plans |
 | **Visites** | Hall d'accueil, heures de visite |
-| **Plan blanc** | Déclenchement, capacité de crise, rappels, triage, fiches, journal, levée |
+| **Plan blanc** | Déclenchement, capacité de crise, rappels, triage, supervision, fiches dynamiques, recoupement, réconciliation, journal, levée |
 
 Les huit modules sont dans l'exécutable, sans option payante. Ce qu'un utilisateur voit dépend
 de son rôle et de ses unités, pas d'une licence.

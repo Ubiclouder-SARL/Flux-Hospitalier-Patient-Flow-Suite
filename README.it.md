@@ -41,7 +41,7 @@ Nessuna diagnosi, nessuna cura, nessun dato clinico.
 | **Igiene** | Quadro pulizie, giri |
 | **Attrezzature** | Ordini di lavoro, registro, piani |
 | **Visite** | Accoglienza, orari di visita |
-| **Piano di emergenza** | Attivazione, capacità di crisi, richiami, triage, schede, registro, chiusura |
+| **Piano di emergenza** | Attivazione, capacità di crisi, richiami, triage, supervisione, schede dinamiche, riscontro, riconciliazione, registro, chiusura |
 
 Tutti e otto i moduli sono nell'eseguibile, senza opzioni a pagamento. Ciò che un utente vede
 dipende dal suo ruolo e dalle sue unità, non da una licenza.

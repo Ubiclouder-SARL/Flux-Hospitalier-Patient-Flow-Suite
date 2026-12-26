@@ -73,6 +73,7 @@ pub async fn seed(pool: &PgPool, opts: SeedOptions) -> Result<SeedReport, String
         seed_patients(pool, &mut report).await?;
         seed_pb_pool(pool, &mut report).await?;
         seed_stays(pool, &mut report).await?;
+        seed_pb_crisis_demo(pool, &mut report).await?;
     }
 
     Ok(report)
@@ -886,6 +887,731 @@ async fn seed_pb_pool(pool: &PgPool, report: &mut SeedReport) -> Result<(), Stri
     Ok(())
 }
 
+// ---------------------------------------------------------------------------
+// The plan-blanc demo scenario
+// ---------------------------------------------------------------------------
+
+/// One triage line of the demo.
+///
+/// The PB codes sit at PB4-021 and above so the victim-chain tests, which
+/// work the first handful of the pool, never collide with the demo's own
+/// victims.
+struct PbDemoVictim<'a> {
+    code: &'a str,
+    crisis_unit: &'a str,
+    severity: &'a str,
+    note: Option<&'a str>,
+    /// `None` is the U2A case: seen, counted, nothing placed.
+    admission_kind: Option<&'a str>,
+    /// The unit the victim ends up in (rule target, or the override).
+    target_unit: Option<&'a str>,
+    /// A bed the victim is booked into; `None` picks the first free one.
+    bed_label: Option<&'a str>,
+    /// True when the placement ignores the destination rule — which must
+    /// leave a pending supervision request behind, exactly as the API would.
+    deviation: bool,
+    minutes_after_start: i64,
+}
+
+const PB_DEMO_VICTIMS: [PbDemoVictim<'static>; 6] = [
+    PbDemoVictim {
+        code: "PB4-021",
+        crisis_unit: "U1",
+        severity: "critical",
+        note: Some("Atteinte thoracique, placée sous surveillance rapprochée."),
+        admission_kind: Some("stationnaire"),
+        target_unit: Some("ARH"),
+        bed_label: None,
+        deviation: false,
+        minutes_after_start: 55,
+    },
+    PbDemoVictim {
+        code: "PB4-022",
+        crisis_unit: "U1",
+        severity: "urgent",
+        note: Some("Placée au CAR au lieu de l'ARH : accueil renforcé saturé à l'arrivée."),
+        admission_kind: Some("stationnaire"),
+        target_unit: Some("CAR"),
+        bed_label: None,
+        deviation: true,
+        minutes_after_start: 62,
+    },
+    PbDemoVictim {
+        code: "PB4-023",
+        crisis_unit: "U3A",
+        severity: "standard",
+        note: None,
+        admission_kind: Some("stationnaire"),
+        target_unit: Some("CAR"),
+        bed_label: None,
+        deviation: false,
+        minutes_after_start: 68,
+    },
+    PbDemoVictim {
+        code: "PB4-024",
+        crisis_unit: "U2P",
+        severity: "minor",
+        note: Some("Blessure légère, pansement et sortie après consultation."),
+        admission_kind: Some("ambulatoire"),
+        target_unit: Some("PUP"),
+        bed_label: None,
+        deviation: false,
+        minutes_after_start: 74,
+    },
+    PbDemoVictim {
+        code: "PB4-025",
+        crisis_unit: "U2A",
+        severity: "minor",
+        note: Some("Contusions sans signe de gravité. Rien à prendre en charge."),
+        admission_kind: None,
+        target_unit: None,
+        bed_label: None,
+        deviation: false,
+        minutes_after_start: 80,
+    },
+    PbDemoVictim {
+        code: "PB4-026",
+        crisis_unit: "U3A",
+        severity: "urgent",
+        note: None,
+        admission_kind: Some("stationnaire"),
+        target_unit: Some("CAR"),
+        bed_label: None,
+        deviation: false,
+        minutes_after_start: 86,
+    },
+];
+
+/// A complete Plan Blanc, running, so the module opens onto a live crisis.
+///
+/// Every screen below Déclenchement — rappels, triage, supervision,
+/// recoupement, réconciliation, journal — hangs off an activation. A demo
+/// database with no activation therefore shows ten working screens that all
+/// read empty, which reads as a broken product. This scenario is the shape a
+/// real crisis leaves behind: surge beds owned by the activation (one room
+/// converted for the purpose, so the lift has a conversion to undo), a recall
+/// list caught mid-campaign with all five statuses represented, a triage
+/// batch routed by the CHL rules with one deliberate off-rule placement
+/// waiting on the supervision gate, an open ambulatory consultation, a
+/// pending identity correction for the recoupement cell, and a journal
+/// written as the crisis unfolded.
+///
+/// It is seeded only when the database has no activation at all: a hospital
+/// that has already run a real crisis has its own record, and this must not
+/// compete with it. Every row is deterministic, so the lift, the two approval
+/// gates and the return-to-normal checklist all work on it exactly as they
+/// would on a crisis triggered through the UI.
+async fn seed_pb_crisis_demo(pool: &PgPool, report: &mut SeedReport) -> Result<(), String> {
+    let existing: i64 = sqlx::query_scalar("SELECT count(*) FROM pb_activations")
+        .fetch_one(pool)
+        .await
+        .map_err(|e| e.to_string())?;
+    if existing > 0 {
+        return Ok(());
+    }
+
+    let crisis = demo_user(pool, "demo-crisis").await?;
+    let recall_worker = demo_user(pool, "demo-recall").await?;
+    let recoupeur = demo_user(pool, "demo-recoupement").await?;
+
+    let act = id("pbact:demo-crise");
+    let started = Utc::now() - Duration::hours(2);
+
+    sqlx::query(
+        "INSERT INTO pb_activations (id, status, trigger_reason, triggered_by, triggered_at, beds_requested)
+         VALUES ($1,'active',$2,$3,$4,8) ON CONFLICT (id) DO NOTHING",
+    )
+    .bind(act)
+    .bind("Accident d'un car de tourisme sur l'A36 — afflux massif de victimes (dispositif PB4)")
+    .bind(crisis)
+    .bind(started)
+    .execute(pool)
+    .await
+    .map_err(|e| e.to_string())?;
+
+    // --- The surge beds -------------------------------------------------------
+    // Two crisis rooms take beds inside their stated capacity; CAR102 is
+    // converted, the one case that raises the room's own capacity and records
+    // the previous value so the lift can put it back. The CAR surge beds are
+    // where three victims will be standing — which also means the lift will
+    // report them as `held` if the demo is lifted before they leave, exactly
+    // like a real crisis.
+    let mut surge_opened = 0usize;
+    surge_opened += demo_open_beds(pool, act, "U1900", 3).await?.len();
+    surge_opened += demo_open_beds(pool, act, "U3A900", 2).await?.len();
+    let car_beds = demo_convert_room(pool, act, "CAR102", 3).await?;
+    surge_opened += car_beds.len();
+
+    // Two rooms also own a bed that is switched off — an old row kept out of
+    // service. The surge screen offers "bring back what the room already has"
+    // next to "stand up new beds", and that option needs something to offer.
+    demo_offline_bed(pool, "U1901", "U1901-E1").await?;
+    demo_offline_bed(pool, "U3A900", "U3A900-E1").await?;
+
+    // --- Délestage: what two units undertake for the crisis -------------------
+    let targets: [(&str, i16, i16, Option<&str>); 2] = [
+        ("CAR", 2, 0, Some("Deux lits rendus disponibles pour la crise.")),
+        ("U1", 0, 4, Some("L'unité de crise peut absorber quatre arrivées directes.")),
+    ];
+    for (idx, (code, free, take, note)) in targets.iter().enumerate() {
+        let Some((unit_id, _)) = unit_by_code(pool, code).await? else {
+            continue;
+        };
+        sqlx::query(
+            "INSERT INTO pb_unit_targets
+                (id, activation_id, unit_id, free_beds, take_beds, declared_by, declared_at, note)
+             VALUES ($1,$2,$3,$4,$5,$6,$7,$8) ON CONFLICT (activation_id, unit_id) DO NOTHING",
+        )
+        .bind(id(&format!("pbtarget:demo:{idx}")))
+        .bind(act)
+        .bind(unit_id)
+        .bind(*free)
+        .bind(*take)
+        .bind(crisis)
+        .bind(started + Duration::minutes(45))
+        .bind(*note)
+        .execute(pool)
+        .await
+        .map_err(|e| e.to_string())?;
+    }
+
+    // --- The recall list, caught mid-campaign ----------------------------------
+    // All five statuses are represented because the whole point of the screen
+    // is triaging a phone list: who is coming, who has not been reached yet.
+    // (name, role, contact, status, note, acknowledged minutes ago,
+    //  expected minutes from now — `acknowledged` only where it applies)
+    let recalls: [(&str, &str, &str, &str, Option<&str>, Option<i64>, Option<i64>); 6] = [
+        (
+            "Claire Dubois",
+            "Cadre de santé",
+            "06 12 40 11 22",
+            "acknowledged",
+            None,
+            Some(150),
+            Some(-60),
+        ),
+        (
+            "Karim Benali",
+            "IDE anesthésiste",
+            "06 12 88 03 45",
+            "acknowledged",
+            None,
+            Some(60),
+            Some(60),
+        ),
+        (
+            "Sophie Marchand",
+            "Aide-soignante",
+            "06 45 71 09 08",
+            "called",
+            Some("Rappelée il y a vingt minutes, en route."),
+            None,
+            Some(90),
+        ),
+        ("Antoine Ferry", "Médecin urgentiste", "07 23 55 60 21", "to_call", None, None, None),
+        (
+            "Julien Weber",
+            "Brancardier",
+            "06 33 12 87 40",
+            "unreachable",
+            Some("Trois tentatives, pas de réponse."),
+            None,
+            None,
+        ),
+        (
+            "Nadia Cherif",
+            "IDE de bloc",
+            "06 51 09 77 33",
+            "declined",
+            Some("En congé maladie, indisponible."),
+            None,
+            None,
+        ),
+    ];
+    for (idx, (name, role, contact, status, note, ack_min, expected_min)) in
+        recalls.iter().enumerate()
+    {
+        sqlx::query(
+            "INSERT INTO pb_recalls
+                (id, activation_id, full_name, role_label, contact, status, expected_at,
+                 acknowledged_at, note, called_by, created_at, updated_at)
+             VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$11) ON CONFLICT (id) DO NOTHING",
+        )
+        .bind(id(&format!("pbrecall:demo:{idx}")))
+        .bind(act)
+        .bind(*name)
+        .bind(*role)
+        .bind(*contact)
+        .bind(*status)
+        .bind(expected_min.map(|m| Utc::now() + Duration::minutes(m)))
+        .bind(ack_min.map(|m| Utc::now() - Duration::minutes(m)))
+        .bind(*note)
+        .bind(recall_worker)
+        .bind(started + Duration::minutes(30))
+        .execute(pool)
+        .await
+        .map_err(|e| e.to_string())?;
+    }
+
+    // --- One delegation of command ----------------------------------------------
+    sqlx::query(
+        "INSERT INTO pb_delegations
+            (id, activation_id, from_user, to_user, to_name, scope, since, until_at, note)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9) ON CONFLICT (id) DO NOTHING",
+    )
+    .bind(id("pbdeleg:demo:1"))
+    .bind(act)
+    .bind(crisis)
+    .bind(recall_worker)
+    .bind("Béatrice Morel")
+    .bind("Liste d'appel et statuts de rappel")
+    .bind(started + Duration::minutes(10))
+    .bind(started + Duration::hours(8))
+    .bind("La cellule de crise garde la main sur les lits et le triage.")
+    .execute(pool)
+    .await
+    .map_err(|e| e.to_string())?;
+
+    // --- The triage batch ---------------------------------------------------------
+    // Each victim follows the CHL rule for their crisis unit — except PB4-022,
+    // which is the deviation the supervision gate is there to catch.
+    let mut next_car_bed = 0usize;
+    let mut placed = 0usize;
+    for victim in PB_DEMO_VICTIMS.iter() {
+        let pid = id(&format!("patient:{}", victim.code));
+        let Some((crisis_unit_id, _)) = unit_by_code(pool, victim.crisis_unit).await? else {
+            continue;
+        };
+        let recorded_at = started + Duration::minutes(victim.minutes_after_start);
+
+        let Some(kind) = victim.admission_kind else {
+            // 'none' is a decision, not an absence: counted, traced, no stay.
+            sqlx::query(
+                "INSERT INTO pb_triage_records
+                    (id, activation_id, patient_id, crisis_unit_id, severity, status,
+                     admission_kind, target_unit_id, target_unit_label, approval_state,
+                     recorded_by, recorded_at, note)
+                 VALUES ($1,$2,$3,$4,$5,'not_taken','none',NULL,NULL,'routed',$6,$7,$8)
+                 ON CONFLICT (id) DO NOTHING",
+            )
+            .bind(id(&format!("pbtriage:demo:{}", victim.code)))
+            .bind(act)
+            .bind(pid)
+            .bind(crisis_unit_id)
+            .bind(victim.severity)
+            .bind(crisis)
+            .bind(recorded_at)
+            .bind(victim.note)
+            .execute(pool)
+            .await
+            .map_err(|e| e.to_string())?;
+            continue;
+        };
+
+        let target_code = victim.target_unit.unwrap_or("CAR");
+        let Some((target_id, target_name)) = unit_by_code(pool, target_code).await? else {
+            continue;
+        };
+        let approval_state = if victim.deviation { "pending" } else { "routed" };
+        let triage_id = id(&format!("pbtriage:demo:{}", victim.code));
+
+        sqlx::query(
+            "INSERT INTO pb_triage_records
+                (id, activation_id, patient_id, crisis_unit_id, severity, status,
+                 admission_kind, target_unit_id, target_unit_label, approval_state,
+                 recorded_by, recorded_at, note)
+             VALUES ($1,$2,$3,$4,$5,'activated',$6,$7,$8,$9,$10,$11,$12)
+             ON CONFLICT (id) DO NOTHING",
+        )
+        .bind(triage_id)
+        .bind(act)
+        .bind(pid)
+        .bind(crisis_unit_id)
+        .bind(victim.severity)
+        .bind(kind)
+        .bind(target_id)
+        .bind(&target_name)
+        .bind(approval_state)
+        .bind(crisis)
+        .bind(recorded_at)
+        .bind(victim.note)
+        .execute(pool)
+        .await
+        .map_err(|e| e.to_string())?;
+        placed += 1;
+
+        if kind == "ambulatoire" {
+            // The visite object: seen, acted on, and leaving again.
+            let cid = id(&format!("pbconsult:demo:{}", victim.code));
+            sqlx::query(
+                "INSERT INTO pb_consultations
+                    (id, activation_id, triage_id, patient_id, unit_id, status,
+                     opened_by, opened_at, note)
+                 VALUES ($1,$2,$3,$4,$5,'open',$6,$7,$8) ON CONFLICT (id) DO NOTHING",
+            )
+            .bind(cid)
+            .bind(act)
+            .bind(triage_id)
+            .bind(pid)
+            .bind(target_id)
+            .bind(crisis)
+            .bind(recorded_at)
+            .bind(Some("Accueil ambulatoire PUP."))
+            .execute(pool)
+            .await
+            .map_err(|e| e.to_string())?;
+            for (n, code, label) in [
+                (1, "PB-BRC", "Bracelet PB posé et vérifié"),
+                (2, "PB-PAN", "Pansement simple"),
+            ] {
+                sqlx::query(
+                    "INSERT INTO pb_consultation_acts
+                        (id, consultation_id, service_item_id, code, label, performed_by,
+                         performed_at)
+                     VALUES ($1,$2,NULL,$3,$4,$5,$6) ON CONFLICT (id) DO NOTHING",
+                )
+                .bind(id(&format!("pbact:demo:{}:{n}", victim.code)))
+                .bind(cid)
+                .bind(code)
+                .bind(label)
+                .bind(crisis)
+                .bind(recorded_at + Duration::minutes(15))
+                .execute(pool)
+                .await
+                .map_err(|e| e.to_string())?;
+            }
+        } else {
+            // stationnaire: a real crisis stay on a real bed. CAR victims
+            // stand on the surge beds this activation opened; the ARH victim
+            // takes the first bed of the unit that no stay occupies.
+            let bed_label = match victim.bed_label {
+                Some(l) => Some(l.to_string()),
+                None if target_code == "CAR" => match car_beds.get(next_car_bed).cloned() {
+                    Some(label) => {
+                        next_car_bed += 1;
+                        Some(label)
+                    }
+                    None => demo_free_bed(pool, "CAR").await?,
+                },
+                None => demo_free_bed(pool, target_code).await?,
+            };
+            if let Some(label) = bed_label {
+                if let Some((bed_id, room_id)) = demo_bed_by_label(pool, &label).await? {
+                    sqlx::query(
+                        "INSERT INTO stays (id, patient_id, unit_id, room_id, bed_id,
+                                            specialty_id, status, planned_start, planned_end,
+                                            actual_start, is_overflow, grade_required,
+                                            grade_at_admission, age_band_code_at_admission,
+                                            move_count, version, bcp, activation_id)
+                         VALUES ($1,$2,$3,$4,$5,NULL,'active',$6,NULL,$6,false,1,1,NULL,0,1,true,$7)
+                         ON CONFLICT (id) DO NOTHING",
+                    )
+                    .bind(id(&format!("stay:pbdemo:{}", victim.code)))
+                    .bind(pid)
+                    .bind(target_id)
+                    .bind(room_id)
+                    .bind(bed_id)
+                    .bind(recorded_at)
+                    .bind(act)
+                    .execute(pool)
+                    .await
+                    .map_err(|e| e.to_string())?;
+                }
+            }
+        }
+
+        if victim.deviation {
+            sqlx::query(
+                "INSERT INTO pb_supervision_requests
+                    (id, activation_id, triage_id, patient_id, kind, unit_id, reason,
+                     status, requested_by, requested_at)
+                 VALUES ($1,$2,$3,$4,'placement',$5,$6,'pending',$7,$8)
+                 ON CONFLICT (id) DO NOTHING",
+            )
+            .bind(id(&format!("pbsup:demo:{}", victim.code)))
+            .bind(act)
+            .bind(triage_id)
+            .bind(pid)
+            .bind(target_id)
+            .bind(format!(
+                "Placée en {target_name} au lieu de la cible de la règle pour l'unité de crise {}",
+                victim.crisis_unit
+            ))
+            .bind(crisis)
+            .bind(recorded_at)
+            .execute(pool)
+            .await
+            .map_err(|e| e.to_string())?;
+        }
+    }
+
+    // --- One identity waiting at the recoupement gate ------------------------------
+    // The proposal changes nothing until a different human approves it; the
+    // cell's screen and the gate itself both have something to act on.
+    sqlx::query(
+        "INSERT INTO pb_identity_corrections
+            (id, activation_id, patient_id, proposed_first_name, proposed_last_name,
+             proposed_sex, proposed_birth_date, status, requested_by, requested_at)
+         VALUES ($1,$2,$3,$4,$5,'female','1992-03-17','pending',$6,now())
+         ON CONFLICT (id) DO NOTHING",
+    )
+    .bind(id("pbcorr:demo:PB4-023"))
+    .bind(act)
+    .bind(id("patient:PB4-023"))
+    .bind("Léa")
+    .bind("Moreau")
+    .bind(recoupeur)
+    .execute(pool)
+    .await
+    .map_err(|e| e.to_string())?;
+
+    // --- The journal, written as the crisis unfolded --------------------------------
+    let journal: [(i64, &str); 5] = [
+        (
+            0,
+            "Déclenchement à la demande de la direction : accident de car sur l'A36, \
+             dispositif PB4 armé, bracelets distribués au PC.",
+        ),
+        (
+            20,
+            "Ouverture des lits de crise : 3 en U1900, 2 en U3A900, 3 en CAR102 — chambre \
+             convertie, capacité relevée de 2 à 5.",
+        ),
+        (
+            45,
+            "Cellule de crise arrivée. Délestage demandé au CAR (2 lits libres) ; U1 peut \
+             absorber quatre arrivées directes.",
+        ),
+        (
+            90,
+            "Première série de triages : 6 victimes relevées, 4 hospitalisées dont une hors \
+             règle soumise à la cellule de supervision, 1 consultation au PUP, 1 sans prise \
+             en charge.",
+        ),
+        (
+            110,
+            "Stock de couvertures isothermes à renouveler — demande transmise à la logistique.",
+        ),
+    ];
+    for (n, (minute, text)) in journal.iter().enumerate() {
+        sqlx::query(
+            "INSERT INTO pb_journal (id, activation_id, entry_at, written_by, text)
+             VALUES ($1,$2,$3,$4,$5) ON CONFLICT (id) DO NOTHING",
+        )
+        .bind(id(&format!("pbjournal:demo:{n}")))
+        .bind(act)
+        .bind(started + Duration::minutes(*minute))
+        .bind(crisis)
+        .bind(*text)
+        .execute(pool)
+        .await
+        .map_err(|e| e.to_string())?;
+    }
+
+    report.note(format!(
+        "plan blanc demo: crisis running — {surge_opened} surge beds, {placed} victims triaged"
+    ));
+    Ok(())
+}
+
+/// Labels the main seed gives the beds of a room: `{room}{A|B|…}`, and no
+/// suffix at all in a single-bed room.
+fn demo_bed_label(room_label: &str, room_capacity: i64, index: i64) -> String {
+    if room_capacity == 1 {
+        room_label.to_string()
+    } else {
+        let suffix = (b'A' + index as u8) as char;
+        format!("{room_label}{suffix}")
+    }
+}
+
+/// Stand up `n` surge beds in a room inside its stated capacity, recording
+/// each one as owned by the activation. Returns the labels.
+/// One existing bed kept switched off, not opened by the activation: it is
+/// spare capacity the room owns, waiting to be brought back, not a surge bed.
+async fn demo_offline_bed(pool: &PgPool, room_label: &str, label: &str) -> Result<(), String> {
+    let room_id: Option<Uuid> =
+        sqlx::query_scalar("SELECT id FROM rooms WHERE label = $1")
+            .bind(room_label)
+            .fetch_optional(pool)
+            .await
+            .map_err(|e| e.to_string())?;
+    let Some(room_id) = room_id else {
+        return Ok(());
+    };
+    sqlx::query(
+        "INSERT INTO beds (id, room_id, label, grade_adjust, is_active)
+         VALUES ($1,$2,$3,0,false) ON CONFLICT (id) DO NOTHING",
+    )
+    .bind(id(&format!("bed:pbdemo:{label}")))
+    .bind(room_id)
+    .bind(label)
+    .execute(pool)
+    .await
+    .map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+async fn demo_open_beds(
+    pool: &PgPool,
+    activation: Uuid,
+    room_label: &str,
+    n: usize,
+) -> Result<Vec<String>, String> {
+    let room: Option<(Uuid, i64, i64)> = sqlx::query_as(
+        "SELECT r.id, r.capacity::bigint,
+                (SELECT count(*) FROM beds b WHERE b.room_id = r.id)
+           FROM rooms r WHERE r.label = $1",
+    )
+    .bind(room_label)
+    .fetch_optional(pool)
+    .await
+    .map_err(|e| e.to_string())?;
+    let Some((room_id, capacity, rows)) = room else {
+        return Ok(Vec::new());
+    };
+
+    let mut labels = Vec::new();
+    for i in 0..n as i64 {
+        if rows + i >= capacity {
+            break;
+        }
+        let label = demo_bed_label(room_label, capacity, rows + i);
+        demo_insert_surge_bed(pool, activation, room_id, &label, "headroom").await?;
+        labels.push(label);
+    }
+    Ok(labels)
+}
+
+/// Convert a room for the crisis: raise its stated capacity, stand the beds
+/// in it, and record the expansion exactly as the API's `open_space` source
+/// does, so the lift has a previous capacity to restore.
+async fn demo_convert_room(
+    pool: &PgPool,
+    activation: Uuid,
+    room_label: &str,
+    n: usize,
+) -> Result<Vec<String>, String> {
+    let room: Option<(Uuid, i64, i64)> = sqlx::query_as(
+        "SELECT r.id, r.capacity::bigint,
+                (SELECT count(*) FROM beds b WHERE b.room_id = r.id)
+           FROM rooms r WHERE r.label = $1",
+    )
+    .bind(room_label)
+    .fetch_optional(pool)
+    .await
+    .map_err(|e| e.to_string())?;
+    let Some((room_id, capacity, rows)) = room else {
+        return Ok(Vec::new());
+    };
+    let raised = (rows + n as i64).min(24);
+    if raised > capacity {
+        sqlx::query("UPDATE rooms SET capacity = $2 WHERE id = $1 AND capacity < $2")
+            .bind(room_id)
+            .bind(raised as i16)
+            .execute(pool)
+            .await
+            .map_err(|e| e.to_string())?;
+        sqlx::query(
+            "INSERT INTO pb_room_expansions (activation_id, room_id, previous_capacity, raised_to)
+             VALUES ($1,$2,$3,$4) ON CONFLICT (activation_id, room_id) DO NOTHING",
+        )
+        .bind(activation)
+        .bind(room_id)
+        .bind(capacity.min(i64::from(i16::MAX)) as i16)
+        .bind(raised as i16)
+        .execute(pool)
+        .await
+        .map_err(|e| e.to_string())?;
+    }
+
+    let mut labels = Vec::new();
+    for i in 0..n as i64 {
+        let label = demo_bed_label(room_label, capacity, rows + i);
+        demo_insert_surge_bed(pool, activation, room_id, &label, "open_space").await?;
+        labels.push(label);
+    }
+    Ok(labels)
+}
+
+async fn demo_insert_surge_bed(
+    pool: &PgPool,
+    activation: Uuid,
+    room_id: Uuid,
+    label: &str,
+    source: &str,
+) -> Result<(), String> {
+    let bed_id = id(&format!("bed:pbdemo:{label}"));
+    sqlx::query(
+        "INSERT INTO beds (id, room_id, label, grade_adjust, is_active)
+         VALUES ($1,$2,$3,0,true) ON CONFLICT (id) DO NOTHING",
+    )
+    .bind(bed_id)
+    .bind(room_id)
+    .bind(label)
+    .execute(pool)
+    .await
+    .map_err(|e| e.to_string())?;
+    sqlx::query(
+        "INSERT INTO pb_opened_beds (id, activation_id, bed_id, bed_label, source, opened_at)
+         VALUES ($1,$2,$3,$4,$5,now()) ON CONFLICT (id) DO NOTHING",
+    )
+    .bind(id(&format!("pbopen:demo:{label}")))
+    .bind(activation)
+    .bind(bed_id)
+    .bind(label)
+    .bind(source)
+    .execute(pool)
+    .await
+    .map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+/// The first bed of a unit that no stay occupies, by label — the same pick
+/// order `find_free_bed` uses in a crisis.
+async fn demo_free_bed(pool: &PgPool, unit_code: &str) -> Result<Option<String>, String> {
+    sqlx::query_scalar(
+        "SELECT b.label FROM beds b
+           JOIN rooms r ON r.id = b.room_id
+           JOIN units u ON u.id = r.unit_id
+          WHERE u.code = $1 AND b.is_active AND r.is_active
+            AND NOT EXISTS (
+                SELECT 1 FROM stays s
+                 WHERE s.bed_id = b.id AND s.status IN ('planned','active'))
+          ORDER BY b.label LIMIT 1",
+    )
+    .bind(unit_code)
+    .fetch_optional(pool)
+    .await
+    .map_err(|e| e.to_string())
+}
+
+async fn demo_bed_by_label(pool: &PgPool, label: &str) -> Result<Option<(Uuid, Uuid)>, String> {
+    sqlx::query_as(
+        "SELECT b.id, b.room_id FROM beds b WHERE b.label = $1 AND b.is_active LIMIT 1",
+    )
+    .bind(label)
+    .fetch_optional(pool)
+    .await
+    .map_err(|e| e.to_string())
+}
+
+async fn demo_user(pool: &PgPool, username: &str) -> Result<Option<Uuid>, String> {
+    sqlx::query_scalar("SELECT id FROM users WHERE username = $1")
+        .bind(username)
+        .fetch_optional(pool)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+async fn unit_by_code(pool: &PgPool, code: &str) -> Result<Option<(Uuid, String)>, String> {
+    sqlx::query_as("SELECT id, name FROM units WHERE code = $1")
+        .bind(code)
+        .fetch_optional(pool)
+        .await
+        .map_err(|e| e.to_string())
+}
+
 /// A few starter fiches so the form engine opens onto something real.
 ///
 /// The Braden diagram is the common core every organisation gets; the autism
@@ -1448,13 +2174,24 @@ async fn seed_module_access(pool: &PgPool, report: &mut SeedReport) -> Result<()
     let admin = admin.unwrap_or_else(|| id("user:demo-admin"));
     for (username, module, role, scope) in MODULE_GRANTS.iter() {
         let scope_ids: Vec<Uuid> = scope.iter().map(|c| id(&format!("unit:{c}"))).collect();
+        // The same read-back the admin got above, now for the grantee: an
+        // installation renamed after the fact (`crisis` becoming `demo-crisis`
+        // in place) carries the row under the id the old name derived, and
+        // `user_id` is a foreign key — binding the id this list would compute
+        // is an FK violation, not a conflict.
+        let existing: Option<Uuid> = sqlx::query_scalar("SELECT id FROM users WHERE username = $1")
+            .bind(*username)
+            .fetch_optional(pool)
+            .await
+            .map_err(|e| e.to_string())?;
+        let user_id = existing.unwrap_or_else(|| id(&format!("user:{username}")));
         sqlx::query(
             "INSERT INTO user_module_access (user_id, module_id, role, unit_scope, granted_by)
              VALUES ($1,$2,$3,$4,$5)
              ON CONFLICT (user_id, module_id)
              DO UPDATE SET role = EXCLUDED.role, unit_scope = EXCLUDED.unit_scope",
         )
-        .bind(id(&format!("user:{username}")))
+        .bind(user_id)
         .bind(module)
         .bind(role)
         .bind(&scope_ids)

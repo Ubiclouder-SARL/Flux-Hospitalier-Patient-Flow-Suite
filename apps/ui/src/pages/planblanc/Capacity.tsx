@@ -221,7 +221,7 @@ export function PbCapacityPage({ boot, user, module }: Props) {
       </div>
 
       <FilterBar onRefresh={() => void load()} busy={busy} actions={<ExportButton dataset="pb_beds" />}>
-        <div className="filter-group">
+        <div className="filter-group pb-activation-picker">
           <label htmlFor="pb-cap-act">{t('pb.capacity.activation')}</label>
           <select id="pb-cap-act" value={activeId} onChange={(e) => setActiveId(e.target.value)}>
             {activations.length === 0 && <option value="">{t('pb.status.none')}</option>}

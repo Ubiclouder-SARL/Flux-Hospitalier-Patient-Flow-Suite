@@ -55,7 +55,7 @@ export function ActivationPicker({
 }) {
   const { t } = useTranslation();
   return (
-    <div className="filter-group">
+    <div className="filter-group pb-activation-picker">
       <label htmlFor="pb-victim-act">{t('pb.capacity.activation')}</label>
       <select
         id="pb-victim-act"
@@ -69,6 +69,9 @@ export function ActivationPicker({
           </option>
         ))}
       </select>
+      {state.activations.length === 0 && (
+        <p className="pb-hint">{t('pb.picker.noActivation')}</p>
+      )}
     </div>
   );
 }

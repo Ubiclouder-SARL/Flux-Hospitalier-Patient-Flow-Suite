@@ -41,7 +41,7 @@ Keine Diagnose, keine Behandlung, keine klinischen Daten.
 | **Hygiene** | Reinigungs-Tafel, Runden |
 | **Material** | Aufträge, Register, Pläne |
 | **Besuche** | Empfangshalle, Besuchszeiten |
-| **Krisenplan** | Auslösung, Krisenkapazität, Aufgebote, Triage, Patientenblätter, Protokoll, Aufhebung |
+| **Krisenplan** | Auslösung, Krisenkapazität, Aufgebote, Triage, Aufsicht, dynamische Formulare, Identitätsabgleich, Rückkehr zum Normalbetrieb, Protokoll, Aufhebung |
 
 Alle acht Module sind in der Datei enthalten, ohne kostenpflichtige Option. Was ein Nutzer sieht,
 hängt von seiner Rolle und seinen Einheiten ab, nicht von einer Lizenz.

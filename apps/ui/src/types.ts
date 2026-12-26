@@ -1332,6 +1332,10 @@ export interface PbActivation {
   trigger_reason: string;
   triggered_by: string | null;
   triggered_by_name: string | null;
+  /** Who commands the plan, as stated at the PC; empty shows the trigger. */
+  commander_name: string | null;
+  /** Beds the plan was opened for, stated at trigger time. */
+  beds_requested: number | null;
   triggered_at: string;
   lifted_by: string | null;
   lifted_by_name: string | null;
@@ -1356,6 +1360,9 @@ export interface PbRoomSupply {
   /** Beds that fit only by re-describing the room. */
   convertible: number;
   reactivatable: number;
+  /** Existing beds currently switched off: bring one back ("transformer")
+   * instead of standing up a new one ("ajouter"). */
+  reactivables: { id: string; label: string }[];
 }
 
 export interface PbUnitSupply {

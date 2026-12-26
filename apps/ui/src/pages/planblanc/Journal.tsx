@@ -129,7 +129,7 @@ export function PbJournalPage({ boot }: Props) {
         busy={busy}
         actions={<ExportButton dataset="pb_journal" />}
       >
-        <div className="filter-group">
+        <div className="filter-group pb-activation-picker">
           <label htmlFor="pb-jrn-act">{t('pb.capacity.activation')}</label>
           <select id="pb-jrn-act" value={activeId} onChange={(e) => setActiveId(e.target.value)}>
             {activations.length === 0 && <option value="">{t('pb.status.none')}</option>}

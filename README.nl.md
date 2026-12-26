@@ -41,7 +41,7 @@ Geen diagnose, geen behandeling, geen klinische gegevens.
 | **Hygiëne** | Schoonmaakbord, rondes |
 | **Materiaal** | Werkorders, register, plannen |
 | **Bezoeken** | Onthaal, bezoekuren |
-| **Crisisplan** | Activering, crisiscapaciteit, oproepingen, triage, fiches, journaal, opheffing |
+| **Crisisplan** | Activering, crisiscapaciteit, oproepingen, triage, supervisie, dynamische formulieren, kruiscontrole, reconciliatie, journaal, opheffing |
 
 Alle acht modules zitten in het uitvoerbare bestand, zonder betaalde optie. Wat een gebruiker ziet,
 hangt af van zijn rol en zijn eenheden, niet van een licentie.

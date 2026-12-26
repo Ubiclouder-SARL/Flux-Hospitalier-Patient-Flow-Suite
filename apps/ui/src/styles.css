@@ -157,6 +157,33 @@ textarea:focus {
   outline-offset: 1px;
 }
 
+/* Keyboard focus must be as visible as touch feedback: a coordinator tabbing
+   through a ward list has no other way to know where they are. */
+button:focus-visible,
+a:focus-visible,
+[tabindex]:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+html {
+  /* Phones must not silently inflate text on orientation change. */
+  -webkit-text-size-adjust: 100%;
+}
+
+/* Motion is information here (the running-plan pulse), never decoration:
+   for users who asked the system for no motion it stops. */
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}
+
 label {
   display: block;
   font-size: 0.8rem;
@@ -1757,6 +1784,10 @@ button.link {
       'brand'
       'topbar'
       'main';
+    /* Three stacked areas need three rows. Without this the inherited
+       `auto 1fr` gave the topbar the 1fr and pushed <main> into an
+       implicit row — short pages showed the topbar as a 300px void. */
+    grid-template-rows: auto auto 1fr;
   }
 
   .nav-toggle {
@@ -1812,6 +1843,18 @@ button.link {
     padding: 0.55rem 0.9rem;
   }
 
+  input,
+  select,
+  textarea {
+    min-height: 44px;
+  }
+  input[type='checkbox'],
+  input[type='radio'] {
+    min-height: 0;
+    width: 22px;
+    height: 22px;
+  }
+
   .tabs button {
     padding: 0.65rem 0.8rem;
   }
@@ -1860,9 +1903,57 @@ button.link {
     max-width: 100%;
   }
 
+  /* A wall of six stacked one-per-line selects is a whole screen of
+     filters before the content appears. Two per row reads as a filter
+     panel; the search and the views row still take their own line. */
   .filter-bar {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
     padding: 0.6rem 0.7rem;
     gap: 0.5rem;
+  }
+
+  /* Free-text search deserves the full line: its placeholder is the
+     sentence that teaches what to type. An input with no type attribute
+     is a text input to the browser but invisible to
+     input[type='text'], so both spellings are matched. */
+  .filter-bar .filter-group:has(input[type='text']),
+  .filter-bar .filter-group:has(input[type='search']),
+  .filter-bar .filter-group:has(input:not([type])),
+  .filter-bar .views-group {
+    grid-column: 1 / -1;
+  }
+
+  /* The activation dropdown's options are a timestamp and a whole sentence
+     of reason. Cut to half a row it reads « Accident d'un… » and the
+     operator can no longer tell two plans apart; it owns its row. */
+  .filter-bar .pb-activation-picker {
+    grid-column: 1 / -1;
+  }
+
+  /* The spacer pushes the refresh to the far end of a flex row; a grid
+     has no far end for it to push against, and the empty cell would
+     leave the refresh stranded mid-bar. */
+  .filter-bar .filter-spacer {
+    display: none;
+  }
+
+  /* Refresh and the export actions sit on a full row of their own: on a
+     thumb layout a half-width retry button beside an unrelated select
+     reads as part of that select. */
+  .filter-bar > button {
+    grid-column: 1 / -1;
+  }
+
+  /* The filter bar's checkboxes keep their compact desktop size only
+     because their own rule outweighs the 22px thumb rule above; on a
+     thumb layout they are the target of a glove tap, so they grow too. */
+  .filter-check {
+    min-height: 44px;
+  }
+  .filter-check input[type='checkbox'] {
+    width: 22px;
+    height: 22px;
   }
 
   /* The filter bar's vertical divider only makes sense in a single row; once
@@ -4661,6 +4752,238 @@ tbody tr.row-broken:hover {
 }
 .pb-hint.warn {
   color: var(--severity-warn);
+}
+
+/* The Déclenchement card header: title + status badge left, plan picker and
+   the new-plan button right. One line, one information — the plan's name is
+   written once, in the picker. */
+.pb-plan-bar {
+  justify-content: space-between;
+  align-items: center;
+  flex-wrap: wrap;
+  margin-bottom: 0.5rem;
+}
+.pb-plan-heading {
+  align-items: center;
+  gap: 0.6rem;
+}
+
+/* Facts of the plan being read: muted label, value flush under it. The
+   browser's 40px dd indent is a luxury a 390px phone cannot pay. */
+dl.pb-facts > div {
+  margin-bottom: 0.45rem;
+}
+dl.pb-facts dt {
+  color: var(--text-muted);
+  font-size: 0.82rem;
+}
+dl.pb-facts dd {
+  margin: 0.1rem 0 0;
+}
+
+/* State of the plan being read: a pill, green and breathing while the
+   crisis runs, grey once it is a document. */
+.pb-plan-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+  font-size: 0.72rem;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  border-radius: 999px;
+  padding: 0.12rem 0.6rem;
+  border: 1px solid var(--border);
+  background: color-mix(in srgb, CanvasText 7%, transparent);
+  color: var(--text-muted);
+}
+.pb-plan-status.active {
+  color: #15803d;
+  background: color-mix(in srgb, #22c55e 13%, transparent);
+  border-color: color-mix(in srgb, #22c55e 45%, transparent);
+}
+.pb-plan-dot {
+  width: 0.5rem;
+  height: 0.5rem;
+  border-radius: 50%;
+  background: currentColor;
+}
+.pb-plan-status.active .pb-plan-dot {
+  animation: pb-pulse 1.8s ease-in-out infinite;
+}
+@keyframes pb-pulse {
+  50% {
+    opacity: 0.3;
+  }
+}
+
+/* The plan picker is the card's title bar — sized like one, not like a
+   form field squeezed between buttons. */
+.pb-plan-pick {
+  max-width: 28rem;
+  min-width: 14rem;
+  padding: 0.35rem 0.5rem;
+  font-weight: 600;
+}
+
+/* "Nouveau plan blanc" is never disabled into invisibility: it opens the
+   creation dialog, lift gate included. */
+.pb-new-plan {
+  border-color: color-mix(in srgb, Highlight 45%, transparent);
+  color: Highlight;
+  font-weight: 600;
+}
+
+/* A button that reads as a link — used for the inline "Nouveau plan blanc"
+   entry inside a sentence, where a boxed button would break the line. */
+.linklike {
+  border: none;
+  background: none;
+  padding: 0;
+  font: inherit;
+  color: Highlight;
+  text-decoration: underline;
+  cursor: pointer;
+}
+
+/* The "Nouveau plan blanc" dialog. It centres on the thumb's reach, scrolls
+   its own content on a phone, and keeps its buttons at full touch height. */
+.pb-modal-scrim {
+  position: fixed;
+  inset: 0;
+  z-index: 80;
+  background: rgb(15 23 42 / 0.45);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 1rem;
+}
+.pb-modal {
+  background: Canvas;
+  color: CanvasText;
+  border-radius: 0.7rem;
+  width: min(34rem, 100%);
+  max-height: min(88vh, 44rem);
+  overflow-y: auto;
+  padding: 1rem 1.1rem 1.1rem;
+  box-shadow: 0 18px 48px rgb(15 23 42 / 0.35);
+}
+.pb-modal-head {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: center;
+  gap: 0.5rem;
+  margin-bottom: 0.4rem;
+}
+.pb-modal-head h2 {
+  margin: 0;
+}
+.pb-modal-grid {
+  flex-wrap: wrap;
+  gap: 0.6rem;
+}
+.pb-modal-grid .filter-group {
+  flex: 1 1 9rem;
+}
+/* Rows of buttons and fields inside the dialog are real flex rows, not
+   inline flow that breaks wherever it feels like. */
+.pb-modal .controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem;
+}
+@media (max-width: 699px) {
+  .pb-modal {
+    padding: 1rem 0.9rem;
+  }
+  .pb-modal .controls > button {
+    flex: 1 1 auto;
+  }
+}
+
+/* The rooms the running plan stands on, listed inside the card. */
+.pb-plan-rooms {
+  margin: 0.2rem 0 0;
+  padding-left: 1.1rem;
+}
+
+/* Bed accounting line of the plan card: open / used / free. */
+.pb-bedsum {
+  margin: 0 0 0.15rem;
+  font-weight: 600;
+}
+
+/* The room list scrolls inside its sheet so the tabs above and the action
+   buttons below are never pushed off screen, however many rooms exist. */
+.pb-sheet {
+  max-height: 24rem;
+  overflow-y: auto;
+  border: 1px solid color-mix(in srgb, CanvasText 12%, transparent);
+  border-radius: 6px;
+}
+.pb-sheet .pb-supply {
+  margin: 0;
+}
+.pb-sheet thead th {
+  position: sticky;
+  top: 0;
+  background: Canvas;
+  z-index: 1;
+}
+
+/* A room stays in the available list when ticked — highlighted instead of
+   removed, so the list never reflows under the finger. */
+.pb-supply tbody tr.pb-picked {
+  background: color-mix(in srgb, Highlight 14%, transparent);
+}
+
+/* The two sheets of the surge table: available rooms and picked rooms.
+   The counts on the tabs are the operator's progress bar — no scrolling
+   through a hundred rows to remember what was ticked. */
+.pb-tabs {
+  display: flex;
+  gap: 0.4rem;
+  align-items: center;
+  margin: 0.6rem 0 0.5rem;
+}
+.pb-tab {
+  border: 1px solid var(--border, #d0d7de);
+  border-radius: 0.4rem 0.4rem 0 0;
+  background: transparent;
+  padding: 0.35rem 0.8rem;
+  cursor: pointer;
+}
+.pb-tab.on {
+  background: var(--bed-cleaning-bg);
+  border-bottom-color: transparent;
+  font-weight: 600;
+}
+.pb-tab-n {
+  display: inline-block;
+  min-width: 1.3rem;
+  text-align: center;
+  border-radius: 0.6rem;
+  background: var(--bed-cleaning-bg);
+  font-size: 0.8rem;
+  padding: 0 0.3rem;
+}
+.pb-badge {
+  display: inline-block;
+  margin-left: 0.4rem;
+  font-size: 0.72rem;
+  color: var(--text-muted);
+  border: 1px solid var(--border, #d0d7de);
+  border-radius: 0.5rem;
+  padding: 0 0.35rem;
+}
+
+/* The plain-language recap of what the picks on the supply table ask for. */
+.pb-selection {
+  margin: 0.6rem 0 0;
+  color: var(--text-muted);
+  font-size: 0.85rem;
 }
 
 /* The inline approve / refuse controls beside a pending line. */

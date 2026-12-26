@@ -41,7 +41,7 @@ Bez diagnozy, bez leczenia, bez danych klinicznych.
 | **Higiena** | Tablica porządków, obchody |
 | **Sprzęt** | Zlecenia, rejestr, plany |
 | **Wizyty** | Recepcja, godziny odwiedzin |
-| **Plan kryzysowy** | Uruchomienie, zdolność kryzysowa, wezwania, triaż, karty, dziennik, zakończenie |
+| **Plan kryzysowy** | Uruchomienie, zdolność kryzysowa, wezwania, triaż, nadzór, karty dynamiczne, porównywanie, reconciliacja, dziennik, zakończenie |
 
 Wszystkie osiem modułów znajduje się w pliku wykonywalnym, bez opcji płatnych. To, co widzi
 użytkownik, zależy od jego roli i jego jednostek, a nie od licencji.

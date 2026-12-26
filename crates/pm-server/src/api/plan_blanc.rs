@@ -69,6 +69,7 @@ pub fn routes() -> Router<AppState> {
         .route("/activations", get(list_activations))
         .route("/supply", get(supply))
         .route("/activate", post(activate))
+        .route("/{id}", patch(update_activation))
         .route("/{id}/lift", post(lift))
         .route("/{id}/capacity", get(capacity))
         .route("/{id}/beds", get(list_opened_beds).post(open_beds))
@@ -135,6 +136,12 @@ struct ActivationView {
     trigger_reason: String,
     triggered_by: Option<Uuid>,
     triggered_by_name: Option<String>,
+    /// Who commands the plan, as stated at the PC. Defaults to nothing, in
+    /// which case the UI shows who physically triggered it.
+    commander_name: Option<String>,
+    /// How many beds the PC asked for when the plan was triggered. Stated,
+    /// not derived — `beds_opened` is what actually stands up.
+    beds_requested: Option<i32>,
     triggered_at: DateTime<Utc>,
     lifted_by: Option<Uuid>,
     lifted_by_name: Option<String>,
@@ -154,7 +161,8 @@ async fn activation_view(
     id: Uuid,
 ) -> ApiResult<ActivationView> {
     let row: Option<ActivationView> = sqlx::query_as(
-        "SELECT a.id, a.status, a.trigger_reason, a.triggered_by, tu.display_name AS triggered_by_name,
+        "SELECT a.id, a.status, a.trigger_reason, a.triggered_by, tu.display_name AS triggered_by_name, a.commander_name,
+                a.beds_requested,
                 a.triggered_at, a.lifted_by, lu.display_name AS lifted_by_name, a.lifted_at, a.lift_reason,
                 (SELECT count(*) FROM pb_opened_beds o WHERE o.activation_id = a.id) AS beds_opened,
                 (SELECT count(*) FROM pb_opened_beds o
@@ -172,6 +180,123 @@ async fn activation_view(
     .fetch_optional(exe)
     .await?;
     ApiError::required(row, "activation")
+}
+
+#[derive(Deserialize)]
+struct ActivationPatch {
+    /// The trigger reason, rewritten as written: the minutes will quote it.
+    trigger_reason: Option<String>,
+    /// Who commands the plan. Blank reverts to "whoever triggered it".
+    commander_name: Option<String>,
+    /// The real start, RFC-3339. The call log arrives and the hour gets
+    /// corrected — that is a fact being fixed, not a fact being laundered.
+    triggered_at: Option<String>,
+}
+
+/// Edit the public facts of a running plan.
+///
+/// Running plans only: a lifted one is a record, and records get annotated,
+/// not rewritten. And every accepted change writes itself into the crisis
+/// journal, because the correction has to be visible to the very people
+/// acting on what the card said an hour ago.
+async fn update_activation(
+    State(state): State<AppState>,
+    user: AuthUser,
+    Path(id): Path<Uuid>,
+    Json(body): Json<ActivationPatch>,
+) -> ApiResult<Json<ActivationView>> {
+    require_manager(&user)?;
+    let act = activation_view(&state.pool, id).await?;
+    if act.status != "active" {
+        return Err(ApiError::BadRequest(
+            "a lifted plan blanc is a record, not a draft".into(),
+        ));
+    }
+
+    let mut changed: Vec<&str> = Vec::new();
+
+    if let Some(reason) = &body.trigger_reason {
+        let reason = reason.trim();
+        ApiError::ensure(
+            !reason.is_empty(),
+            ApiError::BadRequest,
+            "the trigger reason cannot be blank",
+        )?;
+        if reason != act.trigger_reason {
+            sqlx::query("UPDATE pb_activations SET trigger_reason = $2 WHERE id = $1")
+                .bind(id)
+                .bind(reason)
+                .execute(&state.pool)
+                .await?;
+            changed.push("motif");
+        }
+    }
+    if let Some(name) = &body.commander_name {
+        let name = name.trim();
+        ApiError::ensure(
+            name.chars().count() <= 120,
+            ApiError::BadRequest,
+            "the commander's name is too long",
+        )?;
+        let next = if name.is_empty() { None } else { Some(name) };
+        if next != act.commander_name.as_deref() {
+            sqlx::query("UPDATE pb_activations SET commander_name = $2 WHERE id = $1")
+                .bind(id)
+                .bind(next)
+                .execute(&state.pool)
+                .await?;
+            changed.push("responsable");
+        }
+    }
+    if let Some(ts) = &body.triggered_at {
+        let when = parse_ts(ts)?;
+        // One minute of slack for a machine clock running slightly fast;
+        // beyond that, a start in the future is a typo or a fiction.
+        if when.timestamp() > Utc::now().timestamp() + 60 {
+            return Err(ApiError::BadRequest(
+                "a plan blanc cannot have started in the future".into(),
+            ));
+        }
+        if when != act.triggered_at {
+            sqlx::query("UPDATE pb_activations SET triggered_at = $2 WHERE id = $1")
+                .bind(id)
+                .bind(when)
+                .execute(&state.pool)
+                .await?;
+            changed.push("heure de déclenchement");
+        }
+    }
+
+    if !changed.is_empty() {
+        // The correction belongs in the written record of the crisis, next
+        // to the events it corrects.
+        sqlx::query(
+            "INSERT INTO pb_journal (id, activation_id, written_by, text)
+             VALUES ($1,$2,$3,$4)",
+        )
+        .bind(Uuid::now_v7())
+        .bind(id)
+        .bind(user.id)
+        .bind(format!(
+            "Plan blanc corrigé : {} (par {}).",
+            changed.join(", "),
+            user.display_name
+        ))
+        .execute(&state.pool)
+        .await?;
+        crate::audit::record(
+            &state.pool,
+            Some(&user),
+            "plan_blanc.activation.edit",
+            "activation",
+            Some(id),
+            serde_json::json!({ "changed": changed }),
+        )
+        .await;
+        publish(&state, MODULE, "activation.edited", id);
+    }
+
+    Ok(Json(activation_view(&state.pool, id).await?))
 }
 
 // ---------------------------------------------------------------------------
@@ -209,7 +334,8 @@ async fn list_activations(
     require_reader(&user)?;
     let limit = q.limit.unwrap_or(20).clamp(1, 200);
     let rows: Vec<ActivationView> = sqlx::query_as(
-        "SELECT a.id, a.status, a.trigger_reason, a.triggered_by, tu.display_name AS triggered_by_name,
+        "SELECT a.id, a.status, a.trigger_reason, a.triggered_by, tu.display_name AS triggered_by_name, a.commander_name,
+                a.beds_requested,
                 a.triggered_at, a.lifted_by, lu.display_name AS lifted_by_name, a.lifted_at, a.lift_reason,
                 (SELECT count(*) FROM pb_opened_beds o WHERE o.activation_id = a.id) AS beds_opened,
                 (SELECT count(*) FROM pb_opened_beds o
@@ -244,8 +370,7 @@ pub struct ActivationQuery {
 struct RoomSupply {
     room_id: Uuid,
     room_label: String,
-    unit_id: Uuid,
-    unit_name: String,
+    unit_id: Uuid,    unit_name: String,
     capacity: i16,
     bed_rows: i64,
     /// Beds that fit without touching the room's stated capacity.
@@ -256,6 +381,10 @@ struct RoomSupply {
     convertible: i64,
     /// Inactive beds in this room that could be brought back.
     reactivatable: i64,
+    /// Those beds, id and label, as JSON aggregated by the query: "transform
+    /// one of these" and "add a new one" are different acts, and the operator
+    /// has to be able to ask for each.
+    reactivables: serde_json::Value,
 }
 
 #[derive(Serialize)]
@@ -301,7 +430,11 @@ async fn supply(
                 GREATEST(r.capacity - (SELECT count(*) FROM beds b WHERE b.room_id = r.id), 0)::bigint
                     AS headroom,
                 GREATEST($2::int - r.capacity, 0)::bigint AS convertible,
-                (SELECT count(*) FROM beds b WHERE b.room_id = r.id AND NOT b.is_active) AS reactivatable
+                (SELECT count(*) FROM beds b WHERE b.room_id = r.id AND NOT b.is_active) AS reactivatable,
+                COALESCE(
+                    (SELECT json_agg(json_build_object('id', b.id, 'label', b.label) ORDER BY b.label)
+                       FROM beds b WHERE b.room_id = r.id AND NOT b.is_active),
+                    '[]'::json) AS reactivables
            FROM rooms r
            JOIN units u ON u.id = r.unit_id
           WHERE r.is_active AND u.is_active
@@ -746,6 +879,19 @@ pub struct ActivateBody {
     /// `level` enum would invite a mapping nobody agreed to and would change
     /// what the button means.
     pub reason: String,
+    /// How many beds the plan is opened for, stated at the PC alongside the
+    /// reason. Required: a plan blanc without a stated bed target is not a
+    /// decision anyone can act on. What actually stands up afterwards is the
+    /// separate, living `beds_opened` count.
+    pub beds_requested: Option<i32>,
+    /// Who commands the plan. Optional; blank means whoever triggered it.
+    #[serde(default)]
+    pub commander_name: Option<String>,
+    /// The real start time, if it differs from the moment of the click
+    /// (the call came earlier and someone is writing it down now). Never a
+    /// future time — a plan cannot start in the future from the past.
+    #[serde(default)]
+    pub triggered_at: Option<String>,
     /// Beds to stand up with the activation, so one press is enough.
     #[serde(default)]
     pub open: OpenPlan,
@@ -759,19 +905,50 @@ async fn activate(
     require_manager(&user)?;
     let reason = body.reason.trim();
     ApiError::ensure(!reason.is_empty(), ApiError::BadRequest, "a plan blanc needs a stated reason — it is the first thing anyone will ask about afterwards")?;
+    let beds_requested = body.beds_requested.unwrap_or(-1);
+    ApiError::ensure(
+        beds_requested >= 0,
+        ApiError::BadRequest,
+        "a plan blanc must state how many beds it is opened for — the number is part of the order, not a detail left open",
+    )?;
+    let commander = body
+        .commander_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+    // Same rule as the later correction: the start may be written down late,
+    // never written forward.
+    let triggered_at = match body.triggered_at.as_deref().map(str::trim) {
+        None | Some("") => chrono::Utc::now(),
+        Some(raw) => {
+            let when = chrono::DateTime::parse_from_rfc3339(raw)
+                .map_err(|_| ApiError::BadRequest(format!("triggered_at is not a valid date-time: {raw}")))?
+                .with_timezone(&chrono::Utc);
+            ApiError::ensure(
+                when <= chrono::Utc::now(),
+                ApiError::BadRequest,
+                "the plan cannot start in the future",
+            )?;
+            when
+        }
+    };
 
     let mut tx = state.pool.begin().await?;
 
     let id = Uuid::now_v7();
     let inserted: Option<Uuid> = sqlx::query_scalar(
-        "INSERT INTO pb_activations (id, status, trigger_reason, triggered_by)
-         VALUES ($1,'active',$2,$3)
+        "INSERT INTO pb_activations (id, status, trigger_reason, triggered_by, commander_name, beds_requested, triggered_at)
+         VALUES ($1,'active',$2,$3,$4,$5,$6)
          ON CONFLICT DO NOTHING
          RETURNING id",
     )
     .bind(id)
     .bind(reason)
     .bind(user.id)
+    .bind(commander.as_deref())
+    .bind(beds_requested)
+    .bind(triggered_at)
     .fetch_optional(&mut *tx)
     .await
     .map_err(|e| match &e {
@@ -822,6 +999,7 @@ async fn activate(
         Some(id),
         serde_json::json!({
             "reason": reason,
+            "beds_requested": beds_requested,
             "opened": report.opened.len(),
             "reactivated": report.reactivated.len(),
             "expanded": report.expanded.len(),

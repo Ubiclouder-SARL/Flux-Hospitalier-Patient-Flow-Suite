@@ -95,7 +95,11 @@ export function PlanningPage({ boot }: Props) {
                   <td className="sticky">
                     <strong>{r.bed_label}</strong>{' '}
                     <span className="muted">
-                      {r.room_label} · {r.unit_name} · G{r.grade}
+                      {/* The bed label is the room code in every current
+                          ward; repeating it reads as a defect. Only the
+                          parts that add information are written. */}
+                      {r.room_label === r.bed_label ? '' : `${r.room_label} · `}
+                      {r.unit_name} · G{r.grade}
                     </span>
                   </td>
                   {r.cells.map((c) => (
