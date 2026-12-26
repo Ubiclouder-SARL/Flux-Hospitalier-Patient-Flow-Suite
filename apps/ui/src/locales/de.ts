@@ -212,6 +212,7 @@ const de: Messages = {
         planBeds: 'Von diesem Plan geöffnete Betten',
         newPlan: 'Neuer Plan blanc',
         newPlanBlocked: 'Es läuft bereits ein Plan blanc — heben Sie ihn auf, um einen neuen zu erstellen.',
+        newPlanLiftStep: 'Zuerst den laufenden Plan aufheben',
         pickPlan: 'Angezeigter Plan blanc',
         badgeRunning: 'Läuft',
         badgeLifted: 'Aufgehoben',

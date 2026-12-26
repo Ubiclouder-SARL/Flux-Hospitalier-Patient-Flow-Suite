@@ -212,6 +212,7 @@ const es: Messages = {
         planBeds: 'Camas abiertas por este plan',
         newPlan: 'Nuevo plan blanco',
         newPlanBlocked: 'Ya hay un plan blanco en curso — levántelo para crear uno nuevo.',
+        newPlanLiftStep: 'Levante primero el plan en curso',
         pickPlan: 'Plan blanco mostrado',
         badgeRunning: 'En curso',
         badgeLifted: 'Levantado',

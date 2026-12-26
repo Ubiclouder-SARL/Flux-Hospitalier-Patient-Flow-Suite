@@ -212,6 +212,7 @@ const nl: Messages = {
         planBeds: 'Bedden geopend door dit plan',
         newPlan: 'Nieuw plan blanc',
         newPlanBlocked: 'Er loopt al een plan blanc — hef het op om een nieuw te maken.',
+        newPlanLiftStep: 'Hef het lopende plan eerst op',
         pickPlan: 'Getoond plan blanc',
         badgeRunning: 'Lopend',
         badgeLifted: 'Opgeheven',

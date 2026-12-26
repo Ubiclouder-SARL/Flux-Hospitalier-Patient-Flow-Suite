@@ -212,6 +212,7 @@ const it: Messages = {
         planBeds: 'Letti aperti da questo piano',
         newPlan: 'Nuovo piano bianco',
         newPlanBlocked: 'Un piano bianco è già in corso — concludilo per crearne uno nuovo.',
+        newPlanLiftStep: 'Concludi prima il piano in corso',
         pickPlan: 'Piano bianco visualizzato',
         badgeRunning: 'In corso',
         badgeLifted: 'Levato',

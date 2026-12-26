@@ -218,6 +218,7 @@ const pl: Messages = {
         planBeds: 'Łóżka otwarte przez ten plan',
         newPlan: 'Nowy plan biały',
         newPlanBlocked: 'Plan biały już trwa — odwołaj go, aby utworzyć nowy.',
+        newPlanLiftStep: 'Najpierw odwołaj trwający plan',
         pickPlan: 'Wyświetlany plan biały',
         badgeRunning: 'Aktywny',
         badgeLifted: 'Zniesiony',

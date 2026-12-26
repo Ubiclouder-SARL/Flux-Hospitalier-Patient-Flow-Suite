@@ -119,6 +119,7 @@ const fr = {
         planBeds: 'Lits ouverts par ce plan',
         newPlan: 'Nouveau plan blanc',
         newPlanBlocked: 'Un plan blanc est déjà en cours — levez-le pour en créer un nouveau.',
+        newPlanLiftStep: 'Lever le plan en cours d’abord',
         pickPlan: 'Plan blanc affiché',
         badgeRunning: 'En cours',
         badgeLifted: 'Levé',

@@ -212,6 +212,7 @@ const en: Messages = {
         planBeds: 'Beds opened by this plan',
         newPlan: 'New plan blanc',
         newPlanBlocked: 'A plan blanc is already running — lift it before creating a new one.',
+        newPlanLiftStep: 'Lift the running plan first',
         pickPlan: 'Displayed plan blanc',
         badgeRunning: 'Running',
         badgeLifted: 'Lifted',

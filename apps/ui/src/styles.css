@@ -4886,6 +4886,22 @@ dl.pb-facts dd {
 .pb-modal-grid .filter-group {
   flex: 1 1 9rem;
 }
+/* The lift the server demands while a plan runs. Visually a preliminary:
+   recessed panel, its own quiet button — the dialog's primary action stays
+   the creation the operator came for. */
+.pb-modal-lift {
+  border: 1px solid color-mix(in srgb, var(--severity-block, #dc2626) 30%, var(--border));
+  border-radius: 0.55rem;
+  background: color-mix(in srgb, var(--severity-block, #dc2626) 4%, transparent);
+  padding: 0.7rem 0.8rem;
+  margin-bottom: 0.8rem;
+}
+.pb-modal-lift .pb-hint {
+  margin-top: 0;
+}
+.pb-modal-lift button {
+  margin-top: 0.2rem;
+}
 /* Rows of buttons and fields inside the dialog are real flex rows, not
    inline flow that breaks wherever it feels like. */
 .pb-modal .controls {

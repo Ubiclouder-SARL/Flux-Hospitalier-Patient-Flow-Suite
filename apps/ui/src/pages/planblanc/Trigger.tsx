@@ -414,10 +414,9 @@ export function PbTriggerPage({ boot, user, module }: Props) {
     };
   }
 
-  /** "Nouveau plan blanc" opens the creation form itself. Only one plan can
-   * run at a time, so while one is running the form asks for the lift first
-   * — inside the same dialog, in the order the operator has to act: unlock,
-   * then create. */
+  /** "Nouveau plan blanc" opens the creation form itself. The form is always
+   * the dialog's subject; when a plan is still running, the lift the server
+   * demands is a preliminary step shown above it, not a gate that replaces it. */
   function newPlan() {
     setError(null);
     setNewOpen(true);
@@ -1239,11 +1238,12 @@ export function PbTriggerPage({ boot, user, module }: Props) {
         </div>
       )}
 
-      {/* "Nouveau plan blanc" is a form, not a scroll. One dialog holds the
-          whole creation act: when a plan is still running it asks for the
-          lift first — the server allows exactly one plan — and the moment
-          the lift lands the same dialog becomes the birth certificate:
-          motif, commander, number of beds, start. */}
+      {/* "Nouveau plan blanc" is a form, not a scroll. The dialog is always
+          the birth certificate — motif, beds, commander, start — because
+          creating is the act the operator came for. The server allows
+          exactly one running plan, so while one runs, lifting it appears
+          inside this same dialog as a preliminary step, styled as one:
+          a prerequisite, never the primary button. */}
       {newOpen && (
         <div
           className="pb-modal-scrim"
@@ -1263,137 +1263,135 @@ export function PbTriggerPage({ boot, user, module }: Props) {
               </button>
             </div>
             {error && <p className="error-text">{error}</p>}
-            {activation ? (
-              <>
+            {/* While a plan runs, the dialog is still the creation form — its
+                primary button is the act the operator came for. The lift the
+                server demands is a numbered preliminary step above the form,
+                styled as what it is: a prerequisite, never the headline. */}
+            {activation && (
+              <div className="pb-modal-lift">
                 <p className="pb-hint">{t('pb.trigger.newPlanBlocked')}</p>
                 <div className="filter-group">
                   <label htmlFor="pb-modal-lift">{t('pb.lift.reasonLabel')}</label>
                   <textarea
                     id="pb-modal-lift"
                     rows={2}
-                    autoFocus
                     value={liftReason}
                     disabled={busy || !command}
                     onChange={(e) => setLiftReason(e.target.value)}
                   />
                 </div>
-                <div className="controls">
-                  <button
-                    className="primary"
-                    disabled={busy || !command || liftReason.trim() === ''}
-                    onClick={() => void lift()}
-                  >
-                    {t('pb.lift.button')}
-                  </button>
-                  <button className="ghost" disabled={busy} onClick={() => setNewOpen(false)}>
-                    {t('pb.trigger.editCancel')}
-                  </button>
-                </div>
-              </>
+                <button
+                  className="ghost danger"
+                  disabled={busy || !command || liftReason.trim() === ''}
+                  onClick={() => void lift()}
+                >
+                  {t('pb.trigger.newPlanLiftStep')}
+                </button>
+              </div>
+            )}
+            <div className="filter-group">
+              <label htmlFor="pb-new-reason">{t('pb.trigger.reasonLabel')}</label>
+              <textarea
+                id="pb-new-reason"
+                rows={2}
+                autoFocus
+                value={reason}
+                disabled={busy || !command}
+                onChange={(e) => setReason(e.target.value)}
+                placeholder={t('pb.trigger.reasonPlaceholder')}
+              />
+            </div>
+            <div className="controls pb-modal-grid">
+              <div className="filter-group">
+                <label htmlFor="pb-new-beds">{t('pb.trigger.bedsAskedLabel')}</label>
+                <input
+                  id="pb-new-beds"
+                  type="number"
+                  min={0}
+                  value={createBeds}
+                  disabled={busy || !command}
+                  onChange={(e) => setCreateBeds(e.target.value)}
+                />
+              </div>
+              <div className="filter-group">
+                <label htmlFor="pb-new-commander">{t('pb.trigger.commander')}</label>
+                <input
+                  id="pb-new-commander"
+                  type="text"
+                  maxLength={120}
+                  value={createCommander}
+                  disabled={busy || !command}
+                  onChange={(e) => setCreateCommander(e.target.value)}
+                />
+              </div>
+              <div className="filter-group">
+                <label htmlFor="pb-new-since">{t('pb.trigger.since')}</label>
+                <input
+                  id="pb-new-since"
+                  type="datetime-local"
+                  value={createSince}
+                  disabled={busy || !command}
+                  onChange={(e) => setCreateSince(e.target.value)}
+                />
+              </div>
+            </div>
+            {requested.length > 0 ? (
+              <p className="pb-selection">
+                {t('pb.trigger.selectionSummary', {
+                  beds: totalAsked,
+                  rooms: requested.length,
+                })}
+              </p>
             ) : (
-              <>
-                <div className="filter-group">
-                  <label htmlFor="pb-new-reason">{t('pb.trigger.reasonLabel')}</label>
-                  <textarea
-                    id="pb-new-reason"
-                    rows={2}
-                    autoFocus
-                    value={reason}
-                    disabled={busy || !command}
-                    onChange={(e) => setReason(e.target.value)}
-                    placeholder={t('pb.trigger.reasonPlaceholder')}
-                  />
-                </div>
-                <div className="controls pb-modal-grid">
-                  <div className="filter-group">
-                    <label htmlFor="pb-new-beds">{t('pb.trigger.bedsAskedLabel')}</label>
-                    <input
-                      id="pb-new-beds"
-                      type="number"
-                      min={0}
-                      value={createBeds}
-                      disabled={busy || !command}
-                      onChange={(e) => setCreateBeds(e.target.value)}
-                    />
-                  </div>
-                  <div className="filter-group">
-                    <label htmlFor="pb-new-commander">{t('pb.trigger.commander')}</label>
-                    <input
-                      id="pb-new-commander"
-                      type="text"
-                      maxLength={120}
-                      value={createCommander}
-                      disabled={busy || !command}
-                      onChange={(e) => setCreateCommander(e.target.value)}
-                    />
-                  </div>
-                  <div className="filter-group">
-                    <label htmlFor="pb-new-since">{t('pb.trigger.since')}</label>
-                    <input
-                      id="pb-new-since"
-                      type="datetime-local"
-                      value={createSince}
-                      disabled={busy || !command}
-                      onChange={(e) => setCreateSince(e.target.value)}
-                    />
-                  </div>
-                </div>
-                {requested.length > 0 ? (
-                  <p className="pb-selection">
-                    {t('pb.trigger.selectionSummary', {
-                      beds: totalAsked,
-                      rooms: requested.length,
-                    })}
-                  </p>
-                ) : (
-                  <p className="pb-hint">{t('pb.trigger.newPlanBedsHint')}</p>
-                )}
-                <div className="controls">
-                  <button
-                    className="primary"
-                    disabled={
-                      busy ||
-                      !command ||
-                      reason.trim() === '' ||
-                      bedsMissing ||
-                      bedsMismatch ||
-                      startInFuture
-                    }
-                    title={
-                      !command
-                        ? t('pb.trigger.needCrisisManager', {
-                            role: module?.granted_role ?? t('pb.trigger.none'),
-                          })
-                        : undefined
-                    }
-                    onClick={() => {
-                      void (async () => {
-                        if (await trigger()) setNewOpen(false);
-                      })();
-                    }}
-                  >
-                    {totalAsked > 0
-                      ? // The beds ticked are part of the plan from its first
-                        // second: the label says so, the activation opens them.
-                        t('pb.trigger.activate', { count: totalAsked })
-                      : t('pb.trigger.activateNoBeds')}
-                  </button>
-                  <button className="ghost" disabled={busy} onClick={() => setNewOpen(false)}>
-                    {t('pb.trigger.editCancel')}
-                  </button>
-                </div>
-                {command && reason.trim() === '' && (
-                  <p className="pb-hint">{t('pb.trigger.reasonFirst')}</p>
-                )}
-                {command && reason.trim() !== '' && bedsMismatch && (
-                  <p className="pb-hint warn">
-                    {t('pb.trigger.bedsAskedMismatch', { beds: totalAsked })}
-                  </p>
-                )}
-                {command && startInFuture && (
-                  <p className="pb-hint warn">{t('pb.trigger.startFuture')}</p>
-                )}
-              </>
+              <p className="pb-hint">{t('pb.trigger.newPlanBedsHint')}</p>
+            )}
+            <div className="controls">
+              <button
+                className="primary"
+                disabled={
+                  busy ||
+                  !!activation ||
+                  !command ||
+                  reason.trim() === '' ||
+                  bedsMissing ||
+                  bedsMismatch ||
+                  startInFuture
+                }
+                title={
+                  activation
+                    ? t('pb.trigger.newPlanBlocked')
+                    : !command
+                      ? t('pb.trigger.needCrisisManager', {
+                          role: module?.granted_role ?? t('pb.trigger.none'),
+                        })
+                      : undefined
+                }
+                onClick={() => {
+                  void (async () => {
+                    if (await trigger()) setNewOpen(false);
+                  })();
+                }}
+              >
+                {totalAsked > 0
+                  ? // The beds ticked are part of the plan from its first
+                    // second: the label says so, the activation opens them.
+                    t('pb.trigger.activate', { count: totalAsked })
+                  : t('pb.trigger.activateNoBeds')}
+              </button>
+              <button className="ghost" disabled={busy} onClick={() => setNewOpen(false)}>
+                {t('pb.trigger.editCancel')}
+              </button>
+            </div>
+            {command && reason.trim() === '' && (
+              <p className="pb-hint">{t('pb.trigger.reasonFirst')}</p>
+            )}
+            {command && reason.trim() !== '' && bedsMismatch && (
+              <p className="pb-hint warn">
+                {t('pb.trigger.bedsAskedMismatch', { beds: totalAsked })}
+              </p>
+            )}
+            {command && startInFuture && (
+              <p className="pb-hint warn">{t('pb.trigger.startFuture')}</p>
             )}
           </div>
         </div>
