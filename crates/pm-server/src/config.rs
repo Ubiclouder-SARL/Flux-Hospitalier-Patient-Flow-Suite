@@ -91,7 +91,7 @@ impl Default for Config {
             smtp_port: 465,
             smtp_user: None,
             smtp_pass: None,
-            to_email: "hp@ubiclouder.com".to_owned(),
+            to_email: "info@ubiclouder.com".to_owned(),
             demo_ttl_days: 7,
             prospect_retention_days: 180,
             public_url: None,
@@ -246,8 +246,10 @@ impl Config {
                 cfg.pg_port = p;
             }
         }
-        // SMTP conventions shared with Ubiclouder's static site: implicit TLS on
-        // 465 by default, sender `"Ubiclouder" <SMTP_USER>`, team inbox TO_EMAIL.
+        // SMTP conventions from EntrepriseHarnessWebsite/server.js and its
+        // .env.example: implicit TLS (secure) when SMTP_PORT is 465, sender
+        // `"Flux Hospitalier" <SMTP_USER>`, reply-to the prospect, team inbox
+        // LEAD_TO_EMAIL (default info@ubiclouder.com).
         if let Ok(v) = std::env::var("SMTP_HOST") {
             if !v.trim().is_empty() {
                 cfg.smtp_host = Some(v.trim().to_owned());
@@ -268,7 +270,7 @@ impl Config {
                 cfg.smtp_pass = Some(v);
             }
         }
-        if let Ok(v) = std::env::var("TO_EMAIL") {
+        if let Ok(v) = std::env::var("LEAD_TO_EMAIL") {
             if !v.trim().is_empty() {
                 cfg.to_email = v.trim().to_owned();
             }

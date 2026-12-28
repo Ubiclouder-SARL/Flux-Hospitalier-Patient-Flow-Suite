@@ -1718,10 +1718,14 @@ fn clear_active_crisis(api: &Api) {
 }
 
 /// Start a crisis and return its id.
+///
+/// `beds_requested` is mandatory since the creation form made the bed target
+/// part of the order: a plan blanc without a stated number is refused. The
+/// helper asks for a modest eight, the same size the seeded demo crisis runs.
 fn start_crisis(api: &Api) -> Uuid {
     let r = api.post(
         "/api/plan-blanc/activate",
-        json!({ "reason": "user-flow victim chain" }),
+        json!({ "reason": "user-flow victim chain", "beds_requested": 8 }),
     );
     assert_eq!(r.status, 200, "activate failed: {}", r.raw);
     Uuid::parse_str(
