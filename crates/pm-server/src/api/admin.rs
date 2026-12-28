@@ -684,10 +684,13 @@ async fn list_users(
     user: AuthUser,
 ) -> ApiResult<Json<Vec<UserView>>> {
     user.require(Role::Admin)?;
+    // In production the demo ladder is gone for good; filtering it here means
+    // an operator never sees a `demo-*` row to be tempted to reactivate.
     let rows: Vec<UserRow> = sqlx::query_as(
         "SELECT id, username, display_name, role, locale, unit_scope, is_active, export_allowed, last_login_at
-           FROM users ORDER BY display_name",
+           FROM users WHERE ($1 OR username NOT LIKE 'demo-%') ORDER BY display_name",
     )
+    .bind(state.production)
     .fetch_all(&state.pool)
     .await?;
 
@@ -744,6 +747,13 @@ async fn create_user(
         ApiError::BadRequest,
         "unknown role",
     )?;
+    let username = body.username.trim().to_lowercase();
+    ApiError::ensure(!username.is_empty(), ApiError::BadRequest, "the username is required")?;
+    ApiError::ensure(
+        !(state.production && username.starts_with("demo-")),
+        ApiError::BadRequest,
+        "`demo-` accounts are refused in production mode",
+    )?;
 
     let hash = auth::hash_password(&body.password)?;
     let id = Uuid::now_v7();
@@ -753,7 +763,7 @@ async fn create_user(
          VALUES ($1,$2,$3,$4,$5,$6,$7,$8)",
     )
     .bind(id)
-    .bind(body.username.trim().to_lowercase())
+    .bind(&username)
     .bind(body.display_name.trim())
     .bind(&hash)
     .bind(&body.role)
@@ -781,7 +791,7 @@ async fn create_user(
 
     Ok(Json(UserView {
         id,
-        username: body.username.trim().to_lowercase(),
+        username,
         display_name: body.display_name.trim().to_owned(),
         role: body.role,
         locale: body.locale.unwrap_or_else(|| "fr".into()),

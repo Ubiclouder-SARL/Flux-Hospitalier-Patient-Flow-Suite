@@ -42,7 +42,22 @@ pub struct SeedOptions {
 }
 
 pub async fn seed(pool: &PgPool, opts: SeedOptions) -> Result<SeedReport, String> {
+    // Once production has been promoted, demo accounts or demo data cannot be
+    // asked back. Refuse before anything runs rather than half-writing a demo
+    // hospital into a database that is supposed to be live.
+    if production_mode(pool).await.map_err(|e| e.to_string())? {
+        if opts.demo_accounts || opts.demo_data {
+            return Err(
+                "this database is in production mode: demo accounts and demo data cannot be \
+                 re-enabled. The switch is one-way."
+                    .to_owned(),
+            );
+        }
+    }
     if opts.force {
+        if production_mode(pool).await.map_err(|e| e.to_string())? {
+            return Err("refusing --force in production mode: it would wipe the live hospital".to_owned());
+        }
         wipe(pool).await.map_err(|e| e.to_string())?;
     }
 
@@ -2056,7 +2071,7 @@ async fn ensure_real_admin(pool: &PgPool, report: &mut SeedReport) -> Result<(),
             // The password echoes: this terminal is the operator's own, and a
             // silent line you cannot reread invites a typo that locks the one
             // account that matters. The prompt says so.
-            let pass = ask("Password, at least 10 characters (echoed, not hidden): ")?;
+            let pass = ask("Password, at least 12 characters (echoed, not hidden): ")?;
             (name.trim().to_lowercase(), pass)
         }
     };
@@ -2065,9 +2080,16 @@ async fn ensure_real_admin(pool: &PgPool, report: &mut SeedReport) -> Result<(),
     if username.is_empty() {
         return Err("the administrator username is required".to_owned());
     }
-    if password.len() < 10 {
+    if username.starts_with("demo-") {
         return Err(
-            "the password must be at least 10 characters — this account is the only way in"
+            "the administrator username must not start with `demo-` — that prefix belongs to \
+             the demo ladder and is refused in production"
+                .to_owned(),
+        );
+    }
+    if password.len() < 12 {
+        return Err(
+            "the password must be at least 12 characters — this account is the only way in"
                 .to_owned(),
         );
     }
@@ -2125,6 +2147,114 @@ pub async fn demo_accounts_enabled(pool: &PgPool) -> sqlx::Result<bool> {
     Ok(row
         .and_then(|(v,)| v.as_bool())
         .unwrap_or(true))
+}
+
+/// The one-way marker that turns this database into a production hospital.
+///
+/// Absent means demo-capable (an older install behaved that way). Once set it
+/// is never cleared: no seed, no admin endpoint, no environment variable writes
+/// it back to false. Demo accounts, demo data and the prospect/feedback
+/// collection surface are all refused from then on.
+pub const PRODUCTION_MODE_KEY: &str = "production_mode";
+
+pub async fn production_mode(pool: &PgPool) -> sqlx::Result<bool> {
+    let row: Option<(serde_json::Value,)> =
+        sqlx::query_as("SELECT value FROM settings WHERE key = $1")
+            .bind(PRODUCTION_MODE_KEY)
+            .fetch_optional(pool)
+            .await?;
+    Ok(row.and_then(|(v,)| v.as_bool()).unwrap_or(false))
+}
+
+/// Switch this installation to production, once and for all.
+///
+/// What it does, in order:
+///  1. refuses when the marker already exists (one-way, no second attempt);
+///  2. makes sure a real administrator exists — one whose username does not
+///     carry the `demo-` prefix — creating one from `PM_ADMIN_USERNAME` /
+///     `PM_ADMIN_PASSWORD` (or an interactive prompt) with a password of at
+///     least 12 characters if the database has none;
+///  3. wipes the demo operational data (patients, stays, movements, module
+///     demo rows, audit and sessions) and the prospect/feedback registry;
+///  4. deletes every `demo-*` account and its module grants for good;
+///  5. sets `demo_accounts_enabled=false` and writes `production_mode=true`.
+///
+/// Reference configuration (hospital, units, beds, bands, specialties, settings)
+/// stays: production starts with a usable empty hospital and only the admin.
+pub async fn promote_to_production(pool: &PgPool) -> Result<Vec<String>, String> {
+    if production_mode(pool).await.map_err(|e| e.to_string())? {
+        return Err(
+            "this database is already in production mode; the demo → production switch is \
+             one-way and cannot be repeated"
+                .to_owned(),
+        );
+    }
+
+    let mut report = SeedReport::default();
+    ensure_real_admin(pool, &mut report).await?;
+
+    // Operational demo rows, children before parents. Configuration tables are
+    // left alone on purpose. `user_module_access` is not truncated: real users
+    // keep their grants; only demo accounts lose theirs below.
+    sqlx::query(
+        "TRUNCATE movements, bed_blocks, bed_requests, bed_request_proposals,
+                bed_request_events, patient_profile_tags, stays, patients,
+                rounds, round_stops,
+                hk_turnovers, hk_checklist_items, hk_turnover_checks, hk_turnover_blocks,
+                assets, work_orders, maintenance_plans, inspections,
+                meal_menus, meal_orders,
+                vehicles, transport_requests,
+                service_items, service_bookings, rental_loans,
+                service_providers, provider_hours,
+                visiting_hours, visits,
+                pb_activations, pb_opened_beds, pb_room_expansions,
+                pb_unit_targets, pb_recalls, pb_delegations, pb_journal,
+                pb_destination_rules, pb_triage_records,
+                pb_supervision_requests, pb_identity_corrections,
+                pb_consultations, pb_consultation_acts,
+                form_responses, sessions, audit_log, prospects, feedback
+         RESTART IDENTITY CASCADE",
+    )
+    .execute(pool)
+    .await
+    .map_err(|e| e.to_string())?;
+
+    sqlx::query(
+        "DELETE FROM user_module_access
+          WHERE user_id IN (SELECT id FROM users WHERE username LIKE 'demo-%')",
+    )
+    .execute(pool)
+    .await
+    .map_err(|e| e.to_string())?;
+
+    sqlx::query("DELETE FROM users WHERE username LIKE 'demo-%'")
+        .execute(pool)
+        .await
+        .map_err(|e| e.to_string())?;
+
+    seed_demo_flag(pool, false, &mut report).await?;
+
+    let sql = "INSERT INTO settings (key, value, updated_at) VALUES ($1, $2, now())
+               ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = now()";
+    sqlx::query(sql)
+        .bind(PRODUCTION_MODE_KEY)
+        .bind(serde_json::json!(true))
+        .execute(pool)
+        .await
+        .map_err(|e| e.to_string())?;
+    sqlx::query(sql)
+        .bind("production_promoted_at")
+        .bind(serde_json::json!(chrono::Utc::now().to_rfc3339()))
+        .execute(pool)
+        .await
+        .map_err(|e| e.to_string())?;
+
+    report.note(
+        "production mode set for good: demo accounts and data removed, prospect collection \
+         disabled"
+            .to_owned(),
+    );
+    Ok(report.lines)
 }
 
 async fn seed_demo_flag(

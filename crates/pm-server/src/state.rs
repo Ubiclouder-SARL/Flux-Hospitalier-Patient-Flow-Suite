@@ -1,11 +1,12 @@
 //! Shared server state.
 
-use std::sync::Arc;
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
 
 use sqlx::PgPool;
 
 use crate::config::Config;
-use crate::throttle::LoginThrottle;
+use crate::throttle::{LoginThrottle, RequestThrottle};
 use crate::tickets::TicketStore;
 use crate::ws::Hub;
 
@@ -32,6 +33,24 @@ pub struct AppState {
     /// `None` when the server runs plain http, where there is no authority to
     /// install and nothing to hand out.
     pub ca_pem: Option<Arc<str>>,
+    /// Main database holding prospects/feedback, when this state serves a demo
+    /// tenant whose own `pool` is the tenant database. `None` on the main
+    /// instance means `pool` is also the registry database.
+    pub registry_pool: Option<PgPool>,
+    /// Tenant slug when this state serves `/t/<slug>/`; `None` on the main app.
+    pub tenant_slug: Option<String>,
+    /// Session cookie name and path. Tenants get their own name and a path
+    /// scoped to `/t/<slug>/` so sessions never bleed between hospitals.
+    pub cookie_name: String,
+    pub cookie_path: String,
+    /// True once the database carries the irreversible production marker.
+    pub production: bool,
+    /// Provisioned tenant routers, keyed by slug. The router owns the tenant's
+    /// pool and WebSocket hub, so each hospital broadcasts to its own clients.
+    pub tenants: Arc<Mutex<HashMap<String, axum::Router>>>,
+    /// Per-IP limiters for the public funnel endpoints.
+    pub demo_throttle: Arc<RequestThrottle>,
+    pub feedback_throttle: Arc<RequestThrottle>,
 }
 
 impl AppState {
@@ -44,7 +63,21 @@ impl AppState {
             tickets: Arc::new(TicketStore::new()),
             serving_tls,
             ca_pem: None,
+            registry_pool: None,
+            tenant_slug: None,
+            cookie_name: crate::auth::SESSION_COOKIE.to_owned(),
+            cookie_path: "/".to_owned(),
+            production: false,
+            tenants: Arc::new(Mutex::new(HashMap::new())),
+            demo_throttle: Arc::new(RequestThrottle::new()),
+            feedback_throttle: Arc::new(RequestThrottle::new()),
         }
+    }
+
+    /// The database that owns prospects and feedback: the tenant's main
+    /// registry when serving a tenant, otherwise this state's own pool.
+    pub fn registry(&self) -> &PgPool {
+        self.registry_pool.as_ref().unwrap_or(&self.pool)
     }
 
     /// Attach the internal CA certificate, which `/ca.pem` then hands out to

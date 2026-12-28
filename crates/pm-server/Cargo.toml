@@ -49,6 +49,9 @@ rustls-pemfile = "2"
 time = { version = "0.3", features = ["std"] }
 chrono-tz = "0.10.4"
 image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
+# Demo/prospect emails. Implicit TLS on port 465 (SMTP_PORT), sender
+# `"Ubiclouder" <SMTP_USER>`, same conventions as Ubiclouder's static site.
+lettre = { version = "0.11", default-features = false, features = ["tokio1-rustls-tls", "smtp-transport", "builder", "hostname"] }
 
 [dev-dependencies]
 # Blocking HTTP client for the user-style integration tests

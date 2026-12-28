@@ -115,6 +115,30 @@ async fn login(
         ));
     }
 
+    // Production accepts only real accounts. A `demo-*` name is refused before
+    // the lookup with the same generic answer as a bad password: the demo
+    // accounts were deleted at promotion, and an old client or a stray request
+    // must not be able to make them look present again.
+    if state.production && username.starts_with("demo-") {
+        auth::dummy_verify(&req.password);
+        state.login_throttle.record_failure(ip, throttle_window);
+        crate::audit::record(
+            &state.pool,
+            None,
+            "login.failed",
+            "user",
+            None,
+            serde_json::json!({
+                "username": username.chars().take(64).collect::<String>(),
+                "reason": "demo_account_refused_in_production",
+            }),
+        )
+        .await;
+        return Err(ApiError::Unauthorized(
+            "invalid username or password".into(),
+        ));
+    }
+
     let row: Option<UserRow> = sqlx::query_as(
         "SELECT id, username, display_name, password_hash, role, locale, unit_scope, is_active, export_allowed, failed_logins, locked_until
            FROM users WHERE lower(username) = $1",
@@ -286,7 +310,9 @@ async fn login(
     // The cookie carries the session; the response body still carries the token
     // so non-browser clients (and the existing tooling) keep working over
     // `Authorization: Bearer`. The browser ignores it and uses the cookie.
-    let cookie = auth::session_cookie(
+    let cookie = auth::session_cookie_named(
+        &state.cookie_name,
+        &state.cookie_path,
         &raw,
         state.config.session_ttl_hours.max(1) * 3600,
         state.serving_tls,
@@ -330,18 +356,26 @@ async fn logout(
     Ok((
         [(
             axum::http::header::SET_COOKIE,
-            auth::clear_session_cookie(state.serving_tls),
+            auth::clear_session_cookie_named(
+                &state.cookie_name,
+                &state.cookie_path,
+                state.serving_tls,
+            ),
         )],
         Json(serde_json::json!({ "ok": true })),
     )
         .into_response())
 }
 
-async fn me(headers: axum::http::HeaderMap, user: AuthUser) -> Json<CurrentUser> {
+async fn me(
+    State(state): State<AppState>,
+    headers: axum::http::HeaderMap,
+    user: AuthUser,
+) -> Json<CurrentUser> {
     let mut current = CurrentUser::from(&user);
     // Hand the CSRF token back on reload. A GET, so it needs no token to call —
     // which is why this is where a page that lost its copy can get one back.
-    if let Some((_, raw)) = auth::present_credential(&headers) {
+    if let Some((_, raw)) = auth::present_credential_named(&headers, &state.cookie_name) {
         current.csrf_token = Some(auth::csrf_token(raw));
     }
     Json(current)
@@ -374,7 +408,7 @@ async fn ws_ticket(
     // re-check that session is still alive. Without that binding, a ticket minted
     // just before a logout would still open a socket afterwards. Whichever
     // transport the caller used, that is the session the ticket inherits.
-    let (_kind, raw) = auth::present_credential(&headers)
+    let (_kind, raw) = auth::present_credential_named(&headers, &state.cookie_name)
         .ok_or_else(|| ApiError::Unauthorized("a session is required".into()))?;
     let session_hash = auth::hash_token(raw);
 

@@ -22,10 +22,11 @@
 //! global", which keeps the diff legible: three rows on Gériatrie reads as
 //! three deliberate departures rather than as silence.
 
-use axum::extract::{Path, State};
+use axum::extract::{ConnectInfo, Path, State};
 use axum::routing::{get, put};
 use axum::{Json, Router};
 use serde::{Deserialize, Serialize};
+use std::net::SocketAddr;
 use uuid::Uuid;
 
 use pm_core::profiles::Verdict;
@@ -99,10 +100,20 @@ async fn get_branding_public(State(state): State<AppState>) -> ApiResult<Json<Br
 /// at worst the habit of typing a shipped password into a box that used to work.
 async fn get_demo_accounts_public(
     State(state): State<AppState>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
 ) -> ApiResult<Json<serde_json::Value>> {
-    let enabled = crate::seed::demo_accounts_enabled(&state.pool)
-        .await
-        .map_err(|e| ApiError::Internal(e.to_string()))?;
+    // Three gates, all required:
+    //  - the seed flag says the shipped demo logins are still on;
+    //  - this is the main instance, not a hosted demo tenant (a tenant's users
+    //    are generated per hospital and never advertised on its login page);
+    //  - the caller is on loopback, i.e. the local demo run only.
+    // Production answers false unconditionally.
+    let enabled = !state.production
+        && state.tenant_slug.is_none()
+        && peer.ip().is_loopback()
+        && crate::seed::demo_accounts_enabled(&state.pool)
+            .await
+            .map_err(|e| ApiError::Internal(e.to_string()))?;
     Ok(Json(serde_json::json!({ "demo_accounts_enabled": enabled })))
 }
 

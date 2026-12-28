@@ -190,10 +190,18 @@ pub enum Credential {
 /// as the stronger claim means a stray cookie can never shadow or override what
 /// the caller actually authenticated with.
 pub fn present_credential(headers: &axum::http::HeaderMap) -> Option<(Credential, &str)> {
+    present_credential_named(headers, SESSION_COOKIE)
+}
+
+/// Same as [`present_credential`] for a tenant that carries its own cookie name.
+pub fn present_credential_named<'a>(
+    headers: &'a axum::http::HeaderMap,
+    cookie_name: &str,
+) -> Option<(Credential, &'a str)> {
     if let Some(t) = bearer_token(headers) {
         return Some((Credential::Bearer, t));
     }
-    cookie_value(headers, SESSION_COOKIE).map(|t| (Credential::Cookie, t))
+    cookie_value(headers, cookie_name).map(|t| (Credential::Cookie, t))
 }
 
 /// Does this method change state?
@@ -237,8 +245,23 @@ fn constant_eq(a: &str, b: &str) -> bool {
 /// `serve --http` run would make the browser silently discard the cookie and
 /// lock everybody out of the unencrypted dev path.
 pub fn session_cookie(raw: &str, ttl_seconds: i64, secure: bool) -> String {
-    let mut v =
-        format!("{SESSION_COOKIE}={raw}; Path=/; HttpOnly; SameSite=Strict; Max-Age={ttl_seconds}");
+    session_cookie_named(SESSION_COOKIE, "/", raw, ttl_seconds, secure)
+}
+
+/// Build a session cookie under a caller-chosen name and path. The main
+/// instance uses `pm_session` on `/`; a demo tenant uses `pm_session_<slug>` on
+/// `/t/<slug>/`, so a browser signed into two hospitals never sends one
+/// hospital's session to the other.
+pub fn session_cookie_named(
+    cookie_name: &str,
+    cookie_path: &str,
+    raw: &str,
+    ttl_seconds: i64,
+    secure: bool,
+) -> String {
+    let mut v = format!(
+        "{cookie_name}={raw}; Path={cookie_path}; HttpOnly; SameSite=Strict; Max-Age={ttl_seconds}"
+    );
     if secure {
         v.push_str("; Secure");
     }
@@ -250,8 +273,15 @@ pub fn session_cookie(raw: &str, ttl_seconds: i64, secure: bool) -> String {
 /// Same `Path` and `SameSite` as the one that set it: a cookie is identified by
 /// that pair, so a mismatched clear silently removes nothing.
 pub fn clear_session_cookie(secure: bool) -> String {
-    let mut v =
-        format!("{SESSION_COOKIE}=; Path=/; HttpOnly; SameSite=Strict; Max-Age=0; Expires=Thu, 01 Jan 1970 00:00:00 GMT");
+    clear_session_cookie_named(SESSION_COOKIE, "/", secure)
+}
+
+/// Matching clear for [`session_cookie_named`].
+pub fn clear_session_cookie_named(cookie_name: &str, cookie_path: &str, secure: bool) -> String {
+    let mut v = format!(
+        "{cookie_name}=; Path={cookie_path}; HttpOnly; SameSite=Strict; Max-Age=0; \
+         Expires=Thu, 01 Jan 1970 00:00:00 GMT"
+    );
     if secure {
         v.push_str("; Secure");
     }
@@ -532,7 +562,7 @@ impl FromRequestParts<AppState> for AuthUser {
         state: &AppState,
     ) -> Result<Self, Self::Rejection> {
         let method = parts.method.clone();
-        let (kind, raw) = present_credential(&parts.headers)
+        let (kind, raw) = present_credential_named(&parts.headers, &state.cookie_name)
             .ok_or_else(|| ApiError::Unauthorized("a session is required".into()))?;
 
         // A cookie writes must prove they were meant. The browser attaches the
