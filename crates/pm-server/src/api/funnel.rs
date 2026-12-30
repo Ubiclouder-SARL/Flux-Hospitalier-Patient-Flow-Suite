@@ -1,0 +1,751 @@
+//! The demo/prospect funnel and product feedback.
+//!
+//! Three public surfaces, all refused once the database carries the
+//! one-way production marker:
+//!
+//!  - `GET  /api/funnel-status` — what the UI may show (demo request form,
+//!    feedback button),
+//!  - `POST /api/demo-request` — a hospital asks for a hosted demo; the
+//!    prospect is persisted first, then the tenant is provisioned, then the
+//!    credential email and the team notification go out,
+//!  - `POST /api/feedback` — a comment or improvement request from the login
+//!    screen or the demo app.
+//!
+//! The admin half lives under `/api/admin` and is gated on `Role::Admin`: list,
+//! change status, and CSV-export prospects and feedback. Credentials are never
+//! in the registry, so an export cannot leak them.
+
+use std::net::SocketAddr;
+
+use axum::extract::{ConnectInfo, Path, State};
+use axum::http::{header, HeaderMap, StatusCode};
+use axum::routing::{get, post, put};
+use axum::{Json, Router};
+use chrono::{DateTime, Utc};
+use serde::{Deserialize, Serialize};
+use uuid::Uuid;
+
+use pm_core::rules::Role;
+
+use crate::auth::AuthUser;
+use crate::error::{ApiError, ApiResult};
+use crate::mail::{self, AccountLine, DemoEmail};
+use crate::state::AppState;
+use crate::tenant;
+
+// ---------------------------------------------------------------------------
+// Routing
+// ---------------------------------------------------------------------------
+
+/// Public routes on the main instance.
+pub fn public_routes() -> Router<AppState> {
+    Router::new()
+        .route("/funnel-status", get(funnel_status))
+        .route("/demo-request", post(demo_request))
+        .route("/feedback", post(feedback))
+}
+
+/// Public routes on a hosted tenant: feedback only. A tenant is already a
+/// provisioned demo, so there is nothing to request.
+pub fn tenant_routes() -> Router<AppState> {
+    Router::new()
+        .route("/funnel-status", get(funnel_status))
+        .route("/feedback", post(feedback))
+}
+
+/// Admin routes, mounted under `/api/admin`.
+pub fn admin_routes() -> Router<AppState> {
+    Router::new()
+        .route("/prospects", get(list_prospects))
+        .route("/prospects/{id}/status", put(set_prospect_status))
+        .route("/prospects/export", get(export_prospects))
+        .route("/feedback", get(list_feedback))
+        .route("/feedback/{id}/status", put(set_feedback_status))
+        .route("/feedback/export", get(export_feedback))
+}
+
+// ---------------------------------------------------------------------------
+// Validation
+// ---------------------------------------------------------------------------
+
+/// Domains that are personal/free mail, not a hospital.
+///
+/// A demo request is a professional enquiry; a private address means the form
+/// is being used for something else, and the blocklist keeps the registry
+/// honest. Matched on the whole domain and on the common subdomain families.
+const FREE_MAIL_DOMAINS: &[&str] = &[
+    "gmail.com", "googlemail.com", "yahoo.com", "yahoo.fr", "yahoo.co.uk", "yahoo.es",
+    "yahoo.it", "yahoo.de", "hotmail.com", "hotmail.fr", "hotmail.es", "hotmail.it",
+    "outlook.com", "outlook.fr", "live.com", "live.fr", "msn.com", "icloud.com", "me.com",
+    "mac.com", "aol.com", "protonmail.com", "proton.me", "pm.me", "mail.com", "gmx.com",
+    "gmx.net", "gmx.fr", "gmx.de", "web.de", "freenet.de", "orange.fr", "wanadoo.fr",
+    "free.fr", "laposte.net", "sfr.fr", "bbox.fr", "numericable.fr", "t-online.de",
+    "arcor.de", "bluewin.ch", "sunrise.ch", "ptr.co.uk", "virginmedia.com", "sky.com",
+];
+
+fn is_free_mail(domain: &str) -> bool {
+    let d = domain.to_lowercase();
+    if FREE_MAIL_DOMAINS.contains(&d.as_str()) {
+        return true;
+    }
+    // Subdomain families (e.g. fr.yahoo.com, mail.gmx.net).
+    d.ends_with(".yahoo.com")
+        || d.ends_with(".hotmail.com")
+        || d.ends_with(".outlook.com")
+        || d.ends_with(".gmx.net")
+        || d.ends_with(".gmx.com")
+}
+
+/// Validate and normalise an email address. Returns the lowercased address.
+fn validate_email(raw: &str) -> Result<String, ApiError> {
+    let email = raw.trim().to_lowercase();
+    if email.len() > 254 {
+        return Err(ApiError::BadRequest("email address is too long".into()));
+    }
+    let (local, domain) = email
+        .split_once('@')
+        .ok_or_else(|| ApiError::BadRequest("a valid email address is required".into()))?;
+    if local.is_empty() || local.len() > 64 || domain.is_empty() {
+        return Err(ApiError::BadRequest("a valid email address is required".into()));
+    }
+    if local.contains('@') || !domain.contains('.') || domain.contains(' ') || email.contains(' ') {
+        return Err(ApiError::BadRequest("a valid email address is required".into()));
+    }
+    if is_free_mail(domain) {
+        return Err(ApiError::BadRequest(
+            "a professional email address is required (no personal or free-mail domains)"
+                .into(),
+        ));
+    }
+    Ok(email)
+}
+
+fn validate_hospital_name(raw: &str) -> Result<String, ApiError> {
+    let name = raw.trim();
+    if name.len() < 2 || name.chars().count() > 120 {
+        return Err(ApiError::BadRequest(
+            "the hospital name must be between 2 and 120 characters".into(),
+        ));
+    }
+    Ok(name.to_owned())
+}
+
+fn validate_message(raw: &str) -> Result<String, ApiError> {
+    let msg = raw.trim();
+    if msg.is_empty() || msg.chars().count() > 2000 {
+        return Err(ApiError::BadRequest(
+            "the message must be between 1 and 2000 characters".into(),
+        ));
+    }
+    Ok(msg.to_owned())
+}
+
+/// The base URL emails and responses point at.
+fn base_url(state: &AppState, headers: &HeaderMap) -> String {
+    if let Some(url) = &state.config.public_url {
+        return url.clone();
+    }
+    let scheme = if state.serving_tls { "https" } else { "http" };
+    let host = headers
+        .get(header::HOST)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("localhost");
+    format!("{scheme}://{host}")
+}
+
+// ---------------------------------------------------------------------------
+// Public: funnel status
+// ---------------------------------------------------------------------------
+
+#[derive(Serialize)]
+struct FunnelStatus {
+    demo_requests: bool,
+    feedback: bool,
+    production: bool,
+}
+
+async fn funnel_status(State(state): State<AppState>) -> Json<FunnelStatus> {
+    Json(FunnelStatus {
+        demo_requests: !state.production,
+        feedback: !state.production,
+        production: state.production,
+    })
+}
+
+// ---------------------------------------------------------------------------
+// Public: demo request
+// ---------------------------------------------------------------------------
+
+#[derive(Deserialize)]
+struct DemoRequest {
+    hospital_name: String,
+    email: String,
+    #[serde(default)]
+    locale: Option<String>,
+}
+
+#[derive(Serialize)]
+struct DemoRequestResponse {
+    ok: bool,
+    slug: String,
+    demo_url: String,
+    email_sent: bool,
+    expires_at: DateTime<Utc>,
+}
+
+async fn demo_request(
+    State(state): State<AppState>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
+    Json(req): Json<DemoRequest>,
+) -> ApiResult<Json<DemoRequestResponse>> {
+    if state.production {
+        return Err(ApiError::Blocked(
+            "funnel_disabled",
+            "demo requests are disabled in production mode".into(),
+        ));
+    }
+
+    let hospital_name = validate_hospital_name(&req.hospital_name)?;
+    let email = validate_email(&req.email)?;
+    let locale = req.locale.as_deref().unwrap_or("fr").to_lowercase();
+
+    // The slot is consumed only once the submission passed validation, so a
+    // malformed request never eats a legitimate sender's quota.
+    let window = std::time::Duration::from_secs(3600);
+    if !state
+        .demo_throttle
+        .allow(peer.ip(), state.config.demo_request_limit_per_ip, window)
+    {
+        return Err(ApiError::TooManyRequests(
+            "too_many_demo_requests",
+            "too many demo requests from this address; try again later".into(),
+        ));
+    }
+
+    let registry = state.registry();
+    let slug = tenant::unique_slug(registry, &hospital_name)
+        .await
+        .map_err(|e| ApiError::Internal(e.to_string()))?;
+
+    // Persist before provisioning: a failed provision still leaves the lead in
+    // the registry, with the failure recorded in `notes`.
+    sqlx::query(
+        "INSERT INTO prospects (id, hospital_name, email, slug, locale, status)
+         VALUES ($1,$2,$3,$4,$5,'new')",
+    )
+    .bind(Uuid::new_v4())
+    .bind(&hospital_name)
+    .bind(&email)
+    .bind(&slug)
+    .bind(&locale)
+    .execute(registry)
+    .await
+    .map_err(|e| ApiError::Internal(e.to_string()))?;
+
+    let base = base_url(&state, &headers);
+    let provisioned = match tenant::provision(&state, &slug, &hospital_name, &locale, &base).await
+    {
+        Ok(p) => p,
+        Err(e) => {
+            let _ = sqlx::query(
+                "UPDATE prospects SET notes = $2, updated_at = now() WHERE slug = $1",
+            )
+            .bind(&slug)
+            .bind(format!("provisioning failed: {e}"))
+            .execute(registry)
+            .await;
+            tracing::error!(%slug, %e, "demo tenant provisioning failed");
+            return Err(ApiError::Internal(
+                "the demo could not be prepared; the team has been notified".into(),
+            ));
+        }
+    };
+
+    sqlx::query(
+        "UPDATE prospects SET status = 'provisioned', demo_expires_at = $2, updated_at = now()
+          WHERE slug = $1",
+    )
+    .bind(&slug)
+    .bind(provisioned.expires_at)
+    .execute(registry)
+    .await
+    .map_err(|e| ApiError::Internal(e.to_string()))?;
+
+    // Build the email payload once; both messages share it.
+    let accounts: Vec<AccountLine> = provisioned
+        .accounts
+        .iter()
+        .map(|a| AccountLine {
+            username: a.username.clone(),
+            password: a.password.clone(),
+            label: account_label(&a.role, a.grant.as_ref()),
+        })
+        .collect();
+    let demo = DemoEmail {
+        hospital_name: hospital_name.clone(),
+        prospect_email: email.clone(),
+        locale: locale.clone(),
+        demo_url: provisioned.demo_url.clone(),
+        expires_at: provisioned.expires_at,
+        accounts,
+        prospect_email_sent: false,
+    };
+
+    let email_sent = if mail::smtp_configured(&state.config) {
+        match mail::send_prospect(&state.config, &demo).await {
+            Ok(()) => true,
+            Err(e) => {
+                tracing::warn!(%slug, %e, "prospect email failed");
+                let _ = sqlx::query(
+                    "UPDATE prospects SET email_error = $2, updated_at = now() WHERE slug = $1",
+                )
+                .bind(&slug)
+                .bind(&e)
+                .execute(registry)
+                .await;
+                false
+            }
+        }
+    } else {
+        let _ = sqlx::query(
+            "UPDATE prospects SET email_error = $2, updated_at = now() WHERE slug = $1",
+        )
+        .bind(&slug)
+        .bind("SMTP is not configured on this server")
+        .execute(registry)
+        .await;
+        false
+    };
+
+    let status = if email_sent { "emailed" } else { "provisioned" };
+    let _ = sqlx::query("UPDATE prospects SET status = $2, updated_at = now() WHERE slug = $1")
+        .bind(&slug)
+        .bind(status)
+        .execute(registry)
+        .await;
+
+    // Team notification, best effort: a failure here is recorded, not fatal.
+    let mut team = demo.clone();
+    team.prospect_email_sent = email_sent;
+    if mail::smtp_configured(&state.config) {
+        match mail::send_team(&state.config, &team).await {
+            Ok(()) => {
+                let _ = sqlx::query(
+                    "UPDATE prospects SET notify_sent = true, updated_at = now() WHERE slug = $1",
+                )
+                .bind(&slug)
+                .execute(registry)
+                .await;
+            }
+            Err(e) => {
+                let _ = sqlx::query(
+                    "UPDATE prospects SET notify_error = $2, updated_at = now() WHERE slug = $1",
+                )
+                .bind(&slug)
+                .bind(&e)
+                .execute(registry)
+                .await;
+            }
+        }
+    }
+
+    Ok(Json(DemoRequestResponse {
+        ok: true,
+        slug: provisioned.slug,
+        demo_url: provisioned.demo_url,
+        email_sent,
+        expires_at: provisioned.expires_at,
+    }))
+}
+
+fn account_label(role: &str, grant: Option<&(String, String)>) -> String {
+    let base = match role {
+        "admin" => "Administration",
+        "bed_manager" => "Gestion des lits",
+        "unit_coordinator" => "Coordinateur d'unité",
+        _ => "Lecture seule",
+    };
+    match grant {
+        Some((module, module_role)) => format!("{base} · {module} ({module_role})"),
+        None => base.to_owned(),
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Public: feedback
+// ---------------------------------------------------------------------------
+
+#[derive(Deserialize)]
+struct FeedbackRequest {
+    category: String,
+    message: String,
+    #[serde(default)]
+    hospital_name: Option<String>,
+    #[serde(default)]
+    email: Option<String>,
+    #[serde(default)]
+    source: Option<String>,
+}
+
+async fn feedback(
+    State(state): State<AppState>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    Json(req): Json<FeedbackRequest>,
+) -> ApiResult<Json<serde_json::Value>> {
+    if state.production {
+        return Err(ApiError::Blocked(
+            "funnel_disabled",
+            "feedback is disabled in production mode".into(),
+        ));
+    }
+
+    if req.category != "comment" && req.category != "improvement" {
+        return Err(ApiError::BadRequest(
+            "category must be `comment` or `improvement`".into(),
+        ));
+    }
+    let message = validate_message(&req.message)?;
+    let email = match req.email.as_deref() {
+        Some(e) if !e.trim().is_empty() => Some(validate_email(e)?),
+        _ => None,
+    };
+    let hospital_name = req
+        .hospital_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| s.chars().take(120).collect::<String>());
+
+    let window = std::time::Duration::from_secs(3600);
+    if !state
+        .feedback_throttle
+        .allow(peer.ip(), state.config.feedback_limit_per_ip, window)
+    {
+        return Err(ApiError::TooManyRequests(
+            "too_many_feedback",
+            "too many messages from this address; try again later".into(),
+        ));
+    }
+
+    // A tenant's feedback is tagged with its slug; the main instance records
+    // whatever source the client sent, clamped to the known set.
+    let source = match req.source.as_deref() {
+        Some("login") | Some("app") | Some("demo") => req.source.clone().unwrap(),
+        _ => {
+            if state.tenant_slug.is_some() {
+                "demo".to_owned()
+            } else {
+                "login".to_owned()
+            }
+        }
+    };
+
+    sqlx::query(
+        "INSERT INTO feedback (id, category, message, hospital_name, email, source, tenant_slug)
+         VALUES ($1,$2,$3,$4,$5,$6,$7)",
+    )
+    .bind(Uuid::new_v4())
+    .bind(&req.category)
+    .bind(&message)
+    .bind(hospital_name)
+    .bind(email)
+    .bind(&source)
+    .bind(state.tenant_slug.as_deref())
+    .execute(state.registry())
+    .await
+    .map_err(|e| ApiError::Internal(e.to_string()))?;
+
+    Ok(Json(serde_json::json!({ "ok": true })))
+}
+
+// ---------------------------------------------------------------------------
+// Admin: prospects
+// ---------------------------------------------------------------------------
+
+#[derive(sqlx::FromRow, Serialize)]
+struct ProspectRow {
+    id: Uuid,
+    hospital_name: String,
+    email: String,
+    slug: String,
+    locale: String,
+    status: String,
+    demo_expires_at: Option<DateTime<Utc>>,
+    email_sent: bool,
+    email_error: Option<String>,
+    notify_sent: bool,
+    notify_error: Option<String>,
+    notes: Option<String>,
+    created_at: DateTime<Utc>,
+    updated_at: DateTime<Utc>,
+}
+
+const PROSPECT_STATUSES: &[&str] = &[
+    "new",
+    "qualified",
+    "provisioned",
+    "emailed",
+    "contacted",
+    "converted",
+    "declined",
+    "expired",
+];
+
+async fn list_prospects(
+    State(state): State<AppState>,
+    user: AuthUser,
+) -> ApiResult<Json<Vec<ProspectRow>>> {
+    user.require(Role::Admin)?;
+    if state.production {
+        return Err(ApiError::Blocked(
+            "funnel_disabled",
+            "prospect collection is disabled in production mode".into(),
+        ));
+    }
+    let rows = sqlx::query_as::<_, ProspectRow>(
+        "SELECT id, hospital_name, email, slug, locale, status, demo_expires_at,
+                email_sent, email_error, notify_sent, notify_error, notes,
+                created_at, updated_at
+           FROM prospects ORDER BY created_at DESC LIMIT 500",
+    )
+    .fetch_all(state.registry())
+    .await?;
+    Ok(Json(rows))
+}
+
+#[derive(Deserialize)]
+struct ProspectStatusUpdate {
+    status: String,
+    #[serde(default)]
+    notes: Option<String>,
+}
+
+async fn set_prospect_status(
+    State(state): State<AppState>,
+    user: AuthUser,
+    Path(id): Path<Uuid>,
+    Json(body): Json<ProspectStatusUpdate>,
+) -> ApiResult<Json<serde_json::Value>> {
+    user.require(Role::Admin)?;
+    if state.production {
+        return Err(ApiError::Blocked(
+            "funnel_disabled",
+            "prospect collection is disabled in production mode".into(),
+        ));
+    }
+    if !PROSPECT_STATUSES.contains(&body.status.as_str()) {
+        return Err(ApiError::BadRequest(format!(
+            "status must be one of: {}",
+            PROSPECT_STATUSES.join(", ")
+        )));
+    }
+    sqlx::query("UPDATE prospects SET status = $2, notes = COALESCE($3, notes), updated_at = now() WHERE id = $1")
+        .bind(id)
+        .bind(&body.status)
+        .bind(body.notes.as_deref())
+        .execute(state.registry())
+        .await?;
+    Ok(Json(serde_json::json!({ "ok": true })))
+}
+
+async fn export_prospects(
+    State(state): State<AppState>,
+    user: AuthUser,
+) -> ApiResult<Response> {
+    user.require(Role::Admin)?;
+    if state.production {
+        return Err(ApiError::Blocked(
+            "funnel_disabled",
+            "prospect collection is disabled in production mode".into(),
+        ));
+    }
+    let rows = sqlx::query_as::<_, ProspectRow>(
+        "SELECT id, hospital_name, email, slug, locale, status, demo_expires_at,
+                email_sent, email_error, notify_sent, notify_error, notes,
+                created_at, updated_at
+           FROM prospects ORDER BY created_at DESC",
+    )
+    .fetch_all(state.registry())
+    .await?;
+
+    let mut out = String::from(
+        "hospital_name,email,slug,locale,status,demo_expires_at,email_sent,email_error,notify_sent,notify_error,notes,created_at,updated_at\n",
+    );
+    for r in rows {
+        out.push_str(&format!(
+            "{},{},{},{},{},{},{},{},{},{},{},{},{}\n",
+            csv(&r.hospital_name),
+            csv(&r.email),
+            csv(&r.slug),
+            csv(&r.locale),
+            csv(&r.status),
+            csv(&r.demo_expires_at.map(|d| d.to_rfc3339()).unwrap_or_default()),
+            r.email_sent,
+            csv(&r.email_error.unwrap_or_default()),
+            r.notify_sent,
+            csv(&r.notify_error.unwrap_or_default()),
+            csv(&r.notes.unwrap_or_default()),
+            csv(&r.created_at.to_rfc3339()),
+            csv(&r.updated_at.to_rfc3339()),
+        ));
+    }
+    Ok(csv_response("prospects", out))
+}
+
+// ---------------------------------------------------------------------------
+// Admin: feedback
+// ---------------------------------------------------------------------------
+
+#[derive(sqlx::FromRow, Serialize)]
+struct FeedbackRow {
+    id: Uuid,
+    category: String,
+    message: String,
+    hospital_name: Option<String>,
+    email: Option<String>,
+    source: String,
+    tenant_slug: Option<String>,
+    status: String,
+    note: Option<String>,
+    created_at: DateTime<Utc>,
+    updated_at: DateTime<Utc>,
+}
+
+const FEEDBACK_STATUSES: &[&str] = &["new", "reviewed", "planned", "done", "archived"];
+
+async fn list_feedback(
+    State(state): State<AppState>,
+    user: AuthUser,
+) -> ApiResult<Json<Vec<FeedbackRow>>> {
+    user.require(Role::Admin)?;
+    if state.production {
+        return Err(ApiError::Blocked(
+            "funnel_disabled",
+            "feedback collection is disabled in production mode".into(),
+        ));
+    }
+    let rows = sqlx::query_as::<_, FeedbackRow>(
+        "SELECT id, category, message, hospital_name, email, source, tenant_slug,
+                status, note, created_at, updated_at
+           FROM feedback ORDER BY created_at DESC LIMIT 500",
+    )
+    .fetch_all(state.registry())
+    .await?;
+    Ok(Json(rows))
+}
+
+#[derive(Deserialize)]
+struct FeedbackStatusUpdate {
+    status: String,
+    #[serde(default)]
+    note: Option<String>,
+}
+
+async fn set_feedback_status(
+    State(state): State<AppState>,
+    user: AuthUser,
+    Path(id): Path<Uuid>,
+    Json(body): Json<FeedbackStatusUpdate>,
+) -> ApiResult<Json<serde_json::Value>> {
+    user.require(Role::Admin)?;
+    if state.production {
+        return Err(ApiError::Blocked(
+            "funnel_disabled",
+            "feedback collection is disabled in production mode".into(),
+        ));
+    }
+    if !FEEDBACK_STATUSES.contains(&body.status.as_str()) {
+        return Err(ApiError::BadRequest(format!(
+            "status must be one of: {}",
+            FEEDBACK_STATUSES.join(", ")
+        )));
+    }
+    sqlx::query("UPDATE feedback SET status = $2, note = COALESCE($3, note), updated_at = now() WHERE id = $1")
+        .bind(id)
+        .bind(&body.status)
+        .bind(body.note.as_deref())
+        .execute(state.registry())
+        .await?;
+    Ok(Json(serde_json::json!({ "ok": true })))
+}
+
+async fn export_feedback(
+    State(state): State<AppState>,
+    user: AuthUser,
+) -> ApiResult<Response> {
+    user.require(Role::Admin)?;
+    if state.production {
+        return Err(ApiError::Blocked(
+            "funnel_disabled",
+            "feedback collection is disabled in production mode".into(),
+        ));
+    }
+    let rows = sqlx::query_as::<_, FeedbackRow>(
+        "SELECT id, category, message, hospital_name, email, source, tenant_slug,
+                status, note, created_at, updated_at
+           FROM feedback ORDER BY created_at DESC",
+    )
+    .fetch_all(state.registry())
+    .await?;
+
+    let mut out = String::from(
+        "category,message,hospital_name,email,source,tenant_slug,status,note,created_at,updated_at\n",
+    );
+    for r in rows {
+        out.push_str(&format!(
+            "{},{},{},{},{},{},{},{},{},{}\n",
+            csv(&r.category),
+            csv(&r.message),
+            csv(&r.hospital_name.as_deref().unwrap_or("")),
+            csv(&r.email.as_deref().unwrap_or("")),
+            csv(&r.source),
+            csv(&r.tenant_slug.as_deref().unwrap_or("")),
+            csv(&r.status),
+            csv(&r.note.as_deref().unwrap_or("")),
+            csv(&r.created_at.to_rfc3339()),
+            csv(&r.updated_at.to_rfc3339()),
+        ));
+    }
+    Ok(csv_response("feedback", out))
+}
+
+// ---------------------------------------------------------------------------
+// CSV helpers
+// ---------------------------------------------------------------------------
+
+type Response = axum::response::Response;
+
+/// RFC-4180 quoting: wrap in quotes when the value contains a comma, quote or
+/// newline, doubling any embedded quote.
+fn csv(value: &str) -> String {
+    if value.contains(',') || value.contains('"') || value.contains('\n') || value.contains('\r') {
+        format!("\"{}\"", value.replace('"', "\"\""))
+    } else {
+        value.to_owned()
+    }
+}
+
+/// A UTF-8 CSV download. The BOM is what makes Excel read it as UTF-8 instead
+/// of mangling accented hospital names.
+fn csv_response(name: &str, body: String) -> Response {
+    use axum::response::IntoResponse;
+    let stamp = Utc::now().format("%Y%m%d");
+    let filename = format!("{name}-{stamp}.csv");
+    let disposition = axum::http::HeaderValue::from_str(&format!(
+        "attachment; filename=\"{filename}\""
+    ))
+    .unwrap_or_else(|_| axum::http::HeaderValue::from_static("attachment"));
+    (
+        StatusCode::OK,
+        [
+            (
+                header::CONTENT_TYPE,
+                axum::http::HeaderValue::from_static("text/csv; charset=utf-8"),
+            ),
+            (header::CONTENT_DISPOSITION, disposition),
+        ],
+        format!("\u{FEFF}{body}"),
+    )
+        .into_response()
+}

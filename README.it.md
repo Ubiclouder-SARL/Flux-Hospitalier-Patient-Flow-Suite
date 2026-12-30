@@ -180,6 +180,34 @@ sono la traccia di ciò che è avvenuto.
 Il dettaglio dei controlli, dell'irrobustimento e di ciò che non è considerato una vulnerabilità è in
 [SECURITY.md](SECURITY.md).
 
+## Deploy in produzione (Coolify)
+
+L'immagine di produzione si costruisce con `docker/Dockerfile.prod` (bundle UI + binario Rust in
+un'immagine `debian-slim`) e si deploya con `docker-compose.coolify.yml`: due servizi,
+l'applicazione e PostgreSQL. Coolify termina il TLS e instrada il vostro dominio verso il
+servizio `app` sulla porta 8443; l'applicazione stessa risponde in HTTP semplice
+(`serve --http`).
+
+1. In Coolify: nuovo progetto → tipo di risorsa *Docker Compose* → questo repository, file
+   `docker-compose.coolify.yml`.
+2. Impostate nell'ambiente Coolify: `POSTGRES_PASSWORD`, `PM_PUBLIC_URL` (origine pubblica, ad
+   es. `https://demo.example.com`), poi il relay SMTP: `SMTP_HOST`, `SMTP_PORT` (`465` = TLS
+   implicito, `587` = STARTTLS), `SMTP_USER`, `SMTP_PASS` e `LEAD_TO_EMAIL` (casella del team,
+   `info@ubiclouder.com`).
+3. Deployate. L'applicazione migra il database all'avvio e mostra gli account di dimostrazione
+   (`demo-*`) finché la modalità produzione non è stata attivata.
+
+### Passaggio a produzione (irreversibile)
+
+L'interruttore dimostrazione → produzione è un comando esplicito, ed è definitivo:
+
+    docker compose exec app flux-hospitalier promote --production
+
+Cancella i dati e gli account di dimostrazione, elimina tutti i database delle demo ospitate
+(`demo_*`), crea l'amministratore sicuro definito da `PM_ADMIN_USERNAME` /
+`PM_ADMIN_PASSWORD` (minimo 12 caratteri) e scrive il marcatore di produzione. Da lì, nulla
+riattiva la raccolta dei prospect né gli account di dimostrazione.
+
 ## Documentazione
 
 - [SECURITY.md](SECURITY.md) — segnalare una falla, irrobustimento in esercizio, versioni supportate.

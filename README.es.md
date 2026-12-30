@@ -184,6 +184,33 @@ no se pueden importar: son la traza de lo que ocurrió.
 El detalle de los controles, del endurecimiento y de lo que no se considera una vulnerabilidad está
 en [SECURITY.md](SECURITY.md).
 
+## Despliegue en producción (Coolify)
+
+La imagen de producción se construye con `docker/Dockerfile.prod` (bundle de UI + binario Rust
+en una imagen `debian-slim`) y se despliega con `docker-compose.coolify.yml`: dos servicios, la
+aplicación y PostgreSQL. Coolify termina TLS y enruta su dominio al servicio `app` en el puerto
+8443; la aplicación misma responde en HTTP simple (`serve --http`).
+
+1. En Coolify: nuevo proyecto → tipo de recurso *Docker Compose* → este repositorio, archivo
+   `docker-compose.coolify.yml`.
+2. Configure en el entorno de Coolify: `POSTGRES_PASSWORD`, `PM_PUBLIC_URL` (origen público,
+   p. ej. `https://demo.example.com`) y luego el relay SMTP: `SMTP_HOST`, `SMTP_PORT` (`465` =
+   TLS implícito, `587` = STARTTLS), `SMTP_USER`, `SMTP_PASS` y `LEAD_TO_EMAIL` (buzón del
+   equipo, por defecto `info@ubiclouder.com`).
+3. Despliegue. La aplicación migra la base de datos al iniciar y muestra las cuentas de
+   demostración (`demo-*`) hasta que se activa el modo producción.
+
+### Paso a producción (irreversible)
+
+El interruptor demostración → producción es un comando explícito, y es definitivo:
+
+    docker compose exec app flux-hospitalier promote --production
+
+Borra los datos y las cuentas de demostración, elimina todas las bases de demos alojadas
+(`demo_*`), crea el administrador seguro definido por `PM_ADMIN_USERNAME` /
+`PM_ADMIN_PASSWORD` (mínimo 12 caracteres) y escribe el marcador de producción. A partir de
+ahí, nada reactiva la recolección de prospectos ni las cuentas de demostración.
+
 ## Documentación
 
 - [SECURITY.md](SECURITY.md) — reportar una falla, endurecimiento de la explotación, versiones

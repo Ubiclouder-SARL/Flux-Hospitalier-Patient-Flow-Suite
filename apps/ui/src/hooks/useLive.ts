@@ -19,6 +19,7 @@
  */
 import { useEffect, useRef } from 'react';
 import { api, getCsrf } from '../api';
+import { apiPath } from '../tenant';
 
 export interface WsEvent {
   kind: string;
@@ -73,7 +74,9 @@ export function useLive(onEvent: (ev: WsEvent) => void, onReconnect?: () => void
       if (closed) return;
 
       const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-      const url = `${proto}//${window.location.host}/ws?ticket=${encodeURIComponent(ticket)}`;
+      // On a hosted tenant the socket lives behind the same prefix as the API
+      // (`/t/<slug>/ws`), so both are routed to that tenant's own hub.
+      const url = `${proto}//${window.location.host}${apiPath('/ws')}?ticket=${encodeURIComponent(ticket)}`;
       try {
         ws = new WebSocket(url);
       } catch {

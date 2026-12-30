@@ -91,7 +91,9 @@ import type {
  * Keeping it somewhere script *can* read is deliberate. Without the cookie it
  * authenticates nothing, and the login response is the only place it is issued.
  */
-const CSRF_KEY = 'pm.csrf';
+import { apiPath, storageKey } from './tenant';
+
+const CSRF_KEY = storageKey('pm.csrf');
 
 export function getCsrf(): string | null {
   return localStorage.getItem(CSRF_KEY);
@@ -123,6 +125,59 @@ export class ApiError extends Error {
   }
 }
 
+// ---------------------------------------------------------------------------
+// Demo/prospect funnel types
+// ---------------------------------------------------------------------------
+
+/** What the server currently allows the UI to show. */
+export interface FunnelStatus {
+  demo_requests: boolean;
+  feedback: boolean;
+  production: boolean;
+}
+
+/** The answer to a successful demo request. */
+export interface DemoRequestResult {
+  ok: boolean;
+  slug: string;
+  demo_url: string;
+  email_sent: boolean;
+  expires_at: string;
+}
+
+/** One registry row. Never carries the generated passwords. */
+export interface Prospect {
+  id: string;
+  hospital_name: string;
+  email: string;
+  slug: string;
+  locale: string;
+  status: string;
+  demo_expires_at: string | null;
+  email_sent: boolean;
+  email_error: string | null;
+  notify_sent: boolean;
+  notify_error: string | null;
+  notes: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+/** One comment / improvement request from the login screen or the app. */
+export interface FeedbackItem {
+  id: string;
+  category: string;
+  message: string;
+  hospital_name: string | null;
+  email: string | null;
+  source: string;
+  tenant_slug: string | null;
+  status: string;
+  note: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
 async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
   const headers = new Headers(init.headers);
   headers.set('accept', 'application/json');
@@ -141,7 +196,7 @@ async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
     headers.set('x-csrf-token', csrf);
   }
 
-  const res = await fetch(path, { ...init, headers, credentials: 'same-origin' });
+  const res = await fetch(apiPath(path), { ...init, headers, credentials: 'same-origin' });
 
   if (res.status === 401) {
     setCsrf(null);
@@ -396,7 +451,7 @@ export const api = {
      * when the view goes away.
      */
     photoBlobUrl: async (storedName: string): Promise<string> => {
-      const res = await fetch(`/api/materiel/photos/${encodeURIComponent(storedName)}`, {
+      const res = await fetch(apiPath(`/api/materiel/photos/${encodeURIComponent(storedName)}`), {
         credentials: 'same-origin',
       });
       if (!res.ok) throw new ApiError(res.status, 'photo_error', `HTTP ${res.status}`);
@@ -1215,6 +1270,59 @@ export const api = {
   },
 
   /**
+   * The demo/prospect funnel and product feedback.
+   *
+   * Every one of these is refused by the server once the installation carries
+   * the one-way production marker; `status` is how the UI learns whether to
+   * render the request form and feedback button at all.
+   */
+  funnel: {
+    /** What the current installation allows. Public, no session needed. */
+    status: () => request<FunnelStatus>('/api/funnel-status'),
+
+    /** Ask for a hosted demo. Persists the prospect, then provisions it. */
+    requestDemo: (body: { hospital_name: string; email: string; locale?: string }) =>
+      request<DemoRequestResult>('/api/demo-request', {
+        method: 'POST',
+        body: JSON.stringify(body),
+      }),
+
+    /** A comment or improvement request. */
+    feedback: (body: {
+      category: 'comment' | 'improvement';
+      message: string;
+      hospital_name?: string;
+      email?: string;
+      source?: string;
+    }) =>
+      request<{ ok: boolean }>('/api/feedback', {
+        method: 'POST',
+        body: JSON.stringify(body),
+      }),
+
+    // -- Admin half ----------------------------------------------------------
+
+    prospects: () => request<Prospect[]>('/api/admin/prospects'),
+    setProspectStatus: (id: string, status: string, notes?: string) =>
+      request<{ ok: boolean }>(`/api/admin/prospects/${id}/status`, {
+        method: 'PUT',
+        body: JSON.stringify({ status, notes }),
+      }),
+    feedbackList: () => request<FeedbackItem[]>('/api/admin/feedback'),
+    setFeedbackStatus: (id: string, status: string, note?: string) =>
+      request<{ ok: boolean }>(`/api/admin/feedback/${id}/status`, {
+        method: 'PUT',
+        body: JSON.stringify({ status, note }),
+      }),
+    /**
+     * CSV download URLs. These are plain same-origin GETs that ride the
+     * session cookie, so they can be handed straight to an anchor.
+     */
+    prospectCsvUrl: () => apiPath('/api/admin/prospects/export'),
+    feedbackCsvUrl: () => apiPath('/api/admin/feedback/export'),
+  },
+
+  /**
    * Export and import.
    *
    * The download cannot be an `<a href="/api/export/patients">`: an anchor is
@@ -1236,9 +1344,11 @@ export const api = {
      */
     exportBlobUrl: async (dataset: string, units?: string[]): Promise<Blob> => {
       const res = await fetch(
-        `/api/export/${encodeURIComponent(dataset)}${qs({
-          units: units && units.length > 0 ? units.join(',') : undefined,
-        })}`,
+        apiPath(
+          `/api/export/${encodeURIComponent(dataset)}${qs({
+            units: units && units.length > 0 ? units.join(',') : undefined,
+          })}`,
+        ),
         { credentials: 'same-origin' },
       );
       if (res.status === 401) {

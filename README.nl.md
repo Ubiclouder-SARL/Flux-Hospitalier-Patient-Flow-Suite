@@ -182,6 +182,33 @@ niet importeerbaar: ze zijn het spoor van wat er gebeurd is.
 De volledige lijst van controles, hardening en wat niet als kwetsbaarheid geldt, staat in
 [SECURITY.md](SECURITY.md).
 
+## Productiedeploy (Coolify)
+
+Het productie-image wordt gebouwd met `docker/Dockerfile.prod` (UI-bundle + Rust-binary in een
+`debian-slim`-image) en gedeployed met `docker-compose.coolify.yml`: twee services, de app en
+PostgreSQL. Coolify beeindigt TLS en routeert uw domein naar de service `app` op poort
+8443; de app zelf antwoordt op gewone HTTP (`serve --http`).
+
+1. In Coolify: nieuw project → resource type *Docker Compose* → deze repository, bestand
+   `docker-compose.coolify.yml`.
+2. Vul in de Coolify-omgeving in: `POSTGRES_PASSWORD`, `PM_PUBLIC_URL` (publieke origin, bijv.
+   `https://demo.example.com`), dan de SMTP-relay: `SMTP_HOST`, `SMTP_PORT` (`465` = impliciet
+   TLS, `587` = STARTTLS), `SMTP_USER`, `SMTP_PASS` en `LEAD_TO_EMAIL` (teampostvak,
+   standaard `info@ubiclouder.com`).
+3. Deploy. De app migreert de database bij start en toont de demo-accounts (`demo-*`) totdat de
+   productiestand is ingeschakeld.
+
+### Overschakelen naar productie (onomkeerbaar)
+
+De schakelaar demo → productie is een expliciete opdracht, en zij is definitief:
+
+    docker compose exec app flux-hospitalier promote --production
+
+Ze wist de demo-gegevens en demo-accounts, verwijdert alle gehoste demo-databases (`demo_*`),
+maakt de veilige beheerder gedefinieerd door `PM_ADMIN_USERNAME` / `PM_ADMIN_PASSWORD` (minimaal
+12 tekens) en schrijft de productiemarker. Daarna reactiveert niets meer de prospectverzameling
+of de demo-accounts.
+
 ## Documentatie
 
 - [SECURITY.md](SECURITY.md) — een kwetsbaarheid melden, hardening van de exploitatie, ondersteunde

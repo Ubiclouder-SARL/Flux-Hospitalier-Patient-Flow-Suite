@@ -1,0 +1,93 @@
+# Patient Management — Coolify production stack.
+#
+# Two services: the app and its PostgreSQL. Coolify's proxy terminates TLS and
+# routes your domain to the `app` service on port 8443; the app itself serves
+# plain HTTP (`serve --http`), which is the shape Coolify expects.
+#
+# Deploy from Coolify with this repository and this file as the compose path.
+# Set these in the Coolify environment UI:
+#
+#   PM_PUBLIC_URL        https://demo.example.com   (public origin; the demo
+#                        emails and /t/<slug>/ links carry it)
+#   POSTGRES_PASSWORD    a strong password (Coolify can generate one)
+#   SMTP_HOST            SMTP relay host
+#   SMTP_PORT            465 (implicit TLS), 587 (STARTTLS), or another port
+#   SMTP_USER            relay account — also the sender address
+#   SMTP_PASS            relay password
+#   LEAD_TO_EMAIL        team inbox for demo notifications (default
+#                        info@ubiclouder.com)
+#   PM_ADMIN_USERNAME    administrator created by `promote --production`
+#   PM_ADMIN_PASSWORD    its password, at least 12 characters
+#
+# The funnel (demo requests, hosted tenants, feedback) is live until someone
+# runs the one-way switch:
+#
+#   docker compose exec app flux-hospitalier promote --production
+#
+# That wipes demo data and demo accounts, drops every hosted demo database,
+# creates the administrator above, and refuses the funnel for good.
+
+name: flux-hospitalier
+
+services:
+  app:
+    build:
+      context: .
+      dockerfile: docker/Dockerfile.prod
+    restart: unless-stopped
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      PM_DATABASE_URL: postgres://pm:${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD}@db:5432/fluxhospitalier
+      PM_BIND: 0.0.0.0:8443
+      # TLS ends at Coolify's proxy; the app itself answers plain HTTP.
+      PM_TLS: "false"
+      PM_DATA_DIR: /data
+      PM_PUBLIC_URL: ${PM_PUBLIC_URL:-}
+      # SMTP conventions (EntrepriseHarnessWebsite): sender is
+      # "Flux Hospitalier" <SMTP_USER>, reply-to the prospect, team copy to
+      # LEAD_TO_EMAIL.
+      SMTP_HOST: ${SMTP_HOST:-}
+      SMTP_PORT: ${SMTP_PORT:-465}
+      SMTP_USER: ${SMTP_USER:-}
+      SMTP_PASS: ${SMTP_PASS:-}
+      LEAD_TO_EMAIL: ${LEAD_TO_EMAIL:-info@ubiclouder.com}
+      # Read by `promote --production`, not by the running server.
+      PM_ADMIN_USERNAME: ${PM_ADMIN_USERNAME:-}
+      PM_ADMIN_PASSWORD: ${PM_ADMIN_PASSWORD:-}
+    volumes:
+      - pm-data:/data
+    # Coolify's proxy routes to the service on this port; nothing is published
+    # on the host.
+    expose:
+      - "8443"
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://127.0.0.1:8443/health >/dev/null || exit 1"]
+      interval: 30s
+      timeout: 5s
+      retries: 5
+      start_period: 20s
+
+  db:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: fluxhospitalier
+      POSTGRES_USER: pm
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD}
+      # Hosted demo tenants are separate databases on this same server
+      # (demo_<slug>), created and dropped by the app; the pm role is the
+      # cluster superuser inside this container, which is what CREATE
+      # DATABASE requires.
+    volumes:
+      - pm-pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U pm -d fluxhospitalier"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+volumes:
+  pm-data:
+  pm-pgdata:

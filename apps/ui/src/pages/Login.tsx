@@ -1,9 +1,13 @@
 import { useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { api, ApiError, setCsrf } from '../api';
+import type { FunnelStatus } from '../api';
 import type { Bootstrap, CurrentUser } from '../types';
 import { LANGUAGES, LANGUAGE_LABELS, rememberLanguage } from '../i18n';
 import { BrandMark } from '../components/BrandMark';
+import { DemoRequestForm } from '../components/DemoRequestForm';
+import { FeedbackModal } from '../components/FeedbackModal';
+import { TrustStrip } from '../components/TrustStrip';
 
 interface Props {
   onSignedIn: (user: CurrentUser, boot: Bootstrap) => void;
@@ -23,6 +27,9 @@ export function LoginPage({ onSignedIn }: Props) {
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [demoHint, setDemoHint] = useState(true);
+  const [funnel, setFunnel] = useState<FunnelStatus | null>(null);
+  const [mode, setMode] = useState<'login' | 'demo'>('login');
+  const [feedbackOpen, setFeedbackOpen] = useState(false);
 
   // The seed decides whether this installation still advertises the demo
   // logins (`seed --no-demo-accounts`); this asks, and keeps the hint out of
@@ -36,6 +43,14 @@ export function LoginPage({ onSignedIn }: Props) {
     api
       .demoAccounts()
       .then((r) => live && setDemoHint(r.demo_accounts_enabled))
+      .catch(() => {});
+    // The funnel status decides what this installation offers on top of the
+    // login form: the hosted-demo request and the feedback button. A refused
+    // ask (production mode, old server) simply shows nothing extra.
+    api
+      .funnel
+      .status()
+      .then((r) => live && setFunnel(r))
       .catch(() => {});
     return () => {
       live = false;
@@ -104,49 +119,95 @@ export function LoginPage({ onSignedIn }: Props) {
           </select>
         </div>
 
-        <label htmlFor="u">{t('auth.username')}</label>
-        <input
-          id="u"
-          value={username}
-          autoComplete="username"
-          onChange={(e) => setUsername(e.target.value)}
-          autoFocus
-        />
-
-        <label htmlFor="p" style={{ marginTop: '0.7rem' }}>
-          {t('auth.password')}
-        </label>
-        <input
-          id="p"
-          type="password"
-          value={password}
-          autoComplete="current-password"
-          onChange={(e) => setPassword(e.target.value)}
-        />
-
-        {error && (
-          <p className="error-text" role="alert" style={{ marginTop: '0.7rem' }}>
-            {error}
-          </p>
-        )}
-
-        <button className="primary" type="submit" disabled={busy || !username || !password} style={{ marginTop: '1rem', width: '100%' }}>
-          {busy ? t('auth.signingIn') : t('auth.signIn')}
-        </button>
-
-        {demoHint && (
-          <div className="demo-accounts">
-            <div style={{ marginBottom: '0.4rem' }}>{t('auth.demoHint')}</div>
-            {DEMO.map(([u, p, role]) => (
-              <div key={u}>
-                <code onClick={() => { setUsername(u); setPassword(p); }}>{u}</code> /{' '}
-                <code onClick={() => { setUsername(u); setPassword(p); }}>{p}</code>{' '}
-                <span className="muted">— {t(role)}</span>
-              </div>
-            ))}
+        {funnel?.demo_requests && (
+          <div className="login-modes" role="tablist" aria-label={t('funnel.modesLabel')}>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={mode === 'login'}
+              className={mode === 'login' ? 'active' : undefined}
+              onClick={() => setMode('login')}
+            >
+              {t('funnel.modeLogin')}
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={mode === 'demo'}
+              className={mode === 'demo' ? 'active' : undefined}
+              onClick={() => setMode('demo')}
+            >
+              {t('funnel.modeDemo')}
+            </button>
           </div>
         )}
+
+        {mode === 'demo' && funnel?.demo_requests ? (
+          <DemoRequestForm locale={i18n.language} />
+        ) : (
+          <>
+            <label htmlFor="u">{t('auth.username')}</label>
+            <input
+              id="u"
+              value={username}
+              autoComplete="username"
+              onChange={(e) => setUsername(e.target.value)}
+              autoFocus
+            />
+
+            <label htmlFor="p" style={{ marginTop: '0.7rem' }}>
+              {t('auth.password')}
+            </label>
+            <input
+              id="p"
+              type="password"
+              value={password}
+              autoComplete="current-password"
+              onChange={(e) => setPassword(e.target.value)}
+            />
+
+            {error && (
+              <p className="error-text" role="alert" style={{ marginTop: '0.7rem' }}>
+                {error}
+              </p>
+            )}
+
+            <button className="primary" type="submit" disabled={busy || !username || !password} style={{ marginTop: '1rem', width: '100%' }}>
+              {busy ? t('auth.signingIn') : t('auth.signIn')}
+            </button>
+
+            {demoHint && (
+              <div className="demo-accounts">
+                <div style={{ marginBottom: '0.4rem' }}>{t('auth.demoHint')}</div>
+                {DEMO.map(([u, p, role]) => (
+                  <div key={u}>
+                    <code onClick={() => { setUsername(u); setPassword(p); }}>{u}</code> /{' '}
+                    <code onClick={() => { setUsername(u); setPassword(p); }}>{p}</code>{' '}
+                    <span className="muted">— {t(role)}</span>
+                  </div>
+                ))}
+              </div>
+            )}
+          </>
+        )}
       </form>
+
+      {(funnel?.feedback || funnel?.demo_requests) && (
+        <div className="login-after">
+          {funnel?.feedback && (
+            <button type="button" className="link-button" onClick={() => setFeedbackOpen(true)}>
+              {t('funnel.feedbackButton')}
+            </button>
+          )}
+          <TrustStrip compact />
+        </div>
+      )}
+
+      <FeedbackModal
+        open={feedbackOpen}
+        onClose={() => setFeedbackOpen(false)}
+        source="login"
+      />
     </div>
   );
 }

@@ -1017,6 +1017,24 @@ const PB_DEMO_VICTIMS: [PbDemoVictim<'static>; 6] = [
 /// gates and the return-to-normal checklist all work on it exactly as they
 /// would on a crisis triggered through the UI.
 async fn seed_pb_crisis_demo(pool: &PgPool, report: &mut SeedReport) -> Result<(), String> {
+    let crisis = demo_user(pool, "demo-crisis").await?;
+    let recall_worker = demo_user(pool, "demo-recall").await?;
+    let recoupeur = demo_user(pool, "demo-recoupement").await?;
+    seed_pb_crisis_demo_with(pool, report, crisis, recall_worker, recoupeur).await
+}
+
+/// The crisis demo with its actors supplied from outside.
+///
+/// The hosted-demo tenant seeds the same scene, but its accounts are generated
+/// per hospital rather than named `demo-*`, so the actor ids are passed in
+/// instead of looked up by the shipped usernames.
+async fn seed_pb_crisis_demo_with(
+    pool: &PgPool,
+    report: &mut SeedReport,
+    crisis: Option<Uuid>,
+    recall_worker: Option<Uuid>,
+    recoupeur: Option<Uuid>,
+) -> Result<(), String> {
     let existing: i64 = sqlx::query_scalar("SELECT count(*) FROM pb_activations")
         .fetch_one(pool)
         .await
@@ -1025,9 +1043,6 @@ async fn seed_pb_crisis_demo(pool: &PgPool, report: &mut SeedReport) -> Result<(
         return Ok(());
     }
 
-    let crisis = demo_user(pool, "demo-crisis").await?;
-    let recall_worker = demo_user(pool, "demo-recall").await?;
-    let recoupeur = demo_user(pool, "demo-recoupement").await?;
 
     let act = id("pbact:demo-crise");
     let started = Utc::now() - Duration::hours(2);
@@ -2286,6 +2301,213 @@ async fn seed_demo_flag(
         if enabled { "enabled" } else { "deactivated for good" }
     ));
     Ok(())
+}
+
+/// One account created for a hosted-demo tenant, ready to be emailed.
+///
+/// The password exists only here and in the tenant database's hash; the
+/// registry never stores it, so this struct is the single place the clear text
+/// is carried, straight into the email and no further.
+#[derive(Debug, Clone)]
+pub struct TenantSeedAccount {
+    /// Deterministic id, so grants and scene actors resolve without a lookup.
+    pub id: Uuid,
+    pub username: String,
+    pub password: String,
+    #[allow(dead_code)]
+    pub display_name: String,
+    pub role: String,
+    /// `(module, module_role)` when the account opens a module through a grant.
+    pub grant: Option<(String, String)>,
+}
+
+/// Seed a freshly created hosted-demo tenant database.
+///
+/// This is the demo seed with three differences that matter for a hosted
+/// tenant: the hospital carries the prospect's own name, every account is
+/// generated per hospital (never the shipped `demo-*` names, whose passwords
+/// are public), and the demo-advertising flag is switched off so the tenant's
+/// login screen never prints credentials. Reference configuration and the demo
+/// patients/stays/plan-blanc scene are identical to the local demo run, so a
+/// prospect sees exactly what the shipped demo shows.
+pub async fn seed_tenant(
+    pool: &PgPool,
+    hospital_name: &str,
+    slug: &str,
+    locale: &str,
+) -> Result<Vec<TenantSeedAccount>, String> {
+    let mut report = SeedReport::default();
+
+    seed_hospital(pool, &mut report).await?;
+    // The hospital row is the display name everywhere the app reads it, so the
+    // prospect's own name lands here rather than in a branding override.
+    sqlx::query("UPDATE hospitals SET name = $1 WHERE id = $2")
+        .bind(hospital_name)
+        .bind(id("hospital:centre-hospitalier"))
+        .execute(pool)
+        .await
+        .map_err(|e| e.to_string())?;
+
+    seed_specialties(pool, &mut report).await?;
+    seed_bands(pool, &mut report).await?;
+    seed_profile_tags(pool, &mut report).await?;
+    seed_compatibility(pool, &mut report).await?;
+    seed_reason_codes(pool, &mut report).await?;
+    seed_settings(pool, &mut report).await?;
+    seed_structure(pool, &mut report).await?;
+    seed_crisis_structure(pool, &mut report).await?;
+
+    let locale = normalize_tenant_locale(locale);
+    let accounts = seed_tenant_users(pool, slug, &locale).await?;
+    seed_tenant_module_access(pool, &accounts).await?;
+    seed_module_reference(pool, &mut report).await?;
+    seed_form_templates(pool, &mut report).await?;
+    // A hosted tenant is a demo, but its login screen must never advertise
+    // credentials: they went out by email, one per hospital.
+    seed_demo_flag(pool, false, &mut report).await?;
+
+    seed_patients(pool, &mut report).await?;
+    seed_pb_pool(pool, &mut report).await?;
+    seed_stays(pool, &mut report).await?;
+    seed_tenant_crisis_demo(pool, &mut report, &accounts).await?;
+
+    Ok(accounts)
+}
+
+fn normalize_tenant_locale(locale: &str) -> String {
+    let l = locale.trim().to_lowercase();
+    if matches!(l.as_str(), "fr" | "en" | "de" | "es" | "it" | "nl" | "pl") {
+        l
+    } else {
+        "fr".to_owned()
+    }
+}
+
+/// The generated account set for one tenant.
+///
+/// Same ladder as the shipped demo — admin, bed manager, unit coordinators,
+/// viewer, the trades, and the plan-blanc gates — but every username carries
+/// the tenant slug and every password is fresh from the OS RNG, so no two
+/// hospitals share a credential and none matches a password printed in a
+/// README.
+async fn seed_tenant_users(
+    pool: &PgPool,
+    slug: &str,
+    locale: &str,
+) -> Result<Vec<TenantSeedAccount>, String> {
+    let mut accounts = Vec::with_capacity(USERS.len());
+    for (demo_username, display, _password, role, scope) in USERS.iter() {
+        let suffix = demo_username.strip_prefix("demo-").unwrap_or(demo_username);
+        let username = format!("{slug}-{suffix}");
+        let password = generate_tenant_password();
+        let uid = id(&format!("tenant:{slug}:user:{suffix}"));
+        let hash = crate::auth::hash_password(&password)
+            .map_err(|e| format!("could not hash the tenant password: {}", e.message()))?;
+        let scope_ids: Vec<Uuid> = scope.iter().map(|c| id(&format!("unit:{c}"))).collect();
+
+        sqlx::query(
+            "INSERT INTO users (id, username, display_name, password_hash, role, locale, unit_scope, is_active)
+             VALUES ($1,$2,$3,$4,$5,$6,$7,true) ON CONFLICT DO NOTHING",
+        )
+        .bind(uid)
+        .bind(&username)
+        .bind(display)
+        .bind(&hash)
+        .bind(role)
+        .bind(locale)
+        .bind(&scope_ids)
+        .execute(pool)
+        .await
+        .map_err(|e| e.to_string())?;
+
+        let grant = MODULE_GRANTS
+            .iter()
+            .find(|(granted_to, ..)| granted_to == demo_username)
+            .map(|(_, module, module_role, _)| {
+                (module.to_string(), module_role.to_string())
+            });
+        accounts.push(TenantSeedAccount {
+            id: uid,
+            username,
+            password,
+            display_name: display.to_string(),
+            role: role.to_string(),
+            grant,
+        });
+    }
+    Ok(accounts)
+}
+
+/// Module grants for the generated tenant accounts.
+///
+/// Mirrors [`seed_module_access`] but resolves every id from the accounts this
+/// tenant just created, and hands the grants to the generated admin rather than
+/// the shipped `demo-admin` (which does not exist here).
+async fn seed_tenant_module_access(
+    pool: &PgPool,
+    accounts: &[TenantSeedAccount],
+) -> Result<(), String> {
+    let admin = accounts
+        .iter()
+        .find(|a| a.role == "admin")
+        .map(|a| a.id)
+        .ok_or("tenant seed produced no admin account")?;
+
+    for account in accounts {
+        let Some((module, module_role)) = account.grant.as_ref() else {
+            continue;
+        };
+        sqlx::query(
+            "INSERT INTO user_module_access (user_id, module_id, role, unit_scope, granted_by)
+             VALUES ($1,$2,$3,$4,$5)
+             ON CONFLICT (user_id, module_id)
+             DO UPDATE SET role = EXCLUDED.role, unit_scope = EXCLUDED.unit_scope",
+        )
+        .bind(account.id)
+        .bind(module)
+        .bind(module_role)
+        .bind(Vec::<Uuid>::new())
+        .bind(admin)
+        .execute(pool)
+        .await
+        .map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
+/// The plan-blanc scene for a tenant, with its actors from the generated set.
+async fn seed_tenant_crisis_demo(
+    pool: &PgPool,
+    report: &mut SeedReport,
+    accounts: &[TenantSeedAccount],
+) -> Result<(), String> {
+    let find = |module_role: &str| {
+        accounts
+            .iter()
+            .find(|a| {
+                a.grant
+                    .as_ref()
+                    .map(|(m, r)| m == "plan-blanc" && r == module_role)
+                    .unwrap_or(false)
+            })
+            .map(|a| a.id)
+    };
+    let crisis = find("crisis_manager");
+    let recall_worker = find("recall_worker");
+    let recoupeur = find("recoupement_officer");
+    seed_pb_crisis_demo_with(pool, report, crisis, recall_worker, recoupeur).await
+}
+
+/// A fresh password for a tenant account.
+///
+/// Unambiguous alphabet (no `0/O`, `1/l/I`) because it is read off a screen and
+/// typed by hand at a ward terminal.
+fn generate_tenant_password() -> String {
+    const ALPHABET: &[u8] =
+        b"abcdefghjkmnpqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+    let mut buf = [0u8; 14];
+    getrandom::fill(&mut buf).expect("the operating system random source failed");
+    buf.iter().map(|b| ALPHABET[(*b as usize) % ALPHABET.len()] as char).collect()
 }
 
 /// The module axis. Re-running refreshes the grants rather than leaving stale

@@ -1,0 +1,63 @@
+# Production image for Coolify (and anything else that wants a real image).
+#
+# Three stages, because the product is two front ends and one back end:
+#
+#   ui       Node builds the React bundle into apps/ui/dist.
+#   builder  Rust compiles pm-server against that dist. rust-embed is built
+#            WITHOUT debug-embed, so at run time it reads the interface from
+#            the folder path recorded at compile time — /src/apps/ui/dist.
+#            The runtime stage therefore keeps that exact layout, and the
+#            binary finds its own UI without being told.
+#   runtime  debian-slim plus the binary, the dist, and nothing else. No
+#            shell tooling beyond what ca-certificates needs; the process
+#            runs as a dedicated unprivileged user.
+#
+#   docker build -f docker/Dockerfile.prod -t flux-hospitalier .
+#
+# The server speaks plain HTTP here: Coolify's proxy terminates TLS and
+# forwards to the container. Start it with `serve --http` (see
+# docker-compose.coolify.yml), and set PM_PUBLIC_URL to the public origin so
+# the demo emails carry the right address.
+
+# --- ui ---------------------------------------------------------------------
+FROM node:22-bookworm-slim AS ui
+WORKDIR /ui
+# Dependencies first: a source-only change must not reinstall the world.
+COPY apps/ui/package.json apps/ui/package-lock.json ./
+RUN npm ci --no-audit --no-fund
+COPY apps/ui/ ./
+RUN npm run build
+
+# --- builder ----------------------------------------------------------------
+FROM rust:1-bookworm AS builder
+WORKDIR /src
+ENV CARGO_TERM_COLOR=never
+COPY . .
+COPY --from=ui /ui/dist apps/ui/dist
+RUN cargo build --release -p pm-server
+
+# --- runtime ----------------------------------------------------------------
+FROM debian:bookworm-slim
+
+# ca-certificates is not optional: lettre verifies the SMTP server's
+# certificate against the OS trust store (rustls-native-certs), and a bare
+# slim image ships no roots.
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends ca-certificates curl \
+ && rm -rf /var/lib/apt/lists/* \
+ && useradd --system --uid 10001 --home /data pm \
+ && mkdir -p /data && chown pm:pm /data
+
+WORKDIR /app
+COPY --from=builder /src/target/release/flux-hospitalier /app/flux-hospitalier
+# The compile-time rust-embed path, kept intact on purpose.
+COPY --from=ui /ui/dist /src/apps/ui/dist
+
+ENV PM_DATA_DIR=/data
+VOLUME /data
+EXPOSE 8443
+
+USER pm
+ENTRYPOINT ["/app/flux-hospitalier"]
+# Plain HTTP: TLS ends at Coolify's proxy. See PM_PUBLIC_URL and PM_TLS.
+CMD ["serve", "--http"]

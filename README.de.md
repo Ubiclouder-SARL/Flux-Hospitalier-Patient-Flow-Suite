@@ -182,6 +182,33 @@ nicht importierbar — sie sind der Nachweis dessen, was geschehen ist.
 Die vollständige Liste der Kontrollen, der Härtung und dessen, was nicht als Sicherheitslücke gilt,
 steht in [SECURITY.md](SECURITY.md).
 
+## Produktionsbetrieb (Coolify)
+
+Das Produktions-Image wird mit `docker/Dockerfile.prod` gebaut (UI-Bundle + Rust-Binary in einem
+`debian-slim`-Image) und mit `docker-compose.coolify.yml` deployed: zwei Dienste, die App und
+PostgreSQL. Coolify terminiert TLS und leitet Ihre Domain zum Dienst `app` auf Port 8443; die
+App selbst antwortet auf schlichtem HTTP (`serve --http`).
+
+1. In Coolify: neues Projekt → Ressourcentyp *Docker Compose* → dieses Repository, Datei
+   `docker-compose.coolify.yml`.
+2. Tragen Sie in der Coolify-Umgebung ein: `POSTGRES_PASSWORD`, `PM_PUBLIC_URL` (öffentliche
+   Origin, z. B. `https://demo.example.com`), dann den SMTP-Relay: `SMTP_HOST`, `SMTP_PORT`
+   (`465` = implizites TLS, `587` = STARTTLS), `SMTP_USER`, `SMTP_PASS` und `LEAD_TO_EMAIL`
+   (Team-Postfach, standardmäßig `info@ubiclouder.com`).
+3. Deployen. Die App migriert die Datenbank beim Start und zeigt die Demo-Konten (`demo-*`),
+   bis der Produktionsmodus aktiviert wurde.
+
+### Umschaltung auf Produktion (irreversibel)
+
+Der Schalter Demo → Produktion ist ein expliziter Befehl — und endgültig:
+
+    docker compose exec app flux-hospitalier promote --production
+
+Er löscht Demo-Daten und Demo-Konten, verwirft alle gehosteten Demo-Datenbanken (`demo_*`),
+erstellt den sicheren Administrator aus `PM_ADMIN_USERNAME` / `PM_ADMIN_PASSWORD` (mindestens
+12 Zeichen) und schreibt den Produktions-Marker. Danach reaktiviert nichts mehr die
+Prospecten-Erfassung oder die Demo-Konten.
+
 ## Dokumentation
 
 - [SECURITY.md](SECURITY.md) — Meldung einer Schwachstelle, Betriebshärtung, unterstützte Versionen.

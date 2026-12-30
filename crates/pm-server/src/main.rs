@@ -11,11 +11,13 @@ mod config;
 mod db;
 mod error;
 mod loader;
+mod mail;
 mod modules;
 mod patterns;
 mod seed;
 mod sniff;
 mod state;
+mod tenant;
 mod throttle;
 mod tickets;
 mod tls;
@@ -96,6 +98,20 @@ enum Command {
         /// reactivates the demo accounts afterwards.
         #[arg(long = "no-demo-accounts", default_value_t = true, action = clap::ArgAction::SetFalse)]
         demo_accounts: bool,
+    },
+    /// Switch this installation to production, once and for all.
+    ///
+    /// This is the one-way demo → production gate. It wipes the demo data and
+    /// every `demo-*` account, creates a secure administrator from
+    /// `PM_ADMIN_USERNAME` / `PM_ADMIN_PASSWORD` (minimum 12 characters) if the
+    /// database has none, drops every hosted demo tenant database, and writes
+    /// the irreversible production marker. Nothing reactivates the demo
+    /// surface afterwards.
+    Promote {
+        /// Confirm the switch. The command refuses to run without it, because
+        /// the operation cannot be undone.
+        #[arg(long)]
+        production: bool,
     },
     /// Dump the database to a file.
     Backup {
@@ -282,6 +298,33 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
             Ok(())
         }
+        Command::Promote { production } => {
+            if !production {
+                return Err(
+                    "refusing to run: `promote` is irreversible. Re-run with --production \
+                     to confirm."
+                        .into(),
+                );
+            }
+            let pool = connect(&config).await?;
+            run_migrations(&pool).await?;
+            let report = seed::promote_to_production(&pool).await?;
+            for line in report {
+                println!("  · {line}");
+            }
+            // Hosted demo tenants live in their own databases; production
+            // removes demo data permanently, so they go with it.
+            let dropped = tenant::drop_all_tenant_databases(&pool).await?;
+            if dropped > 0 {
+                println!("  · {dropped} hosted demo tenant database(s) dropped");
+            }
+            println!(
+                "\nThis installation is now in production mode. Demo accounts, demo data and\n\
+                 the prospect/feedback surface are removed for good; the switch cannot be\n\
+                 repeated. Sign in with the administrator account created above."
+            );
+            Ok(())
+        }
         Command::Backup { out } => {
             let dest = out.unwrap_or_else(|| {
                 let stamp = chrono::Utc::now().format("%Y%m%d-%H%M%S");
@@ -420,6 +463,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 tls_material = Some(tls::ensure_server_cert(&tls_paths, &subjects)?);
             }
 
+            // The one-way production marker decides what this running server
+            // offers. Read before the pool moves into the state: once set, demo
+            // accounts, demo data and the prospect funnel are all refused.
+            let production = seed::production_mode(&pool).await?;
+
             let mut state = AppState::new(
                 pool,
                 Arc::new(config.clone()),
@@ -430,6 +478,14 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 // discarded by the browser — nobody could log in at all.
                 use_tls,
             );
+            state.production = production;
+            if production {
+                eprintln!(
+                    "  NOTE: production mode — demo accounts and the prospect funnel are disabled."
+                );
+            }
+            // Expired tenants and stale prospects are cleaned on a timer.
+            tokio::spawn(tenant::cleanup_loop(state.clone()));
             if let Some(material) = &tls_material {
                 state = state.with_ca_pem(&material.ca_cert_pem);
             }

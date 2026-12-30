@@ -184,6 +184,33 @@ importable — they are the record of what happened.
 The full list of controls, hardening steps and what is not considered a vulnerability is in
 [SECURITY.md](SECURITY.md).
 
+## Production deployment (Coolify)
+
+The production image is built with `docker/Dockerfile.prod` (UI bundle + Rust binary in a
+`debian-slim` image) and deployed with `docker-compose.coolify.yml`: two services, the app and
+PostgreSQL. Coolify terminates TLS and routes your domain to the `app` service on port 8443;
+the app itself answers plain HTTP (`serve --http`).
+
+1. In Coolify: new project → resource type *Docker Compose* → this repository, file
+   `docker-compose.coolify.yml`.
+2. Set these in the Coolify environment: `POSTGRES_PASSWORD`, `PM_PUBLIC_URL` (the public
+   origin, e.g. `https://demo.example.com`), then the SMTP relay: `SMTP_HOST`, `SMTP_PORT`
+   (`465` = implicit TLS, `587` = STARTTLS), `SMTP_USER`, `SMTP_PASS`, and `LEAD_TO_EMAIL`
+   (the team recipient, `info@ubiclouder.com` by default).
+3. Deploy. The app migrates the database on start and shows the demo accounts (`demo-*`) until
+   production mode has been switched on.
+
+### Switching to production (irreversible)
+
+The demo → production switch is an explicit command, and it is final:
+
+    docker compose exec app flux-hospitalier promote --production
+
+It wipes the demo data and demo accounts, drops every hosted demo database (`demo_*`), creates
+the secure administrator defined by `PM_ADMIN_USERNAME` / `PM_ADMIN_PASSWORD` (12 characters
+minimum) and writes the production marker. After that, nothing reactivates prospect collection
+or the demo accounts.
+
 ## Documentation
 
 - [SECURITY.md](SECURITY.md) — reporting a vulnerability, operational hardening, supported versions.

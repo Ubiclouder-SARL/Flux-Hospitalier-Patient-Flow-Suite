@@ -47,7 +47,9 @@ export const LANGUAGE_LABELS: Record<Language, string> = {
   pl: 'Polski',
 };
 
-const LOCALE_KEY = 'pm.lang';
+import { storageKey } from './tenant';
+
+const LOCALE_KEY = storageKey('pm.lang');
 
 export function storedLanguage(): Language {
   const raw = localStorage.getItem(LOCALE_KEY);

@@ -7,6 +7,7 @@ pub mod board;
 pub mod export;
 pub mod forecast;
 pub mod forms;
+pub mod funnel;
 pub mod hygiene;
 pub mod import;
 pub mod materiel;
@@ -326,6 +327,61 @@ pub fn router(state: AppState) -> Router {
         // Both must sit above the /api/{*rest} catch-all below, or every
         // export and import request is swallowed by the JSON 404 before it
         // ever reaches these handlers.
+        .nest("/api", export::routes())
+        .nest("/api", import::routes())
+        // The public demo/prospect funnel and product feedback. These sit above
+        // the /api/{*rest} catch-all like every other real API route.
+        .nest("/api", funnel::public_routes())
+        // The admin half of the funnel: prospects and feedback lists, status
+        // changes and CSV exports. Admin-only inside the handlers.
+        .nest("/api/admin", funnel::admin_routes())
+        // Hosted demo tenants, one router per hospital behind /t/<slug>/. The
+        // dispatcher strips the prefix and forwards to the cached tenant
+        // router; it refuses everything in production mode. The explicit
+        // trailing-slash route matters: `{*rest}` does not match an empty
+        // remainder, so without it `/t/<slug>/` would fall through to the SPA
+        // shell and show the login screen of a demo that no longer exists.
+        .route("/t/{slug}/", axum::routing::any(crate::tenant::dispatch_root))
+        .route("/t/{slug}/{*rest}", axum::routing::any(crate::tenant::dispatch))
+        .route("/t/{slug}", axum::routing::any(crate::tenant::root_redirect))
+        .route("/api/{*rest}", axum::routing::any(api_not_found))
+        .fallback(crate::web::serve_frontend)
+        .with_state(state)
+}
+
+/// The router for one hosted demo tenant.
+///
+/// Same application surface as the main router, minus the pieces that only make
+/// sense on the main instance: the `/t/` dispatcher (a tenant is not a tenant
+/// of a tenant), the demo-request endpoint (a tenant is already provisioned),
+/// and the admin funnel routes (a tenant admin must never read another
+/// hospital's prospects). It keeps its own `/api`, its own `/ws` and the SPA
+/// fallback, all bound to the tenant's own state.
+pub fn tenant_router(state: AppState) -> Router {
+    Router::new()
+        .route("/ws", get(crate::ws::upgrade_handler))
+        .nest("/api/auth", auth_routes::routes())
+        .nest("/api", board::routes())
+        .nest("/api", forecast::routes())
+        .nest("/api", blocks::routes())
+        .nest("/api", settings::public_routes())
+        .nest("/api/patients", patients::routes())
+        .nest("/api/stays", stays::routes())
+        .nest("/api/requests", requests::routes())
+        .nest("/api/rounds", rounds::routes())
+        .nest("/api/hygiene", hygiene::routes())
+        .nest("/api/materiel", materiel::routes())
+        .nest("/api/repas", repas::routes())
+        .nest("/api/transports", transports::routes())
+        .nest("/api/services", services::routes())
+        .nest("/api/visites", visites::routes())
+        .nest("/api/plan-blanc", plan_blanc::routes())
+        .nest("/api", forms::routes())
+        // Feedback only: a tenant has nothing to request and no business with
+        // the prospect registry.
+        .nest("/api", funnel::tenant_routes())
+        .nest("/api/admin", admin::routes())
+        .nest("/api/admin", settings::admin_routes())
         .nest("/api", export::routes())
         .nest("/api", import::routes())
         .route("/api/{*rest}", axum::routing::any(api_not_found))

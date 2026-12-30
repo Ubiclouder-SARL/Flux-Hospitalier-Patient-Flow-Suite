@@ -21,7 +21,9 @@ export interface SavedView {
   filters: ViewFilters;
 }
 
-const KEY = 'pm.savedViews.v1';
+import { storageKey } from './tenant';
+
+const KEY = storageKey('pm.savedViews.v1');
 const FILTER_KEYS: (keyof ViewFilters)[] = [
   'unit',
   'band',

@@ -213,6 +213,33 @@ importables : ce sont la trace de ce qui s'est passé.
 Le détail des contrôles, du durcissement et de ce qui n'est pas considéré comme une vulnérabilité
 est dans [SECURITY.md](SECURITY.md).
 
+## Déploiement production (Coolify)
+
+L'image de production se construit avec `docker/Dockerfile.prod` (bundle UI + binaire Rust dans
+une image `debian-slim`) et se déploie avec `docker-compose.coolify.yml` : deux services,
+l'application et PostgreSQL. Coolify termine le TLS et route votre domaine vers le service `app`
+sur le port 8443 ; l'application elle-même répond en HTTP simple (`serve --http`).
+
+1. Dans Coolify : nouveau projet → type de resource *Docker Compose* → ce dépôt, fichier
+   `docker-compose.coolify.yml`.
+2. Renseignez dans l'environnement Coolify : `POSTGRES_PASSWORD`, `PM_PUBLIC_URL` (origine
+   publique, par exemple `https://demo.example.com`), puis le relais SMTP : `SMTP_HOST`,
+   `SMTP_PORT` (`465` = TLS implicite, `587` = STARTTLS), `SMTP_USER`, `SMTP_PASS`, et
+   `LEAD_TO_EMAIL` (destinataire de l'équipe, par défaut `info@ubiclouder.com`).
+3. Déployez. L'application migre la base au démarrage et affiche les comptes de démonstration
+   (`demo-*`) tant que le mode production n'a pas été activé.
+
+### Passage en production (irréversible)
+
+La bascule démonstration → production est une commande explicite, et elle est définitive :
+
+    docker compose exec app flux-hospitalier promote --production
+
+Elle efface les données et les comptes de démonstration, supprime toutes les bases de démos
+hébergées (`demo_*`), crée l'administrateur sécurisé défini par `PM_ADMIN_USERNAME` /
+`PM_ADMIN_PASSWORD` (minimum 12 caractères) et écrit le marqueur de production. Ensuite, plus
+rien ne réactive la collecte de prospects ni les comptes de démonstration.
+
 ## Documentation
 
 - [docs/documentation-logistique.md](docs/documentation-logistique.md) — utilisation au

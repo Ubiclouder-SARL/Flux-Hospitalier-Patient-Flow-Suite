@@ -1129,7 +1129,11 @@ table.gantt thead th.sticky {
 
 .login-wrap {
   min-height: 100%;
+  /* Column, so the feedback link and trust strip sit *below* the card instead
+     of beside it: with the old row layout they were floated to the right at
+     mid-height, which read as a second, unrelated widget. */
   display: flex;
+  flex-direction: column;
   align-items: center;
   justify-content: center;
   padding: 2rem;
@@ -1187,6 +1191,158 @@ table.gantt thead th.sticky {
   font-size: 0.75rem;
   color: var(--text-muted);
 }
+
+/* --- Demo/prospect funnel on the login screen -----------------------------
+   The card gains two modes (sign in / ask for a demo) and a feedback link
+   below it. The trust strip answers "who is behind this" with the official
+   Made in Luxembourg mark, the publisher and the source repository. */
+.login-modes {
+  display: flex;
+  gap: 0.3rem;
+  padding: 0.25rem;
+  margin-bottom: 1.1rem;
+  background: var(--surface-2);
+  border-radius: var(--radius-sm);
+}
+.login-modes button {
+  flex: 1;
+  padding: 0.45rem 0.5rem;
+  font-size: 0.82rem;
+  font-weight: 600;
+  border: none;
+  border-radius: calc(var(--radius-sm) - 2px);
+  background: transparent;
+  color: var(--text-muted);
+  cursor: pointer;
+}
+.login-modes button.active {
+  background: var(--surface);
+  color: var(--text);
+  box-shadow: 0 1px 3px rgb(0 0 0 / 0.15);
+}
+
+.login-after {
+  margin-top: 1rem;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 0.7rem;
+}
+
+/* On the dark gradient behind the card, the shared muted colours are too
+   dim to read; the strip gets the light treatment here. */
+.login-after .link-button,
+.login-after .trust-strip,
+.login-after .trust-strip a {
+  color: rgb(255 255 255 / 0.78);
+}
+.login-after .link-button:hover,
+.login-after .trust-strip a:hover {
+  color: #fff;
+}
+
+.link-button {
+  background: none;
+  border: none;
+  padding: 0;
+  font-size: 0.8rem;
+  color: var(--text-muted);
+  text-decoration: underline;
+  cursor: pointer;
+}
+.link-button:hover {
+  color: var(--text);
+}
+
+.trust-strip {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.45rem;
+  font-size: 0.75rem;
+  color: var(--text-muted);
+}
+.trust-strip img {
+  height: 26px;
+  width: auto;
+  display: block;
+  /* The official mark is dark navy on transparency: on the login screen's
+     dark gradient it would disappear, so it sits on a white chip — which is
+     also how the label itself is meant to be reproduced. */
+  background: #fff;
+  border-radius: 4px;
+  padding: 2px 5px;
+  box-sizing: content-box;
+}
+.trust-strip a {
+  color: var(--text-muted);
+  text-decoration: none;
+}
+.trust-strip a:hover {
+  color: var(--text);
+  text-decoration: underline;
+}
+.trust-strip.compact img {
+  height: 20px;
+}
+.trust-sep {
+  opacity: 0.5;
+}
+
+.demo-request .hint {
+  margin-top: 0.3rem;
+  font-size: 0.72rem;
+}
+
+.demo-warning {
+  margin-top: 0.9rem;
+  padding: 0.5rem 0.65rem;
+  font-size: 0.72rem;
+  line-height: 1.4;
+  color: #92400e;
+  background: #fef3c7;
+  border: 1px solid #fcd34d;
+  border-radius: var(--radius-sm);
+}
+
+.demo-request-done {
+  display: flex;
+  flex-direction: column;
+  gap: 0.6rem;
+  font-size: 0.88rem;
+}
+
+/* --- Feedback modal ------------------------------------------------------- */
+.feedback-form {
+  display: flex;
+  flex-direction: column;
+}
+.feedback-form textarea {
+  resize: vertical;
+  font-family: inherit;
+}
+.feedback-cats {
+  display: flex;
+  gap: 0.4rem;
+  margin: 0.6rem 0 0.9rem;
+}
+.feedback-cats button {
+  flex: 1;
+  padding: 0.45rem 0.5rem;
+  font-size: 0.82rem;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--surface-2);
+  color: var(--text-muted);
+  cursor: pointer;
+}
+.feedback-cats button.active {
+  border-color: var(--accent);
+  color: var(--text);
+  background: var(--surface);
+  font-weight: 600;
+}
+
 
 /* ============================================================
    WALL / TV MODE — dark, high-contrast, distance-readable.
@@ -4377,11 +4533,17 @@ button.ghost.small:hover {
 }
 
 /* Opacity rather than a fixed grey, so the tagline reads correctly on the
-   white login card and on the coloured sidebar without a second rule. */
+   white login card and on the coloured sidebar without a second rule.
+
+   The tagline wraps instead of truncating: the complaint that started this
+   rule was « Gestion non médicale des patients » cut to « Gestion non
+   médica… » on the login card and the sidebar. An ellipsis is the wrong
+   trade for a two-word subtitle — it saves one line of height and loses
+   the only sentence that explains what the product is. Wrapping costs a
+   line and keeps the sentence whole. */
 .brandmark-tag {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  overflow-wrap: anywhere;
+  white-space: normal;
   font-size: 0.75rem;
   opacity: 0.72;
   line-height: 1.35;

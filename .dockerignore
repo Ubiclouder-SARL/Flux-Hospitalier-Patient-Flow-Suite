@@ -1,0 +1,15 @@
+# What the Docker build contexts never need.
+#
+# The production image builds the UI from source (node stage) and the binary
+# from source (rust stage), so the host's build output is at best stale and at
+# worst a path conflict: apps/ui/dist is rebuilt inside the image and
+# docker/Dockerfile.prod copies it across.
+.git
+.github
+target
+apps/ui/node_modules
+apps/ui/dist
+docker-compose.yml
+docker-compose.coolify.yml
+*.md
+!README.md
