@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex};
 use sqlx::PgPool;
 
 use crate::config::Config;
-use crate::throttle::{LoginThrottle, RequestThrottle};
+use crate::throttle::LoginThrottle;
 use crate::tickets::TicketStore;
 use crate::ws::Hub;
 
@@ -58,9 +58,6 @@ pub struct AppState {
     /// Postgres's connection limit.
     pub tenants: Arc<Mutex<HashMap<String, axum::Router>>>,
     pub tenant_order: Arc<Mutex<VecDeque<String>>>,
-    /// Per-IP limiters for the public funnel endpoints.
-    pub demo_throttle: Arc<RequestThrottle>,
-    pub feedback_throttle: Arc<RequestThrottle>,
 }
 
 impl AppState {
@@ -93,8 +90,6 @@ impl AppState {
             production: Arc::new(AtomicBool::new(false)),
             tenants: Arc::new(Mutex::new(HashMap::new())),
             tenant_order: Arc::new(Mutex::new(VecDeque::new())),
-            demo_throttle: Arc::new(RequestThrottle::new()),
-            feedback_throttle: Arc::new(RequestThrottle::new()),
         }
     }
 

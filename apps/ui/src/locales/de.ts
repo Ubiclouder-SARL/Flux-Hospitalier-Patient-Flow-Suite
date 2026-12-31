@@ -1659,6 +1659,8 @@ const de: Messages = {
         date: 'Erhalten',
         exportCsv: 'CSV exportieren',
         emailError: 'E-Mail fehlgeschlagen',
+        resendEmail: 'Zugangsdaten erneut senden',
+        resendHint: 'Die Passwörter werden neu erzeugt und per E-Mail versandt; die alten gelten nicht mehr.',
         noProspects: 'Noch keine Interessenten.',
         noFeedback: 'Noch keine Rückmeldungen.',
         statuses: {

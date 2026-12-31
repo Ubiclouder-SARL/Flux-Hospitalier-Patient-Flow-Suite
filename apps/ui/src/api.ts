@@ -1310,6 +1310,15 @@ export const api = {
         method: 'PUT',
         body: JSON.stringify({ status, notes }),
       }),
+    /**
+     * Repair a failed credential email. The server rotates every demo
+     * password and mails the new credentials; nothing returns over HTTP.
+     */
+    resendProspectEmail: (id: string) =>
+      request<{ ok: boolean; email_sent: boolean; error: string | null }>(
+        `/api/admin/prospects/${id}/resend`,
+        { method: 'POST' },
+      ),
     feedbackList: () => request<FeedbackItem[]>('/api/admin/feedback'),
     setFeedbackStatus: (id: string, status: string, note?: string) =>
       request<{ ok: boolean }>(`/api/admin/feedback/${id}/status`, {

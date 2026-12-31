@@ -1698,6 +1698,8 @@ const pl: Messages = {
         date: 'Otrzymano',
         exportCsv: 'Eksport CSV',
         emailError: 'e-mail nie wysłany',
+        resendEmail: 'Wyślij dane logowania ponownie',
+        resendHint: 'Hasła są generowane ponownie i wysyłane e-mailem; stare przestają działać.',
         noProspects: 'Brak prospektów.',
         noFeedback: 'Brak opinii.',
         statuses: {

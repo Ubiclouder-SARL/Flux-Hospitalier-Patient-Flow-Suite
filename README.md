@@ -247,6 +247,9 @@ rien ne réactive la collecte de prospects ni les comptes de démonstration.
 - [docs/documentation-plan-blanc.md](docs/documentation-plan-blanc.md) — gestion de crise :
   déclenchement, capacité, rappels, triage, cellules, journal, levée.
 - [docs/README.md](docs/README.md) — index de la documentation utilisateur.
+- [docs/documentation-logistique.en.md](docs/documentation-logistique.en.md) et
+  [docs/documentation-plan-blanc.en.md](docs/documentation-plan-blanc.en.md) — traductions anglaises
+  des deux guides utilisateur.
 - [SECURITY.md](SECURITY.md) — signaler une faille, durcissement d'exploitation, versions supportées.
 - [docs/security-release-2026-12-02.md](docs/security-release-2026-12-02.md) — contrôles appliqués
   lors de la dernière revue de sécurité, et éléments restants à surveiller.

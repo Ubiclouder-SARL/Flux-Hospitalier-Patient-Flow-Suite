@@ -88,6 +88,19 @@ export function ProspectsTab() {
     }
   }
 
+  async function resendProspectEmail(p: Prospect) {
+    setError(null);
+    try {
+      const res = await api.funnel.resendProspectEmail(p.id);
+      if (!res.email_sent) {
+        setError(res.error ?? t('admin.prospects.emailError'));
+      }
+      await reload();
+    } catch (e) {
+      setError(e instanceof ApiError ? e.message : String(e));
+    }
+  }
+
   async function saveProspectNotes(p: Prospect, notes: string) {
     setError(null);
     try {
@@ -162,6 +175,15 @@ export function ProspectsTab() {
                       <div className="error-text" title={p.email_error}>
                         {t('admin.prospects.emailError')}
                       </div>
+                    )}
+                    {!p.email_sent && p.email_error && p.demo_expires_at && (
+                      <button
+                        className="ghost"
+                        title={t('admin.prospects.resendHint')}
+                        onClick={() => void resendProspectEmail(p)}
+                      >
+                        {t('admin.prospects.resendEmail')}
+                      </button>
                     )}
                   </td>
                   <td>

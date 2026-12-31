@@ -1669,6 +1669,8 @@ const it: Messages = {
         date: 'Ricevuto',
         exportCsv: 'Esporta CSV',
         emailError: 'email non inviata',
+        resendEmail: 'Reinvia credenziali',
+        resendHint: 'Le password vengono rigenerate e inviate via email; le vecchie non funzionano più.',
         noProspects: 'Ancora nessun prospect.',
         noFeedback: 'Ancora nessun feedback.',
         statuses: {

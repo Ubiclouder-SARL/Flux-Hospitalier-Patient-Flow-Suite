@@ -15,7 +15,7 @@
 //! change status, and CSV-export prospects and feedback. Credentials are never
 //! in the registry, so an export cannot leak them.
 
-use std::net::SocketAddr;
+use std::net::{IpAddr, SocketAddr};
 
 use axum::extract::{ConnectInfo, Path, State};
 use axum::http::{header, HeaderMap, StatusCode};
@@ -23,6 +23,7 @@ use axum::routing::{get, post, put};
 use axum::{Json, Router};
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
+use sqlx::PgPool;
 use uuid::Uuid;
 
 use pm_core::rules::Role;
@@ -30,6 +31,7 @@ use pm_core::rules::Role;
 use crate::auth::AuthUser;
 use crate::error::{ApiError, ApiResult};
 use crate::mail::{self, AccountLine, DemoEmail};
+use crate::seed;
 use crate::state::AppState;
 use crate::tenant;
 
@@ -58,6 +60,7 @@ pub fn admin_routes() -> Router<AppState> {
     Router::new()
         .route("/prospects", get(list_prospects))
         .route("/prospects/{id}/status", put(set_prospect_status))
+        .route("/prospects/{id}/resend", post(resend_prospect_email))
         .route("/prospects/export", get(export_prospects))
         .route("/feedback", get(list_feedback))
         .route("/feedback/{id}/status", put(set_feedback_status))
@@ -171,6 +174,43 @@ fn base_url(state: &AppState, headers: &HeaderMap) -> String {
     format!("{scheme}://{host}")
 }
 
+/// Count one accepted public submission against a persistent per-IP window.
+///
+/// The counter lives in the registry database so the limit survives a server
+/// restart; an in-memory map handed the quota back every time the process
+/// bounced. Returns false once the source is over `max` (and records nothing
+/// once over the limit in the old map; here the upsert keeps counting, which
+/// does not change the verdict). A non-positive `max` disables the limiter.
+async fn rate_allow(
+    registry: &PgPool,
+    kind: &str,
+    ip: IpAddr,
+    max: u32,
+    window_secs: i64,
+) -> Result<bool, sqlx::Error> {
+    if max == 0 {
+        return Ok(true);
+    }
+    let count: Option<i32> = sqlx::query_scalar::<_, i32>(
+        "INSERT INTO funnel_rate_windows (kind, ip, window_start, count)
+         VALUES ($1, $2, now(), 1)
+         ON CONFLICT (kind, ip) DO UPDATE SET
+           window_start = CASE
+             WHEN funnel_rate_windows.window_start <= now() - make_interval(secs => $3)
+             THEN now() ELSE funnel_rate_windows.window_start END,
+           count = CASE
+             WHEN funnel_rate_windows.window_start <= now() - make_interval(secs => $3)
+             THEN 1 ELSE funnel_rate_windows.count + 1 END
+         RETURNING count",
+    )
+    .bind(kind)
+    .bind(ip.to_string())
+    .bind(window_secs)
+    .fetch_optional(registry)
+    .await?;
+    Ok(count.map(|c| c <= max as i32).unwrap_or(true))
+}
+
 // ---------------------------------------------------------------------------
 // Public: funnel status
 // ---------------------------------------------------------------------------
@@ -243,38 +283,36 @@ async fn demo_request(
     let email = validate_email(&req.email)?;
     let locale = req.locale.as_deref().unwrap_or("fr").to_lowercase();
 
+    let registry = state.registry();
+
     // The slot is consumed only once the submission passed validation, so a
-    // malformed request never eats a legitimate sender's quota.
-    let window = std::time::Duration::from_secs(3600);
-    if !state
-        .demo_throttle
-        .allow(peer.ip(), state.config.demo_request_limit_per_ip, window)
-    {
+    // malformed request never eats a legitimate sender's quota. The counter is
+    // persistent, so a restart does not hand the sender its quota back.
+    let allowed = rate_allow(
+        registry,
+        "demo_request",
+        peer.ip(),
+        state.config.demo_request_limit_per_ip,
+        3600,
+    )
+    .await
+    .map_err(|e| ApiError::Internal(e.to_string()))?;
+    if !allowed {
         return Err(ApiError::TooManyRequests(
             "too_many_demo_requests",
             "too many demo requests from this address; try again later".into(),
         ));
     }
 
-    let registry = state.registry();
-    let slug = tenant::unique_slug(registry, &hospital_name)
+    // Allocate the slug and persist the prospect in one retried step: a
+    // concurrent request for the same hospital name collides on the unique
+    // slug index, and the loser simply takes the next candidate instead of
+    // failing the whole request. Persisting before provisioning means a failed
+    // provision still leaves the lead in the registry, with the failure in
+    // `notes`.
+    let slug = tenant::reserve_slug(registry, &hospital_name, &email, &locale)
         .await
         .map_err(|e| ApiError::Internal(e.to_string()))?;
-
-    // Persist before provisioning: a failed provision still leaves the lead in
-    // the registry, with the failure recorded in `notes`.
-    sqlx::query(
-        "INSERT INTO prospects (id, hospital_name, email, slug, locale, status)
-         VALUES ($1,$2,$3,$4,$5,'new')",
-    )
-    .bind(Uuid::new_v4())
-    .bind(&hospital_name)
-    .bind(&email)
-    .bind(&slug)
-    .bind(&locale)
-    .execute(registry)
-    .await
-    .map_err(|e| ApiError::Internal(e.to_string()))?;
 
     let base = base_url(&state, &headers);
     let provisioned = match tenant::provision(&state, &slug, &hospital_name, &locale, &base).await
@@ -460,11 +498,17 @@ async fn feedback(
         .filter(|s| !s.is_empty())
         .map(|s| s.chars().take(120).collect::<String>());
 
-    let window = std::time::Duration::from_secs(3600);
-    if !state
-        .feedback_throttle
-        .allow(peer.ip(), state.config.feedback_limit_per_ip, window)
-    {
+    let registry = state.registry();
+    let allowed = rate_allow(
+        registry,
+        "feedback",
+        peer.ip(),
+        state.config.feedback_limit_per_ip,
+        3600,
+    )
+    .await
+    .map_err(|e| ApiError::Internal(e.to_string()))?;
+    if !allowed {
         return Err(ApiError::TooManyRequests(
             "too_many_feedback",
             "too many messages from this address; try again later".into(),
@@ -496,7 +540,7 @@ async fn feedback(
     .bind(email)
     .bind(&source)
     .bind(state.tenant_slug.as_deref())
-    .execute(state.registry())
+    .execute(registry)
     .await
     .map_err(|e| ApiError::Internal(e.to_string()))?;
 
@@ -591,6 +635,138 @@ async fn set_prospect_status(
         .execute(state.registry())
         .await?;
     Ok(Json(serde_json::json!({ "ok": true })))
+}
+
+#[derive(sqlx::FromRow)]
+struct ResendProspect {
+    hospital_name: String,
+    email: String,
+    slug: String,
+    locale: String,
+    demo_expires_at: Option<DateTime<Utc>>,
+    email_sent: bool,
+}
+
+/// Send fresh demo credentials to a prospect whose credential email failed.
+///
+/// Credentials are never stored on the server, so a resend cannot repeat the
+/// original passwords: it rotates every tenant account password (only the new
+/// hashes are written to the tenant database) and emails the new plaintext
+/// credentials to the prospect. It is refused once an email was already sent,
+/// because rotating passwords and then failing to deliver would break the
+/// credentials the prospect already holds. The fresh credentials never travel
+/// back over HTTP; only the email carries them.
+async fn resend_prospect_email(
+    State(state): State<AppState>,
+    user: AuthUser,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+) -> ApiResult<Json<serde_json::Value>> {
+    user.require(Role::Admin)?;
+    if state.in_production() {
+        return Err(ApiError::Blocked(
+            "funnel_disabled",
+            "prospect collection is disabled in production mode".into(),
+        ));
+    }
+    let registry = state.registry();
+    let prospect = sqlx::query_as::<_, ResendProspect>(
+        "SELECT hospital_name, email, slug, locale, demo_expires_at, email_sent
+           FROM prospects WHERE id = $1",
+    )
+    .bind(id)
+    .fetch_optional(registry)
+    .await?;
+    let Some(prospect) = prospect else {
+        return Err(ApiError::NotFound("no such prospect".into()));
+    };
+    if prospect.email_sent {
+        return Err(ApiError::BadRequest(
+            "credentials were already emailed; resend only repairs a failed send".into(),
+        ));
+    }
+    if !tenant::valid_slug(&prospect.slug) {
+        return Err(ApiError::BadRequest(
+            "this prospect has no valid demo slug".into(),
+        ));
+    }
+    let Some(expires_at) = prospect.demo_expires_at else {
+        return Err(ApiError::BadRequest(
+            "the demo was never provisioned, so there are no credentials to send".into(),
+        ));
+    };
+    if expires_at <= Utc::now() {
+        return Err(ApiError::BadRequest(
+            "the demo has expired; ask for a new demonstration instead".into(),
+        ));
+    }
+
+    let tenant_pool = tenant::tenant_pool_for(&state, &prospect.slug)
+        .await
+        .map_err(|e| ApiError::NotFound(format!("tenant database unavailable: {e}")))?;
+    let accounts = seed::regenerate_tenant_credentials(&tenant_pool, &prospect.slug)
+        .await
+        .map_err(ApiError::Internal)?;
+
+    let base = base_url(&state, &headers);
+    let demo = DemoEmail {
+        hospital_name: prospect.hospital_name.clone(),
+        prospect_email: prospect.email.clone(),
+        locale: prospect.locale.clone(),
+        demo_url: format!("{base}/t/{}/", prospect.slug),
+        expires_at,
+        accounts: accounts
+            .iter()
+            .map(|a| AccountLine {
+                username: a.username.clone(),
+                password: a.password.clone(),
+                label: account_label(&a.role, a.grant.as_ref()),
+            })
+            .collect(),
+        prospect_email_sent: false,
+    };
+
+    let mut failure: Option<String> = None;
+    let email_sent = if mail::smtp_configured(&state.config) {
+        match mail::send_prospect(&state.config, &demo).await {
+            Ok(()) => true,
+            Err(e) => {
+                failure = Some(e);
+                false
+            }
+        }
+    } else {
+        failure = Some("SMTP is not configured on this server".into());
+        false
+    };
+
+    if email_sent {
+        sqlx::query(
+            "UPDATE prospects SET email_sent = true, email_error = NULL,
+                    status = 'emailed', updated_at = now()
+              WHERE id = $1",
+        )
+        .bind(id)
+        .execute(registry)
+        .await?;
+    } else {
+        let err = failure.clone().unwrap_or_else(|| "email send failed".into());
+        sqlx::query(
+            "UPDATE prospects SET email_sent = false, email_error = $2, updated_at = now()
+              WHERE id = $1",
+        )
+        .bind(id)
+        .bind(&err)
+        .execute(registry)
+        .await?;
+        tracing::warn!(%id, %err, "resend of prospect credentials failed");
+    }
+
+    Ok(Json(serde_json::json!({
+        "ok": true,
+        "email_sent": email_sent,
+        "error": failure,
+    })))
 }
 
 async fn export_prospects(

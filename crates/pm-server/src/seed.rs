@@ -2390,49 +2390,154 @@ fn normalize_tenant_locale(locale: &str) -> String {
 /// the tenant slug and every password is fresh from the OS RNG, so no two
 /// hospitals share a credential and none matches a password printed in a
 /// README.
+struct PlannedTenantAccount {
+    username: String,
+    password: String,
+    display_name: String,
+    uid: Uuid,
+    role: String,
+    scope_ids: Vec<Uuid>,
+    grant: Option<(String, String)>,
+}
+
+fn plan_tenant_accounts(slug: &str) -> Vec<PlannedTenantAccount> {
+    USERS
+        .iter()
+        .map(|(demo_username, display, _password, role, scope)| {
+            let suffix = demo_username.strip_prefix("demo-").unwrap_or(demo_username);
+            let username = format!("{slug}-{suffix}");
+            let password = generate_tenant_password();
+            let uid = id(&format!("tenant:{slug}:user:{suffix}"));
+            let scope_ids: Vec<Uuid> = scope.iter().map(|c| id(&format!("unit:{c}"))).collect();
+            let grant = MODULE_GRANTS
+                .iter()
+                .find(|(granted_to, ..)| granted_to == demo_username)
+                .map(|(_, module, module_role, _)| {
+                    (module.to_string(), module_role.to_string())
+                });
+            PlannedTenantAccount {
+                username,
+                password,
+                display_name: display.to_string(),
+                uid,
+                role: role.to_string(),
+                scope_ids,
+                grant,
+            }
+        })
+        .collect()
+}
+
+/// Hash every generated password in parallel.
+///
+/// Argon2id costs about a second per password at the recommended profile, and
+/// a tenant carries sixteen accounts: hashing them one after another made a
+/// demo request wait roughly eighteen seconds before the email could be built.
+/// Independent blocking tasks hash them concurrently, so provisioning finishes
+/// in a fraction of that time while each password keeps the full cost.
+async fn hash_tenant_passwords(planned: &[PlannedTenantAccount]) -> Result<Vec<String>, String> {
+    let mut handles = Vec::with_capacity(planned.len());
+    for p in planned {
+        let password = p.password.clone();
+        handles.push(tokio::task::spawn_blocking(move || {
+            crate::auth::hash_password(&password)
+                .map_err(|e| format!("could not hash the tenant password: {}", e.message()))
+        }));
+    }
+    let mut hashes = Vec::with_capacity(handles.len());
+    for handle in handles {
+        let result = handle
+            .await
+            .map_err(|e| format!("password hashing task failed: {e}"))?;
+        hashes.push(result?);
+    }
+    Ok(hashes)
+}
+
 async fn seed_tenant_users(
     pool: &PgPool,
     slug: &str,
     locale: &str,
 ) -> Result<Vec<TenantSeedAccount>, String> {
-    let mut accounts = Vec::with_capacity(USERS.len());
-    for (demo_username, display, _password, role, scope) in USERS.iter() {
-        let suffix = demo_username.strip_prefix("demo-").unwrap_or(demo_username);
-        let username = format!("{slug}-{suffix}");
-        let password = generate_tenant_password();
-        let uid = id(&format!("tenant:{slug}:user:{suffix}"));
-        let hash = crate::auth::hash_password(&password)
-            .map_err(|e| format!("could not hash the tenant password: {}", e.message()))?;
-        let scope_ids: Vec<Uuid> = scope.iter().map(|c| id(&format!("unit:{c}"))).collect();
-
+    let planned = plan_tenant_accounts(slug);
+    let hashes = hash_tenant_passwords(&planned).await?;
+    let mut accounts = Vec::with_capacity(planned.len());
+    for (p, hash) in planned.into_iter().zip(hashes) {
         sqlx::query(
             "INSERT INTO users (id, username, display_name, password_hash, role, locale, unit_scope, is_active)
              VALUES ($1,$2,$3,$4,$5,$6,$7,true) ON CONFLICT DO NOTHING",
         )
-        .bind(uid)
-        .bind(&username)
-        .bind(display)
+        .bind(p.uid)
+        .bind(&p.username)
+        .bind(&p.display_name)
         .bind(&hash)
-        .bind(role)
+        .bind(&p.role)
         .bind(locale)
-        .bind(&scope_ids)
+        .bind(&p.scope_ids)
         .execute(pool)
         .await
         .map_err(|e| e.to_string())?;
-
-        let grant = MODULE_GRANTS
-            .iter()
-            .find(|(granted_to, ..)| granted_to == demo_username)
-            .map(|(_, module, module_role, _)| {
-                (module.to_string(), module_role.to_string())
-            });
         accounts.push(TenantSeedAccount {
-            id: uid,
-            username,
-            password,
-            display_name: display.to_string(),
-            role: role.to_string(),
-            grant,
+            id: p.uid,
+            username: p.username,
+            password: p.password,
+            display_name: p.display_name,
+            role: p.role,
+            grant: p.grant,
+        });
+    }
+    Ok(accounts)
+}
+
+/// Rotate every generated account password in a tenant database and return the
+/// fresh credentials, for the admin resend action on a failed credential email.
+///
+/// Credentials are never stored on the server, so "resend" cannot repeat the
+/// same passwords: it mints a new set, writes only their hashes to the tenant,
+/// and returns the plaintext solely to build the email. All accounts are
+/// checked to exist before any password is rotated, so a partial failure never
+/// leaves some accounts on new passwords and some on old ones.
+pub async fn regenerate_tenant_credentials(
+    pool: &PgPool,
+    slug: &str,
+) -> Result<Vec<TenantSeedAccount>, String> {
+    let planned = plan_tenant_accounts(slug);
+    for p in &planned {
+        let exists: Option<(i32,)> =
+            sqlx::query_as("SELECT 1 FROM users WHERE username = $1")
+                .bind(&p.username)
+                .fetch_optional(pool)
+                .await
+                .map_err(|e| format!("could not check tenant account {}: {e}", p.username))?;
+        if exists.is_none() {
+            return Err(format!(
+                "tenant account `{}` is missing; the demo database is not intact",
+                p.username
+            ));
+        }
+    }
+    let hashes = hash_tenant_passwords(&planned).await?;
+    let mut accounts = Vec::with_capacity(planned.len());
+    for (p, hash) in planned.into_iter().zip(hashes) {
+        let updated = sqlx::query("UPDATE users SET password_hash = $2 WHERE username = $1")
+            .bind(&p.username)
+            .bind(&hash)
+            .execute(pool)
+            .await
+            .map_err(|e| format!("could not rotate tenant account {}: {e}", p.username))?;
+        if updated.rows_affected() != 1 {
+            return Err(format!(
+                "tenant account `{}` could not be updated",
+                p.username
+            ));
+        }
+        accounts.push(TenantSeedAccount {
+            id: p.uid,
+            username: p.username,
+            password: p.password,
+            display_name: p.display_name,
+            role: p.role,
+            grant: p.grant,
         });
     }
     Ok(accounts)

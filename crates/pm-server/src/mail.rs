@@ -108,8 +108,8 @@ pub async fn send_prospect(config: &Config, email: &DemoEmail) -> Result<(), Str
     let to = mailbox(None, &email.prospect_email)?;
     let reply_to = mailbox(None, &email.prospect_email)?;
 
-    let french = email.locale.trim().eq_ignore_ascii_case("fr");
-    let (subject, body) = prospect_body(email, french);
+    let lang = locale_key(&email.locale);
+    let (subject, body) = prospect_body(email, lang);
 
     let message = Message::builder()
         .from(from)
@@ -138,8 +138,8 @@ pub async fn send_team(config: &Config, email: &DemoEmail) -> Result<(), String>
     // person who asked, not bounce back to the team inbox.
     let reply_to = mailbox(None, &email.prospect_email)?;
 
-    let french = email.locale.trim().eq_ignore_ascii_case("fr");
-    let (subject, body) = team_body(email, french);
+    let lang = locale_key(&email.locale);
+    let (subject, body) = team_body(email, lang);
 
     let message = Message::builder()
         .from(from)
@@ -164,106 +164,496 @@ fn account_lines(email: &DemoEmail) -> String {
     out
 }
 
-fn prospect_body(email: &DemoEmail, french: bool) -> (String, String) {
-    let expires = email.expires_at.format("%d/%m/%Y %H:%M UTC").to_string();
-    let accounts = account_lines(email);
-    if french {
-        (
-            format!("Votre démonstration Flux Hospitalier — {}", email.hospital_name),
-            format!(
-                "Bonjour,\n\n\
-                 Votre démonstration Flux Hospitalier est prête. Elle est clairement \
-                 identifiée comme une DÉMONSTRATION : les données sont fictives et ne \
-                 doivent jamais être utilisées pour de vrais patients.\n\n\
-                 Adresse de votre démonstration :\n  {url}\n\n\
-                 Comptes générés pour votre établissement (isolés, mot de passe unique) :\n\
-                 {accounts}\n\
-                 Votre démonstration expire le {expires}.\n\n\
-                 Ces identifiants ne vous sont envoyés que par courriel ; ils ne sont \
-                 jamais stockés en clair côté serveur.\n\n\
-                 Pour en savoir plus :\n\
-                  Dépôt GitHub : https://github.com/Ubiclouder-SARL/Flux-Hospitalier-Patient-Flow-Suite\n\
-                  Éditrice : https://www.ubiclouder.com/\n\
-                  Label « Made in Luxembourg » : https://www.made-in-luxembourg.lu/\n\n\
-                 Répondez simplement à ce courriel pour nous écrire.\n\n\
-                 — L'équipe Flux Hospitalier\n",
-                url = email.demo_url,
-            ),
-        )
-    } else {
-        (
-            format!("Your Flux Hospitalier demo — {}", email.hospital_name),
-            format!(
-                "Hello,\n\n\
-                 Your Flux Hospitalier demo is ready. It is clearly labelled as a \
-                 DEMO: the data is fictitious and must never be used for real patients.\n\n\
-                 Demo address:\n  {url}\n\n\
-                 Accounts generated for your hospital (isolated, unique password):\n\
-                 {accounts}\n\
-                 Your demo expires on {expires}.\n\n\
-                 These credentials are only sent by email; they are never stored in \
-                 clear on the server.\n\n\
-                 Learn more:\n\
-                  GitHub repository: https://github.com/Ubiclouder-SARL/Flux-Hospitalier-Patient-Flow-Suite\n\
-                  Publisher: https://www.ubiclouder.com/\n\
-                  \"Made in Luxembourg\" label: https://www.made-in-luxembourg.lu/\n\n\
-                 Simply reply to this email to reach us.\n\n\
-                 — The Flux Hospitalier team\n",
-                url = email.demo_url,
-            ),
-        )
+fn locale_key(locale: &str) -> &'static str {
+    match locale.trim().to_lowercase().as_str() {
+        "fr" => "fr",
+        "en" => "en",
+        "de" => "de",
+        "es" => "es",
+        "it" => "it",
+        "nl" => "nl",
+        "pl" => "pl",
+        _ => "en",
     }
 }
 
-fn team_body(email: &DemoEmail, french: bool) -> (String, String) {
+fn prospect_body(email: &DemoEmail, lang: &str) -> (String, String) {
     let expires = email.expires_at.format("%d/%m/%Y %H:%M UTC").to_string();
     let accounts = account_lines(email);
-    let sent = if email.prospect_email_sent {
-        "yes"
-    } else {
-        "NO — check the prospect row's email_error"
+    match lang {
+        "fr" => (
+            format!(r#"Votre démonstration Flux Hospitalier — {hospital_name}"#, hospital_name = email.hospital_name),
+            format!(
+                r#"Bonjour,
+
+Votre démonstration Flux Hospitalier est prête. Elle est clairement identifiée comme une DÉMONSTRATION : les données sont fictives et ne doivent jamais être utilisées pour de vrais patients.
+
+Adresse de votre démonstration :
+  {url}
+
+Comptes générés pour votre établissement (isolés, mot de passe unique) :
+{accounts}
+
+Votre démonstration expire le {expires}.
+
+Ces identifiants ne vous sont envoyés que par courriel ; ils ne sont jamais stockés en clair côté serveur.
+
+Pour en savoir plus :
+  Dépôt GitHub : https://github.com/Ubiclouder-SARL/Flux-Hospitalier-Patient-Flow-Suite
+  Éditrice : https://www.ubiclouder.com/
+  Label « Made in Luxembourg » : https://www.made-in-luxembourg.lu/
+
+Répondez simplement à ce courriel pour nous écrire.
+
+— L'équipe Flux Hospitalier
+"#,
+                url = email.demo_url,
+                accounts = accounts,
+                expires = expires,
+            ),
+        ),
+        "en" => (
+            format!(r#"Your Flux Hospitalier demo — {hospital_name}"#, hospital_name = email.hospital_name),
+            format!(
+                r#"Hello,
+
+Your Flux Hospitalier demo is ready. It is clearly labelled as a DEMO: the data is fictitious and must never be used for real patients.
+
+Demo address:
+  {url}
+
+Accounts generated for your hospital (isolated, unique password):
+{accounts}
+
+Your demo expires on {expires}.
+
+These credentials are only sent by email; they are never stored in clear on the server.
+
+Learn more:
+  GitHub repository: https://github.com/Ubiclouder-SARL/Flux-Hospitalier-Patient-Flow-Suite
+  Publisher: https://www.ubiclouder.com/
+  "Made in Luxembourg" label: https://www.made-in-luxembourg.lu/
+
+Simply reply to this email to reach us.
+
+— The Flux Hospitalier team
+"#,
+                url = email.demo_url,
+                accounts = accounts,
+                expires = expires,
+            ),
+        ),
+        "de" => (
+            format!(r#"Ihre Flux Hospitalier Demo — {hospital_name}"#, hospital_name = email.hospital_name),
+            format!(
+                r#"Hallo,
+
+Ihre Flux Hospitalier Demo ist bereit. Sie ist ausdrücklich als DEMONSTRATION gekennzeichnet: Die Daten sind fiktiv und dürfen niemals für echte Patienten verwendet werden.
+
+Adresse Ihrer Demonstration:
+  {url}
+
+Für Ihr Krankenhaus generierte Zugänge (isoliert, eindeutiges Passwort):
+{accounts}
+
+Ihre Demonstration läuft ab am {expires}.
+
+Diese Zugangsdaten werden nur per E-Mail versendet; sie werden auf dem Server niemals im Klartext gespeichert.
+
+Weitere Informationen:
+  GitHub-Repository: https://github.com/Ubiclouder-SARL/Flux-Hospitalier-Patient-Flow-Suite
+  Herausgeberin: https://www.ubiclouder.com/
+  Gütesiegel „Made in Luxembourg“: https://www.made-in-luxembourg.lu/
+
+Antworten Sie einfach auf diese E-Mail, um uns zu erreichen.
+
+— Das Flux Hospitalier Team
+"#,
+                url = email.demo_url,
+                accounts = accounts,
+                expires = expires,
+            ),
+        ),
+        "es" => (
+            format!(r#"Su demostración Flux Hospitalier — {hospital_name}"#, hospital_name = email.hospital_name),
+            format!(
+                r#"Hola,
+
+Su demostración Flux Hospitalier está lista. Está claramente identificada como una DEMOSTRACIÓN: los datos son ficticios y nunca deben usarse para pacientes reales.
+
+Dirección de su demostración:
+  {url}
+
+Cuentas generadas para su hospital (aisladas, contraseña única):
+{accounts}
+
+Su demostración expira el {expires}.
+
+Estas credenciales solo se envían por correo electrónico; nunca se almacenan en claro en el servidor.
+
+Para más información:
+  Repositorio GitHub: https://github.com/Ubiclouder-SARL/Flux-Hospitalier-Patient-Flow-Suite
+  Editora: https://www.ubiclouder.com/
+  Etiqueta «Made in Luxembourg»: https://www.made-in-luxembourg.lu/
+
+Simplemente responda a este correo para contactarnos.
+
+— El equipo de Flux Hospitalier
+"#,
+                url = email.demo_url,
+                accounts = accounts,
+                expires = expires,
+            ),
+        ),
+        "it" => (
+            format!(r#"La sua demo Flux Hospitalier — {hospital_name}"#, hospital_name = email.hospital_name),
+            format!(
+                r#"Salve,
+
+La sua demo Flux Hospitalier è pronta. È chiaramente identificata come una DEMO: i dati sono fittizi e non devono mai essere usati per pazienti reali.
+
+Indirizzo della sua demo:
+  {url}
+
+Account generati per il suo ospedale (isolati, password unica):
+{accounts}
+
+La sua demo scade il {expires}.
+
+Queste credenziali vengono inviate solo via email; non sono mai memorizzate in chiaro sul server.
+
+Per saperne di più:
+  Repository GitHub: https://github.com/Ubiclouder-SARL/Flux-Hospitalier-Patient-Flow-Suite
+  Editrice: https://www.ubiclouder.com/
+  Etichetta «Made in Luxembourg»: https://www.made-in-luxembourg.lu/
+
+Rispondete semplicemente a questa email per contattarci.
+
+— Il team Flux Hospitalier
+"#,
+                url = email.demo_url,
+                accounts = accounts,
+                expires = expires,
+            ),
+        ),
+        "nl" => (
+            format!(r#"Uw Flux Hospitalier-demo — {hospital_name}"#, hospital_name = email.hospital_name),
+            format!(
+                r#"Hallo,
+
+Uw Flux Hospitalier-demo is klaar. Deze is duidelijk gemarkeerd als een DEMO: de gegevens zijn fictief en mogen nooit worden gebruikt voor echte patiënten.
+
+Adres van uw demo:
+  {url}
+
+Accounts gegenereerd voor uw ziekenhuis (geïsoleerd, uniek wachtwoord):
+{accounts}
+
+Uw demo vervalt op {expires}.
+
+Deze inloggegevens worden alleen per e-mail verstuurd; ze worden nooit in cleartext op de server opgeslagen.
+
+Meer informatie:
+  GitHub-repository: https://github.com/Ubiclouder-SARL/Flux-Hospitalier-Patient-Flow-Suite
+  Uitgever: https://www.ubiclouder.com/
+  Keurmerk „Made in Luxembourg“: https://www.made-in-luxembourg.lu/
+
+Antwoord eenvoudig op deze e-mail om ons te bereiken.
+
+— Het Flux Hospitalier-team
+"#,
+                url = email.demo_url,
+                accounts = accounts,
+                expires = expires,
+            ),
+        ),
+        "pl" => (
+            format!(r#"Twoja demonstracja Flux Hospitalier — {hospital_name}"#, hospital_name = email.hospital_name),
+            format!(
+                r#"Dzień dobry,
+
+Twoja demonstracja Flux Hospitalier jest gotowa. Jest wyraźnie oznaczona jako DEMONSTRACJA: dane są fikcyjne i nigdy nie powinny być używane dla rzeczywistych pacjentów.
+
+Adres twojej demonstracji:
+  {url}
+
+Wygenerowane konta dla twojego szpitala (izolowane, unikalne hasło):
+{accounts}
+
+Twoja demonstracja wygasa {expires}.
+
+Te dane logowania są wysyłane wyłącznie e-mailem; nigdy nie są przechowywane jawnie na serwerze.
+
+Więcej informacji:
+  Repozytorium GitHub: https://github.com/Ubiclouder-SARL/Flux-Hospitalier-Patient-Flow-Suite
+  Wydawczyni: https://www.ubiclouder.com/
+  Etykieta „Made in Luxembourg”: https://www.made-in-luxembourg.lu/
+
+Wystarczy odpowiedzieć na tego e-maila, aby się z nami skontaktować.
+
+— Zespół Flux Hospitalier
+"#,
+                url = email.demo_url,
+                accounts = accounts,
+                expires = expires,
+            ),
+        ),
+        _ => unreachable!("locale_key only yields known languages"),
+    }
+}
+
+fn team_body(email: &DemoEmail, lang: &str) -> (String, String) {
+    let expires = email.expires_at.format("%d/%m/%Y %H:%M UTC").to_string();
+    let accounts = account_lines(email);
+    let sent = match lang {
+        "fr" => {
+            if email.prospect_email_sent {
+                r#"oui"#
+            } else {
+                r#"NON — voir email_error dans la fiche prospect"#
+            }
+        }
+        "en" => {
+            if email.prospect_email_sent {
+                r#"yes"#
+            } else {
+                r#"NO — check the prospect row's email_error"#
+            }
+        }
+        "de" => {
+            if email.prospect_email_sent {
+                r#"ja"#
+            } else {
+                r#"NEIN — siehe email_error im Prospect-Eintrag"#
+            }
+        }
+        "es" => {
+            if email.prospect_email_sent {
+                r#"sí"#
+            } else {
+                r#"NO — consulte email_error en la ficha del prospecto"#
+            }
+        }
+        "it" => {
+            if email.prospect_email_sent {
+                r#"sì"#
+            } else {
+                r#"NO — controlla email_error nella scheda del prospecto"#
+            }
+        }
+        "nl" => {
+            if email.prospect_email_sent {
+                r#"ja"#
+            } else {
+                r#"NEE — zie email_error in de prospectregistratie"#
+            }
+        }
+        "pl" => {
+            if email.prospect_email_sent {
+                r#"tak"#
+            } else {
+                r#"NIE — sprawdź email_error w rekordzie potencjalnego klienta"#
+            }
+        }
+        _ => "yes",
     };
-    if french {
-        (
+    match lang {
+        "fr" => (
             format!(
-                "Nouveau prospect — {} ({})",
-                email.hospital_name, email.prospect_email
+                r#"Nouveau prospect — {hospital_name} ({prospect_email})"#,
+                hospital_name = email.hospital_name,
+                prospect_email = email.prospect_email,
             ),
             format!(
-                "Un établissement vient de demander une démonstration Flux Hospitalier.\n\n\
-                 Établissement : {name}\n\
-                 Courriel : {email_addr}\n\
-                 Langue : {locale}\n\
-                 Démonstration : {url}\n\
-                 Expire le : {expires}\n\
-                 Courriel prospect envoyé : {sent}\n\n\
-                 Comptes générés :\n{accounts}\n",
+                r#"Un établissement vient de demander une démonstration Flux Hospitalier.
+
+Établissement : {name}
+Courriel : {email_addr}
+Langue : {locale}
+Démonstration : {url}
+Expire le : {expires}
+Courriel prospect envoyé : {sent}
+
+Comptes générés :
+{accounts}
+"#,
                 name = email.hospital_name,
                 email_addr = email.prospect_email,
                 locale = email.locale,
                 url = email.demo_url,
+                expires = expires,
+                sent = sent,
+                accounts = accounts,
             ),
-        )
-    } else {
-        (
+        ),
+        "en" => (
             format!(
-                "New prospect — {} ({})",
-                email.hospital_name, email.prospect_email
+                r#"New prospect — {hospital_name} ({prospect_email})"#,
+                hospital_name = email.hospital_name,
+                prospect_email = email.prospect_email,
             ),
             format!(
-                "A hospital just requested a Flux Hospitalier demo.\n\n\
-                 Hospital: {name}\n\
-                 Email: {email_addr}\n\
-                 Locale: {locale}\n\
-                 Demo: {url}\n\
-                 Expires: {expires}\n\
-                 Prospect email sent: {sent}\n\n\
-                 Generated accounts:\n{accounts}\n",
+                r#"A hospital just requested a Flux Hospitalier demo.
+
+Hospital : {name}
+Email : {email_addr}
+Locale : {locale}
+Demo : {url}
+Expires : {expires}
+Prospect email sent : {sent}
+
+Generated accounts:
+{accounts}
+"#,
                 name = email.hospital_name,
                 email_addr = email.prospect_email,
                 locale = email.locale,
                 url = email.demo_url,
+                expires = expires,
+                sent = sent,
+                accounts = accounts,
             ),
-        )
+        ),
+        "de" => (
+            format!(
+                r#"Neuer Interessent — {hospital_name} ({prospect_email})"#,
+                hospital_name = email.hospital_name,
+                prospect_email = email.prospect_email,
+            ),
+            format!(
+                r#"Ein Krankenhaus hat eben eine Flux Hospitalier Demo angefordert.
+
+Krankenhaus : {name}
+E-Mail : {email_addr}
+Sprache : {locale}
+Demo : {url}
+Läuft ab : {expires}
+Prospect-E-Mail gesendet : {sent}
+
+Generierte Zugänge:
+{accounts}
+"#,
+                name = email.hospital_name,
+                email_addr = email.prospect_email,
+                locale = email.locale,
+                url = email.demo_url,
+                expires = expires,
+                sent = sent,
+                accounts = accounts,
+            ),
+        ),
+        "es" => (
+            format!(
+                r#"Nuevo prospecto — {hospital_name} ({prospect_email})"#,
+                hospital_name = email.hospital_name,
+                prospect_email = email.prospect_email,
+            ),
+            format!(
+                r#"Un hospital acaba de solicitar una demostración de Flux Hospitalier.
+
+Hospital : {name}
+Correo electrónico : {email_addr}
+Idioma : {locale}
+Demo : {url}
+Expira : {expires}
+Correo del prospecto enviado : {sent}
+
+Cuentas generadas:
+{accounts}
+"#,
+                name = email.hospital_name,
+                email_addr = email.prospect_email,
+                locale = email.locale,
+                url = email.demo_url,
+                expires = expires,
+                sent = sent,
+                accounts = accounts,
+            ),
+        ),
+        "it" => (
+            format!(
+                r#"Nuovo prospecto — {hospital_name} ({prospect_email})"#,
+                hospital_name = email.hospital_name,
+                prospect_email = email.prospect_email,
+            ),
+            format!(
+                r#"Un ospedale ha appena richiesto una demo di Flux Hospitalier.
+
+Ospedale : {name}
+Email : {email_addr}
+Lingua : {locale}
+Demo : {url}
+Scade : {expires}
+Email del prospecto inviata : {sent}
+
+Account generati:
+{accounts}
+"#,
+                name = email.hospital_name,
+                email_addr = email.prospect_email,
+                locale = email.locale,
+                url = email.demo_url,
+                expires = expires,
+                sent = sent,
+                accounts = accounts,
+            ),
+        ),
+        "nl" => (
+            format!(
+                r#"Nieuwe prospect — {hospital_name} ({prospect_email})"#,
+                hospital_name = email.hospital_name,
+                prospect_email = email.prospect_email,
+            ),
+            format!(
+                r#"Een ziekenhuis heeft zojuist een Flux Hospitalier-demo aangevraagd.
+
+Ziekenhuis : {name}
+E-mail : {email_addr}
+Taal : {locale}
+Demo : {url}
+Vervalt : {expires}
+E-mail van prospect verstuurd : {sent}
+
+Gegenereerde accounts:
+{accounts}
+"#,
+                name = email.hospital_name,
+                email_addr = email.prospect_email,
+                locale = email.locale,
+                url = email.demo_url,
+                expires = expires,
+                sent = sent,
+                accounts = accounts,
+            ),
+        ),
+        "pl" => (
+            format!(
+                r#"Nowy potencjalny klient — {hospital_name} ({prospect_email})"#,
+                hospital_name = email.hospital_name,
+                prospect_email = email.prospect_email,
+            ),
+            format!(
+                r#"Szpital właśnie poprosił o demonstrację Flux Hospitalier.
+
+Szpital : {name}
+E-mail : {email_addr}
+Język : {locale}
+Demonstracja : {url}
+Wygasa : {expires}
+E-mail do potencjalnego klienta wysłany : {sent}
+
+Wygenerowane konta:
+{accounts}
+"#,
+                name = email.hospital_name,
+                email_addr = email.prospect_email,
+                locale = email.locale,
+                url = email.demo_url,
+                expires = expires,
+                sent = sent,
+                accounts = accounts,
+            ),
+        ),
+        _ => unreachable!("locale_key only yields known languages"),
     }
 }

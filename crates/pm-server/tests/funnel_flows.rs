@@ -618,6 +618,34 @@ async fn funnel_provisions_a_tenant_and_keeps_hospitals_isolated() {
     );
     assert_eq!(pupdate.status, 200, "{}", pupdate.raw);
 
+    // Resend repairs a failed credential email by rotating every tenant password.
+    // The SMTP server is unconfigured here, so the send fails again and is
+    // recorded — but the rotation happened, and the old fixture password no
+    // longer opens the tenant.
+    let resend = admin.post(
+        &format!("/api/admin/prospects/{pid}/resend"),
+        json!({}),
+    );
+    assert_eq!(resend.status, 200, "{}", resend.raw);
+    assert_eq!(resend.body["email_sent"], false);
+    assert!(
+        resend.body["error"]
+            .as_str()
+            .unwrap_or("")
+            .contains("SMTP is not configured"),
+        "resend error recorded: {}",
+        resend.raw
+    );
+    let old_login = anon.post(
+        &login_path,
+        json!({ "username": viewer_username, "password": "viewer-libre-2026" }),
+    );
+    assert_eq!(
+        old_login.status, 401,
+        "old password survived credential rotation: {}",
+        old_login.raw
+    );
+
     let pexport = admin.get("/api/admin/prospects/export");
     assert_eq!(pexport.status, 200, "{}", pexport.raw);
     assert!(pexport.content_type.starts_with("text/csv"), "{}", pexport.content_type);

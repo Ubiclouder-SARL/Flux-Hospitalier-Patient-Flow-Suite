@@ -213,6 +213,11 @@ or the demo accounts.
 
 ## Documentation
 
+- [docs/documentation-logistique.en.md](docs/documentation-logistique.en.md) — day-to-day use:
+  beds, meals, transports, services, hygiene, equipment, visits.
+- [docs/documentation-plan-blanc.en.md](docs/documentation-plan-blanc.en.md) — crisis management:
+  triggering, capacity, call-ins, triage, cells, log, lifting.
+- [docs/README.md](docs/README.md) — user documentation index (French and English).
 - [SECURITY.md](SECURITY.md) — reporting a vulnerability, operational hardening, supported versions.
 - [docs/security-release-2026-12-02.md](docs/security-release-2026-12-02.md) — controls applied in
   the latest security review, and the remaining items to watch.

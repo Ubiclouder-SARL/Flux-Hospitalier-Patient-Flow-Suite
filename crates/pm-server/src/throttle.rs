@@ -75,50 +75,6 @@ impl LoginThrottle {
     }
 }
 
-/// Per-source-IP request limiter for public funnel endpoints.
-///
-/// Unlike [`LoginThrottle`], which counts failures, this counts accepted
-/// submissions: a demo request consumes one slot only after it passed
-/// validation, and feedback consumes one slot per stored message. A non-positive
-/// limit disables the limiter entirely.
-#[derive(Default)]
-pub struct RequestThrottle {
-    state: Mutex<HashMap<IpAddr, (u32, Instant)>>,
-}
-
-impl RequestThrottle {
-    pub fn new() -> Self {
-        Self::default()
-    }
-
-    /// Count one accepted request if the source is still under its limit.
-    /// Returns false when the limit is reached (and records nothing).
-    pub fn allow(&self, ip: IpAddr, max: u32, window: Duration) -> bool {
-        if max == 0 {
-            return true;
-        }
-        let mut guard = self.state.lock().unwrap_or_else(|p| p.into_inner());
-        let now = Instant::now();
-        let live = guard
-            .get(&ip)
-            .is_some_and(|(_, start)| now.duration_since(*start) < window);
-        if live {
-            let (count, start) = guard.get_mut(&ip).expect("live entry exists");
-            if *count >= max {
-                return false;
-            }
-            *count += 1;
-            let _ = start;
-        } else {
-            guard.insert(ip, (1, now));
-        }
-        if guard.len() > 4096 {
-            guard.retain(|_, (_, start)| now.duration_since(*start) < window);
-        }
-        true
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

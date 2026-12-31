@@ -1672,6 +1672,8 @@ const nl: Messages = {
         date: 'Ontvangen',
         exportCsv: 'CSV exporteren',
         emailError: 'e-mail mislukt',
+        resendEmail: 'Inloggegevens opnieuw versturen',
+        resendHint: 'De wachtwoorden worden opnieuw gegenereerd en per e-mail verstuurd; de oude werken niet meer.',
         noProspects: 'Nog geen prospects.',
         noFeedback: 'Nog geen feedback.',
         statuses: {

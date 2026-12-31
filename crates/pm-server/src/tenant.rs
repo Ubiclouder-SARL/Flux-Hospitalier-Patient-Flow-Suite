@@ -21,6 +21,7 @@ use axum::response::{IntoResponse, Response};
 use chrono::{DateTime, Duration, Utc};
 use sqlx::postgres::PgPoolOptions;
 use sqlx::PgPool;
+use uuid::Uuid;
 
 use crate::api;
 use crate::error::ApiError;
@@ -95,29 +96,63 @@ fn translit(c: char) -> Vec<char> {
     }
 }
 
-/// A slug not already used by another prospect row or database.
-pub async fn unique_slug(registry: &PgPool, base: &str) -> Result<String, sqlx::Error> {
-    let base = slug_from_hospital(base);
-    let mut candidate = base.clone();
-    for n in 2..1000 {
-        let taken: Option<(i64,)> =
+/// Allocate a free slug and persist the prospect row in one retried step.
+///
+/// Two concurrent requests for the same hospital name both see the same free
+/// candidate and race to insert it. The unique index on `prospects.slug`
+/// settles the race: the loser gets a 23505 and retries the next candidate.
+/// A candidate is also skipped while an orphan `demo_<slug>` database exists,
+/// so provisioning never collides with a leftover database.
+pub async fn reserve_slug(
+    registry: &PgPool,
+    hospital_name: &str,
+    email: &str,
+    locale: &str,
+) -> Result<String, sqlx::Error> {
+    let base = slug_from_hospital(hospital_name);
+    for n in 1..1000 {
+        let candidate = if n == 1 {
+            base.clone()
+        } else {
+            format!("{base}-{n}")
+        };
+        let taken: Option<(i32,)> =
             sqlx::query_as("SELECT 1 FROM prospects WHERE slug = $1")
                 .bind(&candidate)
                 .fetch_optional(registry)
                 .await?;
-        let db_exists: Option<(i64,)> =
+        let db_exists: Option<(i32,)> =
             sqlx::query_as("SELECT 1 FROM pg_database WHERE datname = $1")
                 .bind(tenant_database_name(&candidate))
                 .fetch_optional(registry)
                 .await?;
-        if taken.is_none() && db_exists.is_none() {
-            return Ok(candidate);
+        if taken.is_some() || db_exists.is_some() {
+            continue;
         }
-        candidate = format!("{base}-{n}");
+        let inserted = sqlx::query(
+            "INSERT INTO prospects (id, hospital_name, email, slug, locale, status)
+             VALUES ($1,$2,$3,$4,$5,'new')",
+        )
+        .bind(Uuid::new_v4())
+        .bind(hospital_name)
+        .bind(email)
+        .bind(&candidate)
+        .bind(locale)
+        .execute(registry)
+        .await;
+        match inserted {
+            Ok(_) => return Ok(candidate),
+            Err(e) if is_unique_violation(&e) => continue,
+            Err(e) => return Err(e),
+        }
     }
     Err(sqlx::Error::Protocol(
         "could not find a free demo slug".into(),
     ))
+}
+
+fn is_unique_violation(e: &sqlx::Error) -> bool {
+    matches!(e, sqlx::Error::Database(d) if d.code().as_deref() == Some("23505"))
 }
 
 /// The database name for a slug.
@@ -167,6 +202,14 @@ async fn connect_tenant_pool(url: &str) -> Result<PgPool, String> {
         .connect(&url)
         .await
         .map_err(|e| format!("could not reach the tenant database: {e}"))
+}
+
+/// Open a pool on one tenant database, for an admin action that must touch the
+/// tenant's own data (credential regeneration on a failed send).
+pub async fn tenant_pool_for(state: &AppState, slug: &str) -> Result<PgPool, String> {
+    let db = tenant_database_name(slug);
+    let tenant_url = tenant_database_url(&state.config.database_url, &db)?;
+    connect_tenant_pool(&tenant_url).await
 }
 
 /// Apply the shipped migrations to a tenant database.
@@ -559,6 +602,14 @@ pub async fn cleanup_once(state: &AppState) {
             tracing::info!(rows = r.rows_affected(), "purged expired prospects");
         }
     }
+
+    // Funnel throttle rows: prune windows older than a day, so a restart does
+    // not resurrect an ancient window and the table stays bounded.
+    let _ = sqlx::query(
+        "DELETE FROM funnel_rate_windows WHERE window_start <= now() - interval '1 day'",
+    )
+    .execute(registry)
+    .await;
 
     // Orphan databases: a `demo_*` database with no prospect row behind it.
     // This catches databases left by purged rows or by a failed provision.

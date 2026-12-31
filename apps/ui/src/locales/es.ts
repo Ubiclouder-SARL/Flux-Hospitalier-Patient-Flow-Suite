@@ -1672,6 +1672,8 @@ const es: Messages = {
         date: 'Recibido',
         exportCsv: 'Exportar CSV',
         emailError: 'correo fallido',
+        resendEmail: 'Reenviar credenciales',
+        resendHint: 'Las contraseñas se regeneran y se envían por correo; las antiguas dejan de funcionar.',
         noProspects: 'Aún no hay prospectos.',
         noFeedback: 'Aún no hay comentarios.',
         statuses: {

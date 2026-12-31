@@ -1689,6 +1689,8 @@ const fr = {
         date: 'Reçu le',
         exportCsv: 'Exporter CSV',
         emailError: 'email en échec',
+        resendEmail: 'Renvoyer les identifiants',
+        resendHint: 'Les mots de passe sont régénérés et envoyés par email ; les anciens ne fonctionnent plus.',
         noProspects: 'Aucun prospect pour l’instant.',
         noFeedback: 'Aucun retour pour l’instant.',
         statuses: {
