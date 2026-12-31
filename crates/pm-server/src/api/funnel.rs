@@ -145,9 +145,27 @@ fn base_url(state: &AppState, headers: &HeaderMap) -> String {
     if let Some(url) = &state.config.public_url {
         return url.clone();
     }
-    let scheme = if state.serving_tls { "https" } else { "http" };
+    // Behind a TLS-terminating proxy the process serves plain HTTP but the
+    // browser is on HTTPS: the proxy's X-Forwarded-Proto is the scheme the
+    // demo link must carry, or the emailed URL points at an http origin.
+    let forwarded = headers
+        .get("x-forwarded-proto")
+        .and_then(|v| v.to_str().ok())
+        .map(|s| s.trim().to_ascii_lowercase());
+    let scheme = match forwarded.as_deref() {
+        Some("https") => "https",
+        Some("http") => "http",
+        _ => {
+            if state.serving_tls {
+                "https"
+            } else {
+                "http"
+            }
+        }
+    };
     let host = headers
-        .get(header::HOST)
+        .get("x-forwarded-host")
+        .or_else(|| headers.get(header::HOST))
         .and_then(|v| v.to_str().ok())
         .unwrap_or("localhost");
     format!("{scheme}://{host}")
@@ -162,13 +180,28 @@ struct FunnelStatus {
     demo_requests: bool,
     feedback: bool,
     production: bool,
+    /// The hospital's registered name. On a hosted tenant this is the
+    /// prospect's own name, so the login screen can show which hospital's demo
+    /// it is and label it as a demonstration before anyone signs in.
+    hospital_name: Option<String>,
 }
 
 async fn funnel_status(State(state): State<AppState>) -> Json<FunnelStatus> {
+    let production = state.in_production();
+    let hospital_name: Option<String> =
+        sqlx::query_scalar("SELECT name FROM hospitals ORDER BY id LIMIT 1")
+            .fetch_optional(&state.pool)
+            .await
+            .ok()
+            .flatten();
     Json(FunnelStatus {
-        demo_requests: !state.production,
-        feedback: !state.production,
-        production: state.production,
+        // A hosted tenant is already a demo: its login screen offers the
+        // credentials form and feedback only, never a demo-request tab (the
+        // tenant router has no demo-request endpoint behind it).
+        demo_requests: !production && state.tenant_slug.is_none(),
+        feedback: !production,
+        production,
+        hospital_name,
     })
 }
 
@@ -199,7 +232,7 @@ async fn demo_request(
     headers: HeaderMap,
     Json(req): Json<DemoRequest>,
 ) -> ApiResult<Json<DemoRequestResponse>> {
-    if state.production {
+    if state.in_production() {
         return Err(ApiError::Blocked(
             "funnel_disabled",
             "demo requests are disabled in production mode".into(),
@@ -348,6 +381,16 @@ async fn demo_request(
                 .await;
             }
         }
+    } else {
+        // Recorded like a failed send: the team never got the notification, and
+        // the registry has to say why rather than leaving notify_error empty.
+        let _ = sqlx::query(
+            "UPDATE prospects SET notify_error = $2, updated_at = now() WHERE slug = $1",
+        )
+        .bind(&slug)
+        .bind("SMTP is not configured on this server")
+        .execute(registry)
+        .await;
     }
 
     Ok(Json(DemoRequestResponse {
@@ -393,7 +436,7 @@ async fn feedback(
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
     Json(req): Json<FeedbackRequest>,
 ) -> ApiResult<Json<serde_json::Value>> {
-    if state.production {
+    if state.in_production() {
         return Err(ApiError::Blocked(
             "funnel_disabled",
             "feedback is disabled in production mode".into(),
@@ -428,16 +471,17 @@ async fn feedback(
         ));
     }
 
-    // A tenant's feedback is tagged with its slug; the main instance records
-    // whatever source the client sent, clamped to the known set.
-    let source = match req.source.as_deref() {
-        Some("login") | Some("app") | Some("demo") => req.source.clone().unwrap(),
-        _ => {
-            if state.tenant_slug.is_some() {
-                "demo".to_owned()
-            } else {
-                "login".to_owned()
-            }
+    // A tenant's feedback is always tagged as demo, whichever screen sent it:
+    // a signed-in tenant app posts `source: "app"`, but the message came from
+    // a hosted demonstration, and the admin registry has to say so. The main
+    // instance records whatever source the client sent, clamped to the known
+    // set.
+    let source = if state.tenant_slug.is_some() {
+        "demo".to_owned()
+    } else {
+        match req.source.as_deref() {
+            Some("login") | Some("app") | Some("demo") => req.source.clone().unwrap(),
+            _ => "login".to_owned(),
         }
     };
 
@@ -497,7 +541,7 @@ async fn list_prospects(
     user: AuthUser,
 ) -> ApiResult<Json<Vec<ProspectRow>>> {
     user.require(Role::Admin)?;
-    if state.production {
+    if state.in_production() {
         return Err(ApiError::Blocked(
             "funnel_disabled",
             "prospect collection is disabled in production mode".into(),
@@ -528,7 +572,7 @@ async fn set_prospect_status(
     Json(body): Json<ProspectStatusUpdate>,
 ) -> ApiResult<Json<serde_json::Value>> {
     user.require(Role::Admin)?;
-    if state.production {
+    if state.in_production() {
         return Err(ApiError::Blocked(
             "funnel_disabled",
             "prospect collection is disabled in production mode".into(),
@@ -554,7 +598,7 @@ async fn export_prospects(
     user: AuthUser,
 ) -> ApiResult<Response> {
     user.require(Role::Admin)?;
-    if state.production {
+    if state.in_production() {
         return Err(ApiError::Blocked(
             "funnel_disabled",
             "prospect collection is disabled in production mode".into(),
@@ -619,7 +663,7 @@ async fn list_feedback(
     user: AuthUser,
 ) -> ApiResult<Json<Vec<FeedbackRow>>> {
     user.require(Role::Admin)?;
-    if state.production {
+    if state.in_production() {
         return Err(ApiError::Blocked(
             "funnel_disabled",
             "feedback collection is disabled in production mode".into(),
@@ -649,7 +693,7 @@ async fn set_feedback_status(
     Json(body): Json<FeedbackStatusUpdate>,
 ) -> ApiResult<Json<serde_json::Value>> {
     user.require(Role::Admin)?;
-    if state.production {
+    if state.in_production() {
         return Err(ApiError::Blocked(
             "funnel_disabled",
             "feedback collection is disabled in production mode".into(),
@@ -675,7 +719,7 @@ async fn export_feedback(
     user: AuthUser,
 ) -> ApiResult<Response> {
     user.require(Role::Admin)?;
-    if state.production {
+    if state.in_production() {
         return Err(ApiError::Blocked(
             "funnel_disabled",
             "feedback collection is disabled in production mode".into(),

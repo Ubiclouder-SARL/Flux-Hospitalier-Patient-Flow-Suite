@@ -146,6 +146,13 @@ fn tenant_database_url(base: &str, db: &str) -> Result<String, String> {
 }
 
 /// Connect to a tenant pool with the same sslmode defaulting as the main one.
+/// How many tenant routers stay cached at once, and the pool size each one
+/// holds. With Postgres's default 100 connections, 16 tenants × 4 connections
+/// plus the main pool leaves headroom; beyond the cap the oldest router is
+/// evicted and its pool closes (a later request rebuilds it on demand).
+pub const MAX_CACHED_TENANTS: usize = 16;
+const TENANT_POOL_CONNECTIONS: u32 = 4;
+
 async fn connect_tenant_pool(url: &str) -> Result<PgPool, String> {
     let url = if url.contains("sslmode=") {
         url.to_owned()
@@ -154,7 +161,7 @@ async fn connect_tenant_pool(url: &str) -> Result<PgPool, String> {
         format!("{url}{sep}sslmode=disable")
     };
     PgPoolOptions::new()
-        .max_connections(6)
+        .max_connections(TENANT_POOL_CONNECTIONS)
         .min_connections(0)
         .acquire_timeout(std::time::Duration::from_secs(15))
         .connect(&url)
@@ -203,11 +210,7 @@ pub async fn provision(
 
         let tenant_state = tenant_state(state, &slug, pool);
         let router = api::tenant_router(tenant_state);
-        state
-            .tenants
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .insert(slug.to_owned(), router);
+        cache_tenant(state, &slug, router);
 
         Ok::<_, String>(Provisioned {
             slug: slug.to_owned(),
@@ -274,7 +277,6 @@ fn tenant_state(state: &AppState, slug: &str, pool: PgPool) -> AppState {
     ts.cookie_name = format!("pm_session_{slug}");
     ts.cookie_path = format!("/t/{slug}/");
     ts.ca_pem = state.ca_pem.clone();
-    ts.production = false;
     ts
 }
 
@@ -287,7 +289,7 @@ pub async fn router_for(state: &AppState, slug: &str) -> Result<Option<axum::Rou
     if !valid_slug(slug) {
         return Ok(None);
     }
-    if state.production {
+    if state.in_production() {
         return Err(ApiError::Forbidden(
             "demo tenants are not available in production mode".into(),
         ));
@@ -324,12 +326,39 @@ pub async fn router_for(state: &AppState, slug: &str) -> Result<Option<axum::Rou
 
     let tenant_state = tenant_state(state, slug, pool);
     let router = api::tenant_router(tenant_state);
-    state
-        .tenants
-        .lock()
-        .unwrap_or_else(|p| p.into_inner())
-        .insert(slug.to_owned(), router.clone());
+    cache_tenant(state, slug, router.clone());
     Ok(Some(router))
+}
+
+/// Insert a tenant router into the bounded cache, evicting the oldest entry
+/// when the cap is reached. Lock order is tenants → tenant_order everywhere
+/// that touches both.
+fn cache_tenant(state: &AppState, slug: &str, router: axum::Router) {
+    let mut map = state.tenants.lock().unwrap_or_else(|p| p.into_inner());
+    if map.len() >= MAX_CACHED_TENANTS && !map.contains_key(slug) {
+        let mut order = state.tenant_order.lock().unwrap_or_else(|p| p.into_inner());
+        // Oldest first, skipping entries already dropped (expired/cleanup).
+        let mut victim = None;
+        for candidate in order.iter() {
+            if map.contains_key(candidate) && candidate != slug {
+                victim = Some(candidate.clone());
+                break;
+            }
+        }
+        if let Some(victim) = victim {
+            order.retain(|s| s != &victim);
+            map.remove(&victim);
+            tracing::info!(%victim, %slug, "evicted cached tenant router to stay within the connection cap");
+        } else if let Some((k, _)) = map.iter().find(|(k, _)| k.as_str() != slug) {
+            let k = k.clone();
+            map.remove(&k);
+        }
+    }
+    map.insert(slug.to_owned(), router);
+    let mut order = state.tenant_order.lock().unwrap_or_else(|p| p.into_inner());
+    if !order.iter().any(|s| s == slug) {
+        order.push_back(slug.to_owned());
+    }
 }
 
 /// `GET /t/<slug>/...` → the tenant's own router, prefix stripped.
@@ -350,25 +379,60 @@ pub async fn dispatch(
 ///
 /// `{*rest}` does not match an empty remainder, so the trailing-slash form
 /// needs its own route; the body is the same forward, and the prefix strip
-/// below turns `/t/<slug>/` into `/`.
+/// below turns `/t/<slug>/` into `/`. A prospect who opens an expired or
+/// mistyped demo link lands on a readable page instead of a raw JSON error.
 pub async fn dispatch_root(
     axum::extract::State(state): axum::extract::State<AppState>,
     Path(slug): Path<String>,
     req: axum::extract::Request,
 ) -> Response {
-    forward(&state, &slug, req).await
+    match router_for(&state, &slug).await {
+        Ok(Some(_)) => forward(&state, &slug, req).await,
+        Ok(None) => demo_gone_page(),
+        Err(e) => e.into_response(),
+    }
+}
+
+/// The page an expired or unknown demo URL shows.
+fn demo_gone_page() -> Response {
+    let body = "<!doctype html><html lang=\"fr\"><head><meta charset=\"utf-8\">\
+<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">\
+<title>Démonstration expirée — Flux Hospitalier</title>\
+<style>body{margin:0;font:16px/1.5 system-ui,sans-serif;background:#134e4a;color:#fff;\
+display:flex;align-items:center;justify-content:center;min-height:100vh}\
+main{background:#fff;color:#134e4a;border-radius:12px;padding:2rem;max-width:34rem;\
+box-shadow:0 24px 48px rgba(0,0,0,.35)}a{color:#0f766e}</style></head><body><main>\
+<h1 style=\"margin-top:0\">Cette démonstration n'est plus disponible</h1>\
+<p>La démonstration hébergée a expiré ou le lien est incomplet. Les données de démo sont \
+effacées automatiquement à l'expiration.</p>\
+<p lang=\"en\">This demo is no longer available — it has expired or the link is incomplete. \
+Demo data is erased automatically on expiry.</p>\
+<p><a href=\"/\">Demander une nouvelle démonstration / Request a new demo</a></p>\
+</main></body></html>";
+    (
+        StatusCode::NOT_FOUND,
+        [(header::CONTENT_TYPE, "text/html; charset=utf-8")],
+        body,
+    )
+        .into_response()
 }
 
 async fn forward(state: &AppState, slug: &str, req: axum::extract::Request) -> Response {
-    let Ok(Some(router)) = router_for(state, slug).await else {
-        return (
-            StatusCode::NOT_FOUND,
-            axum::Json(serde_json::json!({
-                "code": "not_found",
-                "message": "this demo is not available",
-            })),
-        )
-            .into_response();
+    let router = match router_for(state, slug).await {
+        Ok(Some(r)) => r,
+        Ok(None) => {
+            return (
+                StatusCode::NOT_FOUND,
+                axum::Json(serde_json::json!({
+                    "code": "not_found",
+                    "message": "this demo is not available",
+                })),
+            )
+                .into_response();
+        }
+        // Production refuses tenants with an error, not a quiet 404, so the
+        // refusal is visible rather than indistinguishable from an expired demo.
+        Err(e) => return e.into_response(),
     };
 
     // Strip `/t/<slug>` so the tenant router sees the paths it was built for
@@ -391,16 +455,22 @@ async fn forward(state: &AppState, slug: &str, req: axum::extract::Request) -> R
     // extensions instead of replacing them: the outer `/t/{slug}/{*rest}`
     // match would leak two parameters into every `Path<>` extraction inside
     // the tenant router, breaking each one that expects a single value. The
-    // extensions are therefore rebuilt from scratch, keeping only the peer
-    // address the tenant's own handlers throttle with; axum re-inserts its
-    // own parameters when the tenant router matches.
+    // extensions are therefore rebuilt from scratch, keeping only what the
+    // tenant's own handlers genuinely need: the peer address it throttles with,
+    // and hyper's `OnUpgrade` for the WebSocket handshake — dropping that turns
+    // every tenant `/ws` into a 426 and leaves the demo without live updates.
+    // axum re-inserts its own parameters when the tenant router matches.
     let peer = parts
         .extensions
         .get::<axum::extract::ConnectInfo<std::net::SocketAddr>>()
         .cloned();
+    let upgrade = parts.extensions.remove::<hyper::upgrade::OnUpgrade>();
     let mut fresh = axum::http::Extensions::new();
     if let Some(p) = peer {
         fresh.insert(p);
+    }
+    if let Some(u) = upgrade {
+        fresh.insert(u);
     }
     parts.extensions = fresh;
 
@@ -451,6 +521,11 @@ pub async fn cleanup_once(state: &AppState) {
             .lock()
             .unwrap_or_else(|p| p.into_inner())
             .remove(&slug);
+        state
+            .tenant_order
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .retain(|s| s != &slug);
         if valid_slug(&slug) {
             if let Err(e) = drop_database(registry, &tenant_database_name(&slug)).await {
                 tracing::warn!(%slug, %e, "could not drop expired tenant database");

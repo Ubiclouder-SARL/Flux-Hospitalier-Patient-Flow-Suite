@@ -8,6 +8,7 @@ import { BrandMark } from '../components/BrandMark';
 import { DemoRequestForm } from '../components/DemoRequestForm';
 import { FeedbackModal } from '../components/FeedbackModal';
 import { TrustStrip } from '../components/TrustStrip';
+import { tenantSlug } from '../tenant';
 
 interface Props {
   onSignedIn: (user: CurrentUser, boot: Bootstrap) => void;
@@ -101,7 +102,7 @@ export function LoginPage({ onSignedIn }: Props) {
     <div className="login-wrap">
       <form className="login-card" onSubmit={submit}>
         <div className="login-head">
-          <BrandMark as="h1" size="lg" />
+          <BrandMark as="h1" size="lg" fallbackName={funnel?.hospital_name ?? undefined} />
           <select
             className="login-lang"
             value={i18n.language}
@@ -118,6 +119,10 @@ export function LoginPage({ onSignedIn }: Props) {
             ))}
           </select>
         </div>
+
+        {tenantSlug && (
+          <p className="demo-warning">{t('funnel.demoWarning')}</p>
+        )}
 
         {funnel?.demo_requests && (
           <div className="login-modes" role="tablist" aria-label={t('funnel.modesLabel')}>
@@ -207,6 +212,7 @@ export function LoginPage({ onSignedIn }: Props) {
         open={feedbackOpen}
         onClose={() => setFeedbackOpen(false)}
         source="login"
+        hospitalName={tenantSlug ? (funnel?.hospital_name ?? null) : undefined}
       />
     </div>
   );

@@ -176,7 +176,7 @@ export function Shell({
         <BrandMark as="strong" size="sm" fallbackTagline={boot.hospital?.name} />
       </div>
 
-      <TopBar user={user} onSignOut={signOut} />
+      <TopBar user={user} onSignOut={signOut} hospitalName={boot.hospital?.name} />
 
       {/* The scrim is the other half of the drawer: it is what tells the
           finger that tapping outside dismisses, and it stops a stray tap

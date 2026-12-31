@@ -4,13 +4,16 @@ import type { CurrentUser } from '../types';
 import { LANGUAGES, LANGUAGE_LABELS, rememberLanguage } from '../i18n';
 import { api } from '../api';
 import { FeedbackModal } from './FeedbackModal';
+import { tenantSlug } from '../tenant';
 
 interface Props {
   user: CurrentUser;
   onSignOut: () => void;
+  /** The hospital's registered name, so feedback inside a demo carries it. */
+  hospitalName?: string | null;
 }
 
-export function TopBar({ user, onSignOut }: Props) {
+export function TopBar({ user, onSignOut, hospitalName }: Props) {
   const { t, i18n } = useTranslation();
   // Feedback is offered while the installation still collects it; the server
   // refuses the submit in production mode, so the button hides itself rather
@@ -36,6 +39,12 @@ export function TopBar({ user, onSignOut }: Props) {
           name twice on one screen is noise, and the page's own heading is
           already one line below. */}
       <span className="spacer" />
+
+      {tenantSlug && (
+        <span className="chip demo-chip" title={t('funnel.demoWarning')}>
+          {t('funnel.demoBadge')}
+        </span>
+      )}
 
       {feedbackOn && (
         <button
@@ -74,6 +83,7 @@ export function TopBar({ user, onSignOut }: Props) {
         open={feedbackOpen}
         onClose={() => setFeedbackOpen(false)}
         source="app"
+        hospitalName={tenantSlug ? hospitalName : undefined}
       />
     </header>
   );

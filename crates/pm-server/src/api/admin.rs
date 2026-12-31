@@ -690,7 +690,7 @@ async fn list_users(
         "SELECT id, username, display_name, role, locale, unit_scope, is_active, export_allowed, last_login_at
            FROM users WHERE ($1 OR username NOT LIKE 'demo-%') ORDER BY display_name",
     )
-    .bind(state.production)
+    .bind(state.in_production())
     .fetch_all(&state.pool)
     .await?;
 
@@ -750,7 +750,7 @@ async fn create_user(
     let username = body.username.trim().to_lowercase();
     ApiError::ensure(!username.is_empty(), ApiError::BadRequest, "the username is required")?;
     ApiError::ensure(
-        !(state.production && username.starts_with("demo-")),
+        !(state.in_production() && username.starts_with("demo-")),
         ApiError::BadRequest,
         "`demo-` accounts are refused in production mode",
     )?;

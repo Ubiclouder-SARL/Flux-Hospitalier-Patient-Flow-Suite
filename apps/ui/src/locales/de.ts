@@ -25,10 +25,11 @@ const de: Messages = {
       demoLink: 'Demo öffnen',
       emailSent: 'Die Zugangsdaten wurden gerade an {{email}} gesendet.',
       emailFailed:
-        'Die Demo ist bereit, aber die E-Mail konnte nicht gesendet werden — kontaktieren Sie uns, wir senden die Zugangsdaten erneut.',
+        'Die Demo ist bereit, aber die E-Mail konnte nicht gesendet werden — kontaktieren Sie uns: unser Team sendet Ihnen die Zugangsdaten.',
       expires: 'Läuft ab am {{date}}.',
       demoWarning:
         'Dies ist eine Demonstration: fiktive Daten, keine Produktion. Geben Sie keine echten Patientendaten ein.',
+      demoBadge: 'Gehostete Demo',
       feedbackButton: 'Kommentar / Idee',
       feedbackTitle: 'Ihr Feedback zu Flux Hospitalier',
       feedbackIntro:

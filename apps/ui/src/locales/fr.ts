@@ -28,10 +28,11 @@ const fr = {
       demoLink: 'Ouvrir la démo',
       emailSent: 'Les identifiants viennent d’être envoyés à {{email}}.',
       emailFailed:
-        'La démo est prête mais l’email n’a pas pu être envoyé — contactez-nous et nous vous renvoyons les identifiants.',
+        'La démo est prête mais l’email n’a pas pu être envoyé — contactez-nous : l’équipe vous renverra les identifiants.',
       expires: 'Expire le {{date}}.',
       demoWarning:
         'Ceci est une démonstration : des données fictives, pas la production. N’y saisissez aucune donnée réelle de patients.',
+      demoBadge: 'Démonstration hébergée',
       feedbackButton: 'Commentaire / idée',
       feedbackTitle: 'Votre avis sur Flux Hospitalier',
       feedbackIntro:

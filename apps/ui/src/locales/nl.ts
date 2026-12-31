@@ -25,10 +25,11 @@ const nl: Messages = {
       demoLink: 'Open de demo',
       emailSent: 'De inloggegevens zijn zojuist verzonden naar {{email}}.',
       emailFailed:
-        'De demo is klaar maar de e-mail kon niet verzonden worden — contacteer ons en we sturen de inloggegevens opnieuw.',
+        'De demo is klaar maar de e-mail kon niet verzonden worden — contacteer ons: het team stuurt u de inloggegevens.',
       expires: 'Verloopt op {{date}}.',
       demoWarning:
         'Dit is een demonstratie: fictieve gegevens, geen productie. Voer er geen echte patiëntgegevens in.',
+      demoBadge: 'Gehoste demo',
       feedbackButton: 'Commentaar / idee',
       feedbackTitle: 'Uw feedback over Flux Hospitalier',
       feedbackIntro:

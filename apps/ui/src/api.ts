@@ -134,6 +134,8 @@ export interface FunnelStatus {
   demo_requests: boolean;
   feedback: boolean;
   production: boolean;
+  /** The hospital's registered name; on a hosted demo, the prospect's own. */
+  hospital_name?: string | null;
 }
 
 /** The answer to a successful demo request. */

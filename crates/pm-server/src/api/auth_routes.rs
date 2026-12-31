@@ -119,7 +119,7 @@ async fn login(
     // the lookup with the same generic answer as a bad password: the demo
     // accounts were deleted at promotion, and an old client or a stray request
     // must not be able to make them look present again.
-    if state.production && username.starts_with("demo-") {
+    if state.in_production() && username.starts_with("demo-") {
         auth::dummy_verify(&req.password);
         state.login_throttle.record_failure(ip, throttle_window);
         crate::audit::record(
@@ -315,7 +315,7 @@ async fn login(
         &state.cookie_path,
         &raw,
         state.config.session_ttl_hours.max(1) * 3600,
-        state.serving_tls,
+        cookie_secure(&state),
     );
 
     let csrf = auth::csrf_token(&raw);
@@ -359,7 +359,7 @@ async fn logout(
             auth::clear_session_cookie_named(
                 &state.cookie_name,
                 &state.cookie_path,
-                state.serving_tls,
+                cookie_secure(&state),
             ),
         )],
         Json(serde_json::json!({ "ok": true })),
@@ -431,6 +431,19 @@ async fn ws_ticket(
         ticket,
         expires_in: ttl,
     }))
+}
+
+/// Whether session cookies should carry the `Secure` flag. True when TLS is
+/// served directly, and also when TLS ends at a proxy in front of a plain-HTTP
+/// process (`serve --http`, Coolify): the browser is on HTTPS there, and a
+/// cookie without `Secure` would be accepted over an accidental http path.
+fn cookie_secure(state: &AppState) -> bool {
+    state.serving_tls
+        || state
+            .config
+            .public_url
+            .as_deref()
+            .is_some_and(|u| u.trim().to_ascii_lowercase().starts_with("https://"))
 }
 
 #[derive(sqlx::FromRow)]

@@ -108,7 +108,7 @@ async fn get_demo_accounts_public(
     //    are generated per hospital and never advertised on its login page);
     //  - the caller is on loopback, i.e. the local demo run only.
     // Production answers false unconditionally.
-    let enabled = !state.production
+    let enabled = !state.in_production()
         && state.tenant_slug.is_none()
         && peer.ip().is_loopback()
         && crate::seed::demo_accounts_enabled(&state.pool)

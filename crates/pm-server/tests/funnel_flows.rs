@@ -1,0 +1,887 @@
+//! Integration tests for the hosted-demo funnel, tenant routing/isolation,
+//! feedback, admin exports, and the one-way production gate.
+//!
+//! Same contract as `user_flows.rs`: real binary, real HTTP, real Postgres,
+//! skipped (pass with a printed notice) unless `PM_TEST_DATABASE_URL` points at
+//! a database the harness may own. Two scenarios run on separate databases:
+//! the funnel scenario on `PM_TEST_DATABASE_URL` itself, and the production
+//! gate on a sibling database named `<db>_prod` that is dropped and recreated
+//! per run (the marker is irreversible, so the gate needs a fresh database).
+
+use std::io::{Read, Write};
+use std::net::TcpStream;
+use std::process::{Child, Command};
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
+
+use serde_json::{json, Value};
+use sqlx::postgres::PgPoolOptions;
+use sqlx::PgPool;
+use uuid::Uuid;
+
+// ---------------------------------------------------------------------------
+// Harness
+// ---------------------------------------------------------------------------
+
+/// Both scenarios touch shared Postgres state: the production promote drops
+/// every `demo_*` database in the cluster, including a tenant the funnel
+/// scenario may just have provisioned. Serialise them within this test binary.
+static SERIAL: Mutex<()> = Mutex::new(());
+
+struct Server {
+    base: String,
+    port: u16,
+    child: Child,
+}
+
+fn test_database_url() -> String {
+    std::env::var("PM_TEST_DATABASE_URL")
+        .unwrap_or_else(|_| "postgres://pm:pm-dev@localhost:5433/fluxhospitalier_test".into())
+}
+
+fn db_configured_or_skip(test: &str) -> bool {
+    if std::env::var("PM_TEST_DATABASE_URL").is_ok() {
+        return true;
+    }
+    eprintln!(
+        "skipping {test}: set PM_TEST_DATABASE_URL to a Postgres the harness \
+         may own (e.g. postgres://pm:pm-dev@localhost:5433/fluxhospitalier_test)."
+    );
+    false
+}
+
+fn dbname_of(url: &str) -> String {
+    url.rsplit('/')
+        .next()
+        .and_then(|s| s.split('?').next())
+        .unwrap_or_default()
+        .to_owned()
+}
+
+fn database_url_for(url: &str, dbname: &str) -> String {
+    let at = url.rfind('/').expect("malformed database url");
+    let query = match url.find('?') {
+        Some(q) if q > at => &url[q..],
+        _ => "",
+    };
+    format!("{}/{}{}", &url[..at], dbname, query)
+}
+
+fn maintenance_url(url: &str) -> String {
+    database_url_for(url, "postgres")
+}
+
+async fn maintenance_drop(url: &str, dbname: &str) -> Result<(), String> {
+    use sqlx::Connection as _;
+    if dbname.is_empty()
+        || !dbname
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-') {
+        return Err(format!("refusing database name `{dbname}`"));
+    }
+    let mut conn = sqlx::postgres::PgConnection::connect(&maintenance_url(url))
+        .await
+        .map_err(|e| format!("cannot reach the maintenance database: {e}"))?;
+    let _ = sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+        "DROP DATABASE IF EXISTS \"{dbname}\" WITH (FORCE)"
+    )))
+    .execute(&mut conn)
+    .await;
+    Ok(())
+}
+
+async fn maintenance_drop_and_create(url: &str, dbname: &str) -> Result<(), String> {
+    use sqlx::Connection as _;
+    if dbname.is_empty()
+        || !dbname
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-') {
+        return Err(format!("refusing database name `{dbname}`"));
+    }
+    let mut conn = sqlx::postgres::PgConnection::connect(&maintenance_url(url))
+        .await
+        .map_err(|e| format!("cannot reach the maintenance database: {e}"))?;
+    let _ = sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+        "DROP DATABASE IF EXISTS \"{dbname}\" WITH (FORCE)"
+    )))
+    .execute(&mut conn)
+    .await;
+    sqlx::raw_sql(sqlx::AssertSqlSafe(format!("CREATE DATABASE \"{dbname}\"")))
+        .execute(&mut conn)
+        .await
+        .map_err(|e| format!("CREATE DATABASE failed: {e}"))?;
+    Ok(())
+}
+
+async fn ensure_database_exists(url: &str) -> Result<(), String> {
+    use sqlx::Connection as _;
+    let dbname = dbname_of(url);
+    if dbname.is_empty()
+        || !dbname
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-') {
+        return Err(format!("refusing database name `{dbname}`"));
+    }
+    let mut conn = sqlx::postgres::PgConnection::connect(&maintenance_url(url))
+        .await
+        .map_err(|e| format!("cannot reach the maintenance database: {e}"))?;
+    let _ = sqlx::raw_sql(sqlx::AssertSqlSafe(format!("CREATE DATABASE \"{dbname}\"")))
+        .execute(&mut conn)
+        .await;
+    sqlx::postgres::PgConnection::connect(url)
+        .await
+        .map_err(|e| format!("database `{dbname}` unreachable: {e}"))?;
+    Ok(())
+}
+
+fn run_seed(url: &str, demo: bool, force: bool) -> Result<(), String> {
+    let exe = env!("CARGO_BIN_EXE_flux-hospitalier");
+    let mut cmd = Command::new(exe);
+    cmd.args(["--database-url", url, "seed"]);
+    if demo {
+        cmd.arg("--demo");
+    }
+    if force {
+        cmd.arg("--force");
+    }
+    let out = cmd.output().map_err(|e| format!("could not run seed: {e}"))?;
+    if !out.status.success() {
+        return Err(format!(
+            "seed failed: {}",
+            String::from_utf8_lossy(&out.stderr)
+        ));
+    }
+    Ok(())
+}
+
+fn run_promote(url: &str, production: bool, admin_env: Option<(&str, &str)>) -> std::process::Output {
+    let exe = env!("CARGO_BIN_EXE_flux-hospitalier");
+    let mut cmd = Command::new(exe);
+    cmd.args(["--database-url", url, "promote"]);
+    if production {
+        cmd.arg("--production");
+    }
+    if let Some((u, p)) = admin_env {
+        cmd.env("PM_ADMIN_USERNAME", u);
+        cmd.env("PM_ADMIN_PASSWORD", p);
+    }
+    cmd.output().expect("could not run promote")
+}
+
+fn wait_for_health(base: &str, log_path: &std::path::Path) -> Result<(), String> {
+    let agent = ureq::AgentBuilder::new()
+        .timeout_read(Duration::from_secs(2))
+        .build();
+    let deadline = Instant::now() + Duration::from_secs(90);
+    while Instant::now() < deadline {
+        if agent.get(&format!("{base}/health")).call().is_ok() {
+            return Ok(());
+        }
+        std::thread::sleep(Duration::from_millis(250));
+    }
+    let mut log = String::new();
+    if let Ok(mut f) = std::fs::File::open(log_path) {
+        let _ = f.read_to_string(&mut log);
+    }
+    Err(format!("server never answered /health within 90s. Log:\n{log}"))
+}
+
+impl Server {
+    /// Kill and reap the test server so no stray process or tenant pool lives on.
+    fn stop(mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+async fn spawn_server(url: &str) -> Server {
+    let exe = env!("CARGO_BIN_EXE_flux-hospitalier");
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("free port");
+    let port = listener.local_addr().expect("local addr").port();
+    drop(listener);
+
+    let tag = format!("pm-funnelflows-{port}-{}", std::process::id());
+    let data_dir = std::env::temp_dir().join(&tag);
+    std::fs::create_dir_all(&data_dir).expect("data dir");
+    let log_path = std::env::temp_dir().join(format!("{tag}.log"));
+    let log_file = std::fs::File::create(&log_path).expect("log file");
+    let err_file = log_file.try_clone().expect("log clone");
+
+    let child = Command::new(exe)
+        .arg("--database-url")
+        .arg(url)
+        .arg("--bind")
+        .arg(format!("127.0.0.1:{port}"))
+        .args(["serve", "--http"])
+        .env("PM_DATA_DIR", &data_dir)
+        .stdout(std::process::Stdio::from(log_file))
+        .stderr(std::process::Stdio::from(err_file))
+        .spawn()
+        .expect("spawn server");
+
+    let base = format!("http://127.0.0.1:{port}");
+    wait_for_health(&base, &log_path)
+        .unwrap_or_else(|e| panic!("funnel harness could not start: {e}"));
+    Server { base, port, child }
+}
+
+// ---------------------------------------------------------------------------
+// Tiny HTTP client
+// ---------------------------------------------------------------------------
+
+struct Resp {
+    status: u16,
+    body: Value,
+    raw: String,
+    content_type: String,
+    set_cookie: Vec<String>,
+}
+
+#[derive(Clone)]
+struct Api {
+    agent: ureq::Agent,
+    base: String,
+    token: Option<String>,
+    extra: Vec<(String, String)>,
+}
+
+impl Api {
+    fn anonymous(base: &str) -> Self {
+        Self {
+            agent: ureq::AgentBuilder::new()
+                .timeout_read(Duration::from_secs(120))
+                .timeout_write(Duration::from_secs(10))
+                .build(),
+            base: base.to_owned(),
+            token: None,
+            extra: Vec::new(),
+        }
+    }
+
+    fn with_token(&self, token: &str) -> Self {
+        let mut s = self.clone();
+        s.token = Some(token.to_owned());
+        s
+    }
+
+    fn with_header(&self, name: &str, value: &str) -> Self {
+        let mut s = self.clone();
+        s.extra.push((name.to_owned(), value.to_owned()));
+        s
+    }
+
+    fn request(&self, method: &str, path: &str, body: Option<Value>) -> Resp {
+        let url = format!("{}{}", self.base, path);
+        let mut req = self.agent.request(method, &url);
+        if let Some(t) = &self.token {
+            req = req.set("authorization", &format!("Bearer {t}"));
+        }
+        for (k, v) in &self.extra {
+            req = req.set(k, v);
+        }
+        let sent = match body {
+            Some(v) => req
+                .set("content-type", "application/json")
+                .send_string(&v.to_string()),
+            None => req.send_string(""),
+        };
+        let (status, resp) = match sent {
+            Ok(resp) => (resp.status() as u16, resp),
+            Err(ureq::Error::Status(code, resp)) => (code as u16, resp),
+            Err(other) => panic!("HTTP {method} {url} failed: {other}"),
+        };
+        let content_type = resp.header("content-type").unwrap_or("").to_owned();
+        let set_cookie = resp
+            .all("set-cookie")
+            .into_iter()
+            .map(str::to_owned)
+            .collect();
+        let mut raw = String::new();
+        let _ = resp.into_reader().read_to_string(&mut raw);
+        let body = serde_json::from_str(&raw).unwrap_or(Value::Null);
+        Resp {
+            status,
+            body,
+            raw,
+            content_type,
+            set_cookie,
+        }
+    }
+
+    fn get(&self, path: &str) -> Resp {
+        self.request("GET", path, None)
+    }
+    fn post(&self, path: &str, body: Value) -> Resp {
+        self.request("POST", path, Some(body))
+    }
+    fn post_empty(&self, path: &str) -> Resp {
+        self.request("POST", path, None)
+    }
+    fn put(&self, path: &str, body: Value) -> Resp {
+        self.request("PUT", path, Some(body))
+    }
+
+    fn login(&self, username: &str, password: &str) -> Api {
+        let r = self.post(
+            "/api/auth/login",
+            json!({ "username": username, "password": password }),
+        );
+        assert_eq!(r.status, 200, "login({username}) failed: {}", r.raw);
+        let token = r.body["token"]
+            .as_str()
+            .expect("login response carries a token")
+            .to_owned();
+        self.with_token(&token)
+    }
+}
+
+async fn pool_for(url: &str) -> PgPool {
+    PgPoolOptions::new()
+        .max_connections(2)
+        .acquire_timeout(Duration::from_secs(10))
+        .connect(url)
+        .await
+        .expect("database unreachable")
+}
+
+fn ws_handshake_status(port: u16, path: &str, extra_headers: &[(String, String)]) -> u16 {
+    let mut s = TcpStream::connect(("127.0.0.1", port)).expect("server is up");
+    s.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+    let mut req = format!(
+        "GET {path} HTTP/1.1\r\nHost: 127.0.0.1\r\nUpgrade: websocket\r\n\
+         Connection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\
+         Sec-WebSocket-Version: 13\r\n"
+    );
+    for (k, v) in extra_headers {
+        req.push_str(&format!("{k}: {v}\r\n"));
+    }
+    req.push_str("\r\n");
+    s.write_all(req.as_bytes()).unwrap();
+    let mut buf = [0u8; 256];
+    let n = s.read(&mut buf).expect("handshake response");
+    let line = String::from_utf8_lossy(&buf[..n]).to_owned();
+    let status_word = line.split_whitespace().nth(1).unwrap_or_default();
+    status_word.parse().unwrap_or(0)
+}
+
+// ---------------------------------------------------------------------------
+// Scenario: demo request → tenant → isolation → feedback → admin → CSV → WS
+// ---------------------------------------------------------------------------
+
+#[tokio::test]
+async fn funnel_provisions_a_tenant_and_keeps_hospitals_isolated() {
+    if !db_configured_or_skip("funnel_provisions_a_tenant_and_keeps_hospitals_isolated") {
+        return;
+    }
+    let _guard = SERIAL.lock().unwrap_or_else(|p| p.into_inner());
+    let url = test_database_url();
+    ensure_database_exists(&url)
+        .await
+        .expect("test database");
+    run_seed(&url, true, true).expect("seed --demo --force");
+    let srv = spawn_server(&url).await;
+    let base = srv.base.clone();
+    let port = srv.port;
+
+    let anon = Api::anonymous(&base);
+    let status = anon.get("/api/funnel-status");
+    assert_eq!(status.status, 200, "{}", status.raw);
+    assert_eq!(status.body["demo_requests"], true);
+    assert_eq!(status.body["feedback"], true);
+    assert_eq!(status.body["production"], false);
+    assert!(
+        status.body["hospital_name"].is_string(),
+        "funnel-status exposes the hospital name: {}",
+        status.raw
+    );
+
+    // Validation: free-mail and malformed addresses are refused before any
+    // prospect row or tenant database exists.
+    let free = anon.post(
+        "/api/demo-request",
+        json!({ "hospital_name": "Clinique Test", "email": "person@gmail.com" }),
+    );
+    assert_eq!(free.status, 400, "{}", free.raw);
+    assert!(
+        free.raw.contains("professional email"),
+        "free-mail refusal message: {}",
+        free.raw
+    );
+    let bad = anon.post(
+        "/api/demo-request",
+        json!({ "hospital_name": "Clinique Test", "email": "not-an-email@x" }),
+    );
+    assert_eq!(bad.status, 400, "{}", bad.raw);
+
+    // A valid request, with a unique hospital name so a leftover tenant database
+    // from an earlier run cannot collide with this one.
+    let suffix = Uuid::now_v7().simple().to_string()[..8].to_owned();
+    let hospital = format!("Clinique Funnel Test {suffix}");
+    let email = format!("direction@clinique-funnel-{suffix}.lu");
+    let r = anon.post(
+        "/api/demo-request",
+        json!({ "hospital_name": hospital, "email": email, "locale": "fr" }),
+    );
+    assert_eq!(r.status, 200, "demo request failed: {}", r.raw);
+    let slug = r.body["slug"].as_str().expect("slug").to_owned();
+    assert!(
+        slug.starts_with("clinique-funnel-test"),
+        "unexpected slug {slug}"
+    );
+    let demo_url = r.body["demo_url"].as_str().expect("demo_url").to_owned();
+    assert!(demo_url.ends_with(&format!("/t/{slug}/")), "{demo_url}");
+    assert_eq!(r.body["email_sent"], false);
+    assert!(r.body["expires_at"].is_string());
+
+    let main_pool = pool_for(&url).await;
+    let prospect: (String, Option<String>, Option<String>) = sqlx::query_as(
+        "SELECT status, email_error, notify_error FROM prospects WHERE slug = $1",
+    )
+    .bind(&slug)
+    .fetch_one(&main_pool)
+    .await
+    .expect("prospect row persisted");
+    assert_eq!(prospect.0, "provisioned");
+    assert!(
+        prospect.1.as_deref().unwrap_or("").contains("SMTP is not configured"),
+        "email_error records missing SMTP: {:?}",
+        prospect.1
+    );
+    assert!(
+        prospect.2.as_deref().unwrap_or("").contains("SMTP is not configured"),
+        "notify_error records missing SMTP: {:?}",
+        prospect.2
+    );
+
+    let tenant_db = format!("demo_{slug}");
+    let db_count: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM pg_database WHERE datname = $1",
+    )
+    .bind(&tenant_db)
+    .fetch_one(&main_pool)
+    .await
+    .unwrap();
+    assert_eq!(db_count, 1, "tenant database {tenant_db} was created");
+
+    // The generated passwords are not stored server-side, so the test cannot
+    // know them. It copies the known main-demo viewer hash onto the tenant's
+    // viewer account purely as a fixture, then logs in through the real tenant
+    // HTTP surface — routing, cookie scope and isolation are what is asserted.
+    let viewer_hash: String =
+        sqlx::query_scalar("SELECT password_hash FROM users WHERE username = 'demo-viewer'")
+            .fetch_one(&main_pool)
+            .await
+            .unwrap();
+    let tenant_url = database_url_for(&url, &tenant_db);
+    let tenant_pool = pool_for(&tenant_url).await;
+    let viewer_username = format!("{slug}-viewer");
+    let updated = sqlx::query("UPDATE users SET password_hash = $1 WHERE username = $2")
+        .bind(&viewer_hash)
+        .bind(&viewer_username)
+        .execute(&tenant_pool)
+        .await
+        .unwrap();
+    assert_eq!(updated.rows_affected(), 1, "tenant viewer account exists");
+
+    let login_path = format!("/t/{slug}/api/auth/login");
+    let tresp = anon.post(
+        &login_path,
+        json!({ "username": viewer_username, "password": "viewer-libre-2026" }),
+    );
+    assert_eq!(tresp.status, 200, "tenant login failed: {}", tresp.raw);
+    let tenant_token = tresp.body["token"].as_str().expect("tenant token").to_owned();
+    let tenant_csrf = tresp.body["csrf_token"].as_str().expect("csrf").to_owned();
+    let cookie_line = tresp
+        .set_cookie
+        .iter()
+        .find(|c| c.starts_with(&format!("pm_session_{slug}=")))
+        .expect("tenant cookie named after the slug");
+    assert!(
+        cookie_line.contains(&format!("Path=/t/{slug}/")),
+        "tenant cookie is path-scoped: {cookie_line}"
+    );
+    assert!(cookie_line.contains("HttpOnly"), "{cookie_line}");
+    let cookie_header = cookie_line.split(';').next().unwrap().to_owned();
+
+    let tenant_api = anon.with_token(&tenant_token);
+    let me = tenant_api.get(&format!("/t/{slug}/api/auth/me"));
+    assert_eq!(me.status, 200, "{}", me.raw);
+    assert_eq!(me.body["username"], viewer_username);
+
+    // The tenant session is in the tenant database only: presenting its token
+    // to the main instance must not authenticate.
+    let main_me = anon.with_token(&tenant_token).get("/api/auth/me");
+    assert_eq!(main_me.status, 401, "tenant token leaked onto main: {}", main_me.raw);
+
+    // A main-instance demo account cannot log into a tenant, even with its
+    // public password.
+    let cross = anon.post(
+        &login_path,
+        json!({ "username": "demo-viewer", "password": "viewer-libre-2026" }),
+    );
+    assert_eq!(cross.status, 401, "{}", cross.raw);
+
+    let tstatus = tenant_api.get(&format!("/t/{slug}/api/funnel-status"));
+    assert_eq!(tstatus.status, 200, "{}", tstatus.raw);
+    assert_eq!(tstatus.body["demo_requests"], false);
+    assert_eq!(tstatus.body["feedback"], true);
+    assert_eq!(tstatus.body["production"], false);
+    assert_eq!(tstatus.body["hospital_name"], hospital);
+
+    // A tenant is already a demo: requesting another demo and reading the
+    // registry are absent from its router.
+    let tdemo = tenant_api.post(
+        &format!("/t/{slug}/api/demo-request"),
+        json!({ "hospital_name": hospital, "email": email }),
+    );
+    assert_eq!(tdemo.status, 404, "{}", tdemo.raw);
+    let tprospects = tenant_api.get(&format!("/t/{slug}/api/admin/prospects"));
+    assert_eq!(tprospects.status, 404, "{}", tprospects.raw);
+
+    // Feedback inside the signed-in tenant app posts `source: "app"`, but the
+    // registry must record it as a demo message tagged with the tenant slug.
+    // Messages carry this run's suffix so rows left by earlier runs cannot be
+    // mistaken for the ones this test just posted.
+    let tenant_message = format!("Tenant feedback test message {suffix}");
+    let tfeedback = tenant_api.post(
+        &format!("/t/{slug}/api/feedback"),
+        json!({
+            "category": "comment",
+            "message": tenant_message,
+            "hospital_name": hospital,
+            "email": email,
+            "source": "app"
+        }),
+    );
+    assert_eq!(tfeedback.status, 200, "{}", tfeedback.raw);
+    let fb: (String, Option<String>, Option<String>) = sqlx::query_as(
+        "SELECT source, tenant_slug, hospital_name FROM feedback WHERE message = $1",
+    )
+    .bind(&tenant_message)
+    .fetch_one(&main_pool)
+    .await
+    .unwrap();
+    assert_eq!(fb.0, "demo");
+    assert_eq!(fb.1.as_deref(), Some(slug.as_str()));
+    assert_eq!(fb.2.as_deref(), Some(hospital.as_str()));
+
+    // WebSocket: a fresh ticket + tenant cookie upgrades on the tenant path.
+    let ticket = tenant_api
+        .with_header("x-csrf-token", &tenant_csrf)
+        .post_empty(&format!("/t/{slug}/api/auth/ws-ticket"));
+    assert_eq!(ticket.status, 200, "ws ticket failed: {}", ticket.raw);
+    let ticket_str = ticket.body["ticket"].as_str().expect("ticket").to_owned();
+    let ws_status = ws_handshake_status(
+        port,
+        &format!("/t/{slug}/ws?ticket={ticket_str}"),
+        &[("Cookie".to_owned(), cookie_header.clone())],
+    );
+    assert_eq!(ws_status, 101, "tenant WebSocket did not upgrade");
+
+    // Feedback from the main login screen keeps its own source and no tenant.
+    let main_message = format!("Main feedback test message {suffix}");
+    let mfeedback = anon.post(
+        "/api/feedback",
+        json!({
+            "category": "improvement",
+            "message": main_message,
+            "source": "login"
+        }),
+    );
+    assert_eq!(mfeedback.status, 200, "{}", mfeedback.raw);
+    let mfb: (String, Option<String>) = sqlx::query_as(
+        "SELECT source, tenant_slug FROM feedback WHERE message = $1",
+    )
+    .bind(&main_message)
+    .fetch_one(&main_pool)
+    .await
+    .unwrap();
+    assert_eq!(mfb.0, "login");
+    assert_eq!(mfb.1, None);
+
+    // Admin registry: anonymous refused, admin lists/updates/exports both tables.
+    let anon_prospects = anon.get("/api/admin/prospects");
+    assert_eq!(anon_prospects.status, 401, "{}", anon_prospects.raw);
+    let admin = anon.login("demo-admin", "admin-libre-2026");
+
+    let prospects = admin.get("/api/admin/prospects");
+    assert_eq!(prospects.status, 200, "{}", prospects.raw);
+    let list = prospects.body.as_array().expect("prospects array");
+    let row = list
+        .iter()
+        .find(|p| p["slug"].as_str() == Some(slug.as_str()))
+        .unwrap_or_else(|| panic!("prospect {slug} missing from registry"));
+    let pid = row["id"].as_str().expect("prospect id");
+    let pupdate = admin.put(
+        &format!("/api/admin/prospects/{pid}/status"),
+        json!({ "status": "qualified", "notes": "funnel integration test" }),
+    );
+    assert_eq!(pupdate.status, 200, "{}", pupdate.raw);
+
+    let pexport = admin.get("/api/admin/prospects/export");
+    assert_eq!(pexport.status, 200, "{}", pexport.raw);
+    assert!(pexport.content_type.starts_with("text/csv"), "{}", pexport.content_type);
+    assert!(pexport.raw.contains("hospital_name,email,slug"));
+    assert!(pexport.raw.contains(&hospital));
+    assert!(pexport.raw.contains(&slug));
+    assert!(
+        !pexport.raw.contains("viewer-libre-2026"),
+        "export must not carry credentials"
+    );
+
+    let feedback = admin.get("/api/admin/feedback");
+    assert_eq!(feedback.status, 200, "{}", feedback.raw);
+    let flist = feedback.body.as_array().expect("feedback array");
+    let trow = flist
+        .iter()
+        .find(|f| f["message"].as_str() == Some(tenant_message.as_str()))
+        .expect("tenant feedback in registry");
+    assert_eq!(trow["source"], "demo");
+    assert_eq!(trow["tenant_slug"], slug);
+    let fid = trow["id"].as_str().expect("feedback id");
+    let fupdate = admin.put(
+        &format!("/api/admin/feedback/{fid}/status"),
+        json!({ "status": "reviewed", "note": "checked" }),
+    );
+    assert_eq!(fupdate.status, 200, "{}", fupdate.raw);
+
+    let fexport = admin.get("/api/admin/feedback/export");
+    assert_eq!(fexport.status, 200, "{}", fexport.raw);
+    assert!(fexport.content_type.starts_with("text/csv"));
+    assert!(fexport.raw.contains("category,message,hospital_name"));
+    assert!(fexport.raw.contains(&tenant_message));
+    assert!(fexport.raw.contains(&main_message));
+    assert!(fexport.raw.contains(&slug));
+
+    // Expired/unknown tenant links land on a readable HTML page, not JSON.
+    let gone = anon.get(&format!("/t/no-such-tenant-{suffix}/"));
+    assert_eq!(gone.status, 404, "{}", gone.raw);
+    assert!(gone.content_type.starts_with("text/html"), "{}", gone.content_type);
+    assert!(gone.raw.contains("Démonstration"), "{}", gone.raw);
+
+    // Teardown: stop the server so its tenant pool closes, then drop the tenant
+    // database this run provisioned and delete the rows the run added. Earlier
+    // runs left a tenant database behind for every suffix; nothing accumulates.
+    srv.stop();
+    maintenance_drop(&url, &tenant_db)
+        .await
+        .expect("drop tenant test database");
+    sqlx::query("DELETE FROM prospects WHERE slug = $1")
+        .bind(&slug)
+        .execute(&main_pool)
+        .await
+        .unwrap();
+    sqlx::query("DELETE FROM feedback WHERE message = $1 OR message = $2")
+        .bind(&tenant_message)
+        .bind(&main_message)
+        .execute(&main_pool)
+        .await
+        .unwrap();
+}
+
+// ---------------------------------------------------------------------------
+// Scenario: the one-way production gate (CLI promote + live watcher)
+// ---------------------------------------------------------------------------
+
+#[tokio::test]
+async fn production_gate_switches_live_and_refuses_the_funnel() {
+    if !db_configured_or_skip("production_gate_switches_live_and_refuses_the_funnel") {
+        return;
+    }
+    let _guard = SERIAL.lock().unwrap_or_else(|p| p.into_inner());
+    let base_url = test_database_url();
+    let base_db = dbname_of(&base_url);
+    let prod_db = format!("{}_prod", base_db);
+
+    // `promote --production` drops every `demo_*` database in the Postgres
+    // cluster. That is right for a Coolify stack where one cluster serves one
+    // installation, but unsafe on a shared dev cluster that also hosts the live
+    // hospital database. Only run the gate on a cluster that holds nothing but
+    // the test databases.
+    {
+        use sqlx::Connection as _;
+        let mut conn = sqlx::postgres::PgConnection::connect(&maintenance_url(&base_url))
+            .await
+            .expect("maintenance connection");
+        let names: Vec<String> =
+            sqlx::query_scalar::<_, String>("SELECT datname FROM pg_database ORDER BY 1")
+                .fetch_all(&mut conn)
+                .await
+                .unwrap();
+        let allowed = ["postgres", "template0", "template1"];
+        let foreign: Vec<&String> = names
+            .iter()
+            .filter(|n| {
+                !allowed.contains(&n.as_str())
+                    && n.as_str() != base_db
+                    && n.as_str() != prod_db.as_str()
+            })
+            .collect();
+        if !foreign.is_empty() {
+            eprintln!(
+                "skipping production_gate_switches_live_and_refuses_the_funnel: \
+                 promote drops every demo_* database in the cluster, so this \
+                 scenario needs an isolated Postgres. Found other databases: {foreign:?}"
+            );
+            return;
+        }
+    }
+
+    let prod_url = database_url_for(&base_url, &prod_db);
+    maintenance_drop_and_create(&base_url, &prod_db)
+        .await
+        .expect("fresh production test database");
+
+    run_seed(&prod_url, true, true).expect("seed demo on production test database");
+    let srv = spawn_server(&prod_url).await;
+    let base = srv.base.clone();
+
+    let anon = Api::anonymous(&base);
+    let before = anon.get("/api/funnel-status");
+    assert_eq!(before.status, 200, "{}", before.raw);
+    assert_eq!(before.body["production"], false);
+    assert_eq!(before.body["demo_requests"], true);
+
+    // A demo account signs in before the switch.
+    let demo = anon.login("demo-admin", "admin-libre-2026");
+    let demo_me = demo.get("/api/auth/me");
+    assert_eq!(demo_me.status, 200, "{}", demo_me.raw);
+
+    // `promote` without `--production` must refuse and leave the marker unset.
+    let refused = run_promote(&prod_url, false, None);
+    assert!(
+        !refused.status.success(),
+        "promote without --production should fail"
+    );
+    let prod_pool = pool_for(&prod_url).await;
+    let marker_before: Option<String> =
+        sqlx::query_scalar("SELECT value::text FROM settings WHERE key = 'production_mode'")
+            .fetch_optional(&prod_pool)
+            .await
+            .unwrap_or(None);
+    assert!(
+        marker_before.is_none() || marker_before.as_deref() == Some("false"),
+        "marker set by a refused promote: {marker_before:?}"
+    );
+
+    // The confirmed promote runs as a separate process while the server is up.
+    let promoted = run_promote(
+        &prod_url,
+        true,
+        Some(("prod-admin-test", "prod-test-secret-2026")),
+    );
+    assert!(
+        promoted.status.success(),
+        "promote --production failed: {}",
+        String::from_utf8_lossy(&promoted.stderr)
+    );
+
+    // The watcher refreshes the marker every 5 seconds: the running server must
+    // flip without a restart.
+    let deadline = Instant::now() + Duration::from_secs(20);
+    let mut flipped = false;
+    while Instant::now() < deadline {
+        let r = anon.get("/api/funnel-status");
+        if r.status == 200 && r.body["production"] == true {
+            assert_eq!(r.body["demo_requests"], false);
+            assert_eq!(r.body["feedback"], false);
+            flipped = true;
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(400));
+    }
+    assert!(flipped, "production marker did not take effect live within 20s");
+
+    // Funnel endpoints are blocked once production is on.
+    let dr = anon.post(
+        "/api/demo-request",
+        json!({ "hospital_name": "Clinique Test", "email": "demo@clinique.lu" }),
+    );
+    assert_eq!(dr.status, 409, "{}", dr.raw);
+    assert!(dr.raw.contains("funnel_disabled"), "{}", dr.raw);
+    let fb = anon.post(
+        "/api/feedback",
+        json!({ "category": "comment", "message": "should be refused" }),
+    );
+    assert_eq!(fb.status, 409, "{}", fb.raw);
+    assert!(fb.raw.contains("funnel_disabled"), "{}", fb.raw);
+
+    // Demo accounts are refused; the real administrator created by promote works.
+    let dead_demo = anon.post(
+        "/api/auth/login",
+        json!({ "username": "demo-admin", "password": "admin-libre-2026" }),
+    );
+    assert_ne!(dead_demo.status, 200, "{}", dead_demo.raw);
+
+    let real = anon.login("prod-admin-test", "prod-test-secret-2026");
+    let real_me = real.get("/api/auth/me");
+    assert_eq!(real_me.status, 200, "{}", real_me.raw);
+    assert_eq!(real_me.body["username"], "prod-admin-test");
+    assert_eq!(real_me.body["role"], "admin");
+
+    // Even the admin cannot read prospects or feedback in production.
+    let admin_prospects = real.get("/api/admin/prospects");
+    assert_eq!(admin_prospects.status, 409, "{}", admin_prospects.raw);
+    assert!(admin_prospects.raw.contains("funnel_disabled"));
+    let admin_feedback = real.get("/api/admin/feedback");
+    assert_eq!(admin_feedback.status, 409, "{}", admin_feedback.raw);
+
+    // Hosted tenants are refused outright.
+    let tenant = anon.get("/t/any-hospital/");
+    assert_eq!(tenant.status, 403, "{}", tenant.raw);
+    assert!(tenant.raw.contains("production"), "{}", tenant.raw);
+
+    // Database state: marker set, demo data/users/prospects/feedback gone,
+    // no demo tenant databases left.
+    let marker: String =
+        sqlx::query_scalar("SELECT value::text FROM settings WHERE key = 'production_mode'")
+            .fetch_one(&prod_pool)
+            .await
+            .unwrap();
+    assert!(marker.contains("true"), "production marker: {marker}");
+    let demo_accounts: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM users WHERE username LIKE 'demo-%'")
+            .fetch_one(&prod_pool)
+            .await
+            .unwrap();
+    assert_eq!(demo_accounts, 0);
+    let real_admins: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM users WHERE is_active AND role = 'admin' AND username NOT LIKE 'demo-%'",
+    )
+    .fetch_one(&prod_pool)
+    .await
+    .unwrap();
+    assert!(real_admins >= 1);
+    let patients: i64 = sqlx::query_scalar("SELECT count(*) FROM patients")
+        .fetch_one(&prod_pool)
+        .await
+        .unwrap();
+    assert_eq!(patients, 0, "demo patients were wiped");
+    let prospects: i64 = sqlx::query_scalar("SELECT count(*) FROM prospects")
+        .fetch_one(&prod_pool)
+        .await
+        .unwrap();
+    assert_eq!(prospects, 0);
+    let feedback_rows: i64 = sqlx::query_scalar("SELECT count(*) FROM feedback")
+        .fetch_one(&prod_pool)
+        .await
+        .unwrap();
+    assert_eq!(feedback_rows, 0);
+    let tenant_dbs: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM pg_database WHERE datname LIKE 'demo\\_%'",
+    )
+    .fetch_one(&prod_pool)
+    .await
+    .unwrap();
+    assert_eq!(tenant_dbs, 0, "demo tenant databases were dropped");
+
+    // The switch is one-way: a second promote refuses.
+    let again = run_promote(
+        &prod_url,
+        true,
+        Some(("prod-admin-test", "prod-test-secret-2026")),
+    );
+    assert!(!again.status.success(), "second promote should refuse");
+
+    srv.stop();
+}

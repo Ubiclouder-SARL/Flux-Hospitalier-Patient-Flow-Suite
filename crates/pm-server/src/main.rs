@@ -478,7 +478,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 // discarded by the browser — nobody could log in at all.
                 use_tls,
             );
-            state.production = production;
+            state
+                .production
+                .store(production, std::sync::atomic::Ordering::Relaxed);
             if production {
                 eprintln!(
                     "  NOTE: production mode — demo accounts and the prospect funnel are disabled."
@@ -486,6 +488,17 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
             // Expired tenants and stale prospects are cleaned on a timer.
             tokio::spawn(tenant::cleanup_loop(state.clone()));
+            // The production marker is a database setting, and `promote
+            // --production` writes it from a separate process. Poll it so the
+            // running server enforces the gate as soon as it lands rather than
+            // waiting for a restart nobody remembers to do.
+            let gate = state.clone();
+            tokio::spawn(async move {
+                loop {
+                    tokio::time::sleep(std::time::Duration::from_secs(5)).await;
+                    gate.refresh_production().await;
+                }
+            });
             if let Some(material) = &tls_material {
                 state = state.with_ca_pem(&material.ca_cert_pem);
             }
