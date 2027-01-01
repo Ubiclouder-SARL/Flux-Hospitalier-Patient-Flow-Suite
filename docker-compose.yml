@@ -53,6 +53,14 @@ services:
       # Names the certificate must carry. Overridable in a .env file.
       # localhost, 127.0.0.1 and ::1 are always on the certificate.
       PM_HOSTS: "${PM_HOSTS:-UBIVICTUS 192.168.1.87 100.107.86.38}"
+      # Demo invitation mail relay, read from the gitignored .env file. Empty
+      # values are ignored by the server, so a checkout without SMTP still runs
+      # and reports "SMTP is not configured on this server".
+      SMTP_HOST: "${SMTP_HOST:-}"
+      SMTP_PORT: "${SMTP_PORT:-}"
+      SMTP_USER: "${SMTP_USER:-}"
+      SMTP_PASS: "${SMTP_PASS:-}"
+      LEAD_TO_EMAIL: "${LEAD_TO_EMAIL:-}"
     command:
       - /bin/sh
       - -c
