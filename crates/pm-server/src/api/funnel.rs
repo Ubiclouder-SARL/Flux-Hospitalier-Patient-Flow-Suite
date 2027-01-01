@@ -18,7 +18,7 @@
 use std::net::{IpAddr, SocketAddr};
 
 use axum::extract::{ConnectInfo, Path, State};
-use axum::http::{header, HeaderMap, StatusCode};
+use axum::http::{header, HeaderMap, StatusCode, Uri};
 use axum::routing::{get, post, put};
 use axum::{Json, Router};
 use chrono::{DateTime, Utc};
@@ -144,7 +144,23 @@ fn validate_message(raw: &str) -> Result<String, ApiError> {
 }
 
 /// The base URL emails and responses point at.
-fn base_url(state: &AppState, headers: &HeaderMap) -> String {
+/// The authority (host, optionally with port) the request was addressed to.
+///
+/// HTTP/1.1 clients spell it in `Host`; HTTP/2 clients (browsers and curl over
+/// TLS) send it as the `:authority` pseudo-header, which Hyper stores on the
+/// request URI instead of in `HeaderMap`. Reading only `Host` fell back to
+/// `localhost`, dropping the port on the dev stack and making the emailed demo
+/// link unreachable. A proxy's `X-Forwarded-Host` wins over both because that
+/// is the public origin the prospect actually reaches.
+fn request_authority<'a>(headers: &'a HeaderMap, uri: &'a Uri) -> Option<&'a str> {
+    headers
+        .get("x-forwarded-host")
+        .or_else(|| headers.get(header::HOST))
+        .and_then(|v| v.to_str().ok())
+        .or_else(|| uri.authority().map(|a| a.as_str()))
+}
+
+fn base_url(state: &AppState, headers: &HeaderMap, uri: &Uri) -> String {
     if let Some(url) = &state.config.public_url {
         return url.clone();
     }
@@ -166,11 +182,7 @@ fn base_url(state: &AppState, headers: &HeaderMap) -> String {
             }
         }
     };
-    let host = headers
-        .get("x-forwarded-host")
-        .or_else(|| headers.get(header::HOST))
-        .and_then(|v| v.to_str().ok())
-        .unwrap_or("localhost");
+    let host = request_authority(headers, uri).unwrap_or("localhost");
     format!("{scheme}://{host}")
 }
 
@@ -270,6 +282,7 @@ async fn demo_request(
     State(state): State<AppState>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
     headers: HeaderMap,
+    uri: Uri,
     Json(req): Json<DemoRequest>,
 ) -> ApiResult<Json<DemoRequestResponse>> {
     if state.in_production() {
@@ -314,7 +327,7 @@ async fn demo_request(
         .await
         .map_err(|e| ApiError::Internal(e.to_string()))?;
 
-    let base = base_url(&state, &headers);
+    let base = base_url(&state, &headers, &uri);
     let provisioned = match tenant::provision(&state, &slug, &hospital_name, &locale, &base).await
     {
         Ok(p) => p,
@@ -689,6 +702,7 @@ async fn resend_prospect_email(
     State(state): State<AppState>,
     user: AuthUser,
     headers: HeaderMap,
+    uri: Uri,
     Path(id): Path<Uuid>,
 ) -> ApiResult<Json<serde_json::Value>> {
     user.require(Role::Admin)?;
@@ -744,7 +758,7 @@ async fn resend_prospect_email(
         .await
         .map_err(ApiError::Internal)?;
 
-    let base = base_url(&state, &headers);
+    let base = base_url(&state, &headers, &uri);
     let demo = DemoEmail {
         hospital_name: prospect.hospital_name.clone(),
         prospect_email: prospect.email.clone(),
@@ -1058,5 +1072,29 @@ mod tests {
         );
         assert_eq!(account_label("viewer", None, "nl"), "Alleen lezen");
         assert_eq!(account_label("viewer", None, "pl"), "Tylko odczyt");
+    }
+
+    #[test]
+    fn request_authority_reads_host_forwarded_host_and_http2_authority() {
+        let mut headers = HeaderMap::new();
+        headers.insert(header::HOST, "localhost:8443".parse().unwrap());
+        let relative = Uri::from_static("/api/demo-request");
+        assert_eq!(request_authority(&headers, &relative), Some("localhost:8443"));
+
+        headers.insert("x-forwarded-host", "demo.example.com".parse().unwrap());
+        assert_eq!(
+            request_authority(&headers, &relative),
+            Some("demo.example.com"),
+            "the proxy's public origin wins over the upstream Host"
+        );
+
+        // HTTP/2 clients send :authority on the request URI and no Host header;
+        // this is what the dev browser did, and losing the port made the emailed
+        // link unreachable.
+        let h2 = Uri::from_static("https://localhost:8443/t/demo/");
+        assert_eq!(
+            request_authority(&HeaderMap::new(), &h2),
+            Some("localhost:8443")
+        );
     }
 }
