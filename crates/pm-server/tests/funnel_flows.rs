@@ -18,6 +18,9 @@ use std::time::{Duration, Instant};
 use serde_json::{json, Value};
 use sqlx::postgres::PgPoolOptions;
 use sqlx::PgPool;
+use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader as AsyncBufReader};
+use tokio::net::TcpStream as AsyncTcpStream;
+use tokio_rustls::TlsConnector;
 use uuid::Uuid;
 
 // ---------------------------------------------------------------------------
@@ -520,6 +523,224 @@ fn message_parts(raw: &str) -> (String, String) {
     };
     let plain = body.replace("=\r\n", "").replace("=\n", "");
     (headers.to_owned(), plain)
+}
+
+// ---------------------------------------------------------------------------
+// Minimal IMAP/TLS reader for the real-mailbox scenario
+// ---------------------------------------------------------------------------
+
+/// Decode quoted-printable text: `=XX` escapes and `=` soft line breaks.
+fn decode_quoted_printable(raw: &[u8]) -> String {
+    let mut out = Vec::with_capacity(raw.len());
+    let mut i = 0;
+    while i < raw.len() {
+        if raw[i] == b'=' {
+            if i + 2 < raw.len() && raw[i + 1] == b'\r' && raw[i + 2] == b'\n' {
+                i += 3;
+                continue;
+            }
+            if i + 1 < raw.len() && raw[i + 1] == b'\n' {
+                i += 2;
+                continue;
+            }
+            let hex = |b: u8| -> Option<u8> {
+                match b {
+                    b'0'..=b'9' => Some(b - b'0'),
+                    b'A'..=b'F' => Some(b - b'A' + 10),
+                    b'a'..=b'f' => Some(b - b'a' + 10),
+                    _ => None,
+                }
+            };
+            if i + 2 < raw.len() {
+                if let (Some(h), Some(l)) = (hex(raw[i + 1]), hex(raw[i + 2])) {
+                    out.push((h << 4) | l);
+                    i += 3;
+                    continue;
+                }
+            }
+            out.push(b'=');
+            i += 1;
+        } else {
+            out.push(raw[i]);
+            i += 1;
+        }
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+fn imap_quote(value: &str) -> String {
+    let mut out = String::with_capacity(value.len() + 2);
+    out.push('"');
+    for c in value.chars() {
+        if c == '"' || c == '\\' {
+            out.push('\\');
+        }
+        out.push(c);
+    }
+    out.push('"');
+    out
+}
+
+/// Length of the trailing `{N}` literal marker on an IMAP response line.
+fn trailing_literal_len(line: &str) -> Option<usize> {
+    let trimmed = line.trim_end();
+    if !trimmed.ends_with('}') {
+        return None;
+    }
+    let start = trimmed.rfind('{')?;
+    trimmed[start + 1..trimmed.len() - 1].parse::<usize>().ok()
+}
+
+struct ImapReply {
+    lines: Vec<String>,
+    literal: Option<Vec<u8>>,
+}
+
+struct ImapConn {
+    reader: AsyncBufReader<tokio_rustls::client::TlsStream<AsyncTcpStream>>,
+    next_tag: u32,
+}
+
+impl ImapConn {
+    async fn connect(host: &str, port: u16) -> Result<Self, String> {
+        let loaded = rustls_native_certs::load_native_certs();
+        let mut roots = rustls::RootCertStore::empty();
+        let mut added = 0usize;
+        for cert in loaded.certs {
+            if roots.add(cert).is_ok() {
+                added += 1;
+            }
+        }
+        if added == 0 {
+            return Err("no system TLS trust anchors could be loaded for IMAP".into());
+        }
+        let config = rustls::ClientConfig::builder_with_provider(
+            rustls::crypto::ring::default_provider().into(),
+        )
+        .with_safe_default_protocol_versions()
+        .map_err(|e| format!("IMAP TLS protocol versions: {e}"))?
+        .with_root_certificates(roots)
+        .with_no_client_auth();
+        let connector = TlsConnector::from(Arc::new(config));
+        let tcp = AsyncTcpStream::connect((host, port))
+            .await
+            .map_err(|e| format!("IMAP connect {host}:{port}: {e}"))?;
+        let name = rustls::pki_types::ServerName::try_from(host.to_owned())
+            .map_err(|e| format!("IMAP TLS server name `{host}`: {e}"))?;
+        let stream = connector
+            .connect(name, tcp)
+            .await
+            .map_err(|e| format!("IMAP TLS handshake {host}:{port}: {e}"))?;
+        let mut reader = AsyncBufReader::new(stream);
+        let mut greeting = String::new();
+        let n = reader
+            .read_line(&mut greeting)
+            .await
+            .map_err(|e| format!("IMAP greeting read: {e}"))?;
+        if n == 0 {
+            return Err("IMAP server closed before greeting".into());
+        }
+        if !greeting.trim_start().starts_with("* OK") {
+            return Err(format!("IMAP greeting not OK: {}", greeting.trim()));
+        }
+        Ok(ImapConn { reader, next_tag: 1 })
+    }
+
+    async fn command(&mut self, cmd: &str) -> Result<ImapReply, String> {
+        let tag = format!("i{}", self.next_tag);
+        self.next_tag += 1;
+        let wire = format!("{tag} {cmd}\r\n");
+        {
+            let stream = self.reader.get_mut();
+            stream
+                .write_all(wire.as_bytes())
+                .await
+                .map_err(|e| format!("IMAP write `{cmd}`: {e}"))?;
+            stream.flush().await.map_err(|e| format!("IMAP flush: {e}"))?;
+        }
+        let mut lines = Vec::new();
+        let mut literal = None;
+        loop {
+            let mut line = String::new();
+            let n = self
+                .reader
+                .read_line(&mut line)
+                .await
+                .map_err(|e| format!("IMAP read `{cmd}`: {e}"))?;
+            if n == 0 {
+                return Err(format!("IMAP connection closed during `{cmd}`"));
+            }
+            let trimmed = line.trim_end_matches('\r').trim_end_matches('\n').to_owned();
+            if trimmed.starts_with(&tag) {
+                let ok = trimmed.starts_with(&format!("{tag} OK"));
+                lines.push(trimmed);
+                if !ok {
+                    return Err(format!(
+                        "IMAP command `{cmd}` failed: {}",
+                        lines.last().unwrap_or(&String::new())
+                    ));
+                }
+                break;
+            }
+            if let Some(len) = trailing_literal_len(&trimmed) {
+                let mut data = vec![0u8; len];
+                self.reader
+                    .read_exact(&mut data)
+                    .await
+                    .map_err(|e| format!("IMAP literal read `{cmd}`: {e}"))?;
+                literal = Some(data);
+                let mut tail = String::new();
+                let _ = self
+                    .reader
+                    .read_line(&mut tail)
+                    .await
+                    .map_err(|e| format!("IMAP literal tail read `{cmd}`: {e}"))?;
+                lines.push(trimmed);
+            } else {
+                lines.push(trimmed);
+            }
+        }
+        Ok(ImapReply { lines, literal })
+    }
+
+    async fn login(&mut self, user: &str, pass: &str) -> Result<(), String> {
+        let cmd = format!("LOGIN {} {}", imap_quote(user), imap_quote(pass));
+        self.command(&cmd).await.map(|_| ())
+    }
+
+    async fn uidnext(&mut self) -> Result<u64, String> {
+        let reply = self.command("SELECT INBOX").await?;
+        for line in &reply.lines {
+            if let Some(pos) = line.find("[UIDNEXT ") {
+                let token = line[pos + 9..].split_whitespace().next().unwrap_or("");
+                if let Ok(n) = token.trim_end_matches(']').parse::<u64>() {
+                    return Ok(n);
+                }
+            }
+        }
+        Err(format!(
+            "SELECT INBOX did not report UIDNEXT: {:?}",
+            reply.lines
+        ))
+    }
+
+    async fn fetch_text(&mut self, uid: u64) -> Result<Option<Vec<u8>>, String> {
+        let reply = self
+            .command(&format!("UID FETCH {uid} BODY.PEEK[TEXT]"))
+            .await?;
+        Ok(reply.literal)
+    }
+
+    async fn logout(&mut self) -> Result<(), String> {
+        self.command("LOGOUT").await.map(|_| ())
+    }
+}
+
+fn env_nonempty(name: &str) -> Option<String> {
+    std::env::var(name)
+        .ok()
+        .map(|v| v.trim().to_owned())
+        .filter(|v| !v.is_empty())
 }
 
 // ---------------------------------------------------------------------------
@@ -1134,6 +1355,210 @@ async fn credential_email_uses_smtp_conventions_and_persists_delivery() {
         .execute(&main_pool)
         .await
         .unwrap();
+}
+
+// ---------------------------------------------------------------------------
+// Scenario: registration → real SMTP email → read mailbox over IMAP → login
+// ---------------------------------------------------------------------------
+//
+// Opt-in: skipped unless `PM_TEST_IMAP_HOST` is set together with the relay's
+// `SMTP_HOST` / `SMTP_USER` / `SMTP_PASS`. The mailbox account is the same one
+// the relay authenticates as, so its credentials are reused for IMAP unless
+// `PM_TEST_IMAP_USER` / `PM_TEST_IMAP_PASS` override them. The prospect address
+// defaults to the mailbox account (`PM_TEST_PROSPECT_EMAIL` overrides).
+//
+// The test sends a real demo request, waits for the invitation to land in the
+// mailbox (the account Outlook reads), extracts the demo URL and admin
+// credentials from that received message, and logs in at the URL in the email.
+// The test message is deliberately left in the mailbox so Outlook shows it.
+
+#[tokio::test]
+async fn registration_email_is_received_and_credentials_log_in() {
+    let Some(imap_host) = env_nonempty("PM_TEST_IMAP_HOST") else {
+        eprintln!(
+            "skipping registration_email_is_received_and_credentials_log_in: \
+             set PM_TEST_IMAP_HOST (plus SMTP_HOST/USER/PASS) to read a real mailbox."
+        );
+        return;
+    };
+    let Some(smtp_host) = env_nonempty("SMTP_HOST") else {
+        eprintln!("skipping registration_email_is_received_and_credentials_log_in: SMTP_HOST unset");
+        return;
+    };
+    let Some(smtp_user) = env_nonempty("SMTP_USER") else {
+        eprintln!("skipping registration_email_is_received_and_credentials_log_in: SMTP_USER unset");
+        return;
+    };
+    let Some(smtp_pass) = env_nonempty("SMTP_PASS") else {
+        eprintln!("skipping registration_email_is_received_and_credentials_log_in: SMTP_PASS unset");
+        return;
+    };
+    if !db_configured_or_skip("registration_email_is_received_and_credentials_log_in") {
+        return;
+    }
+
+    let smtp_port = env_nonempty("SMTP_PORT").unwrap_or_else(|| "465".into());
+    let imap_port: u16 = env_nonempty("PM_TEST_IMAP_PORT")
+        .unwrap_or_else(|| "993".into())
+        .parse()
+        .unwrap_or(993);
+    let imap_user = env_nonempty("PM_TEST_IMAP_USER").unwrap_or_else(|| smtp_user.clone());
+    let imap_pass = env_nonempty("PM_TEST_IMAP_PASS").unwrap_or_else(|| smtp_pass.clone());
+    let prospect_email = env_nonempty("PM_TEST_PROSPECT_EMAIL").unwrap_or_else(|| imap_user.clone());
+
+    let _guard = SERIAL.lock().unwrap_or_else(|p| p.into_inner());
+    let url = test_database_url();
+    ensure_database_exists(&url)
+        .await
+        .expect("test database");
+    run_seed(&url, true, true).expect("seed --demo --force");
+    let main_pool = pool_for(&url).await;
+    sqlx::query("DELETE FROM funnel_rate_windows")
+        .execute(&main_pool)
+        .await
+        .expect("clear funnel throttle windows");
+
+    let mut imap = ImapConn::connect(&imap_host, imap_port)
+        .await
+        .expect("connect IMAP mailbox");
+    imap.login(&imap_user, &imap_pass)
+        .await
+        .expect("IMAP LOGIN with mailbox credentials");
+    let baseline = imap.uidnext().await.expect("SELECT INBOX baseline");
+
+    let lead_env = env_nonempty("LEAD_TO_EMAIL");
+    let mut server_env: Vec<(&str, &str)> = vec![
+        ("SMTP_HOST", smtp_host.as_str()),
+        ("SMTP_PORT", smtp_port.as_str()),
+        ("SMTP_USER", smtp_user.as_str()),
+        ("SMTP_PASS", smtp_pass.as_str()),
+    ];
+    if let Some(lead) = &lead_env {
+        server_env.push(("LEAD_TO_EMAIL", lead.as_str()));
+    }
+    let srv = spawn_server_with_env(&url, &server_env).await;
+    let base = srv.base.clone();
+
+    let suffix = Uuid::now_v7().simple().to_string()[..8].to_owned();
+    let hospital = format!("Real Mailbox Clinic {suffix}");
+    let anon = Api::anonymous(&base);
+    let r = anon.post(
+        "/api/demo-request",
+        json!({ "hospital_name": hospital, "email": prospect_email, "locale": "en" }),
+    );
+    assert_eq!(r.status, 200, "demo request failed: {}", r.raw);
+    assert_eq!(
+        r.body["email_sent"], true,
+        "relay did not report delivery: {}",
+        r.raw
+    );
+    let slug = r.body["slug"].as_str().expect("slug").to_owned();
+    let response_url = r.body["demo_url"].as_str().expect("demo_url").to_owned();
+
+    // Wait for the invitation to appear in the mailbox; IMAP UIDs at or above
+    // the pre-registration UIDNEXT belong to messages that arrived after it.
+    let deadline = Instant::now() + Duration::from_secs(45);
+    let mut received: Option<(u64, String)> = None;
+    while Instant::now() < deadline && received.is_none() {
+        let next = imap.uidnext().await.expect("SELECT INBOX poll");
+        if next > baseline {
+            for uid in baseline..next {
+                if let Some(raw) = imap.fetch_text(uid).await.expect("IMAP fetch text") {
+                    let body = decode_quoted_printable(&raw);
+                    if body.contains(&format!("/t/{slug}/")) {
+                        received = Some((uid, body));
+                        break;
+                    }
+                }
+            }
+        }
+        if received.is_none() {
+            tokio::time::sleep(Duration::from_secs(2)).await;
+        }
+    }
+    let (uid, body) = received.expect(
+        "the invitation email did not arrive in the mailbox within 45 seconds",
+    );
+
+    let email_link = body
+        .lines()
+        .flat_map(|line| line.split_whitespace())
+        .find(|word| {
+            (word.starts_with("http://") || word.starts_with("https://"))
+                && word.contains(&format!("/t/{slug}/"))
+        })
+        .expect("received email carries the demo URL")
+        .trim_end_matches(|c: char| c == '.' || c == ',' || c == ';' || c == ')' || c == '!')
+        .to_owned();
+    assert_eq!(
+        email_link, response_url,
+        "the link in the received email must be the reachable demo URL"
+    );
+
+    let admin_username = format!("{slug}-admin");
+    let mut credentials: Option<(String, String)> = None;
+    for line in body.lines() {
+        if let Some(pos) = line.find(&admin_username) {
+            let rest = &line[pos..];
+            let mut parts = rest.splitn(2, " / ");
+            let username = parts.next().unwrap_or("").trim();
+            let password = parts.next().unwrap_or("").trim();
+            if username == admin_username && !password.is_empty() {
+                credentials = Some((username.to_owned(), password.to_owned()));
+                break;
+            }
+        }
+    }
+    let (username, password) = credentials.expect(
+        "received email carries the generated admin username and password",
+    );
+
+    // Log in at the demo URL taken from the received email, not the response.
+    let tenant_base = email_link.trim_end_matches('/');
+    let tenant = Api::anonymous(tenant_base);
+    let login = tenant.post(
+        "/api/auth/login",
+        json!({ "username": username, "password": password }),
+    );
+    assert_eq!(
+        login.status, 200,
+        "login with emailed credentials failed: {}",
+        login.raw
+    );
+    let token = login.body["token"].as_str().expect("login returns a token");
+    let me = tenant.with_token(token).get("/api/auth/me");
+    assert_eq!(me.status, 200, "{}", me.raw);
+    assert_eq!(me.body["username"], username.as_str());
+    assert_eq!(me.body["role"], "admin");
+    assert!(
+        login.set_cookie.iter().any(|c| c.contains(&format!("pm_session_{slug}"))),
+        "tenant login should set the isolated session cookie: {:?}",
+        login.set_cookie
+    );
+
+    let sent: bool = sqlx::query_scalar("SELECT email_sent FROM prospects WHERE slug = $1")
+        .bind(&slug)
+        .fetch_one(&main_pool)
+        .await
+        .expect("prospect row");
+    assert!(sent, "prospect email_sent must be persisted true");
+
+    imap.logout().await.expect("IMAP LOGOUT");
+    srv.stop();
+    let tenant_db = format!("demo_{slug}");
+    maintenance_drop(&url, &tenant_db)
+        .await
+        .expect("drop tenant test database");
+    sqlx::query("DELETE FROM prospects WHERE slug = $1")
+        .bind(&slug)
+        .execute(&main_pool)
+        .await
+        .unwrap();
+    sqlx::query("DELETE FROM funnel_rate_windows")
+        .execute(&main_pool)
+        .await
+        .unwrap();
+    eprintln!("received invitation UID {uid} for {slug}; left in mailbox for Outlook");
 }
 
 // ---------------------------------------------------------------------------

@@ -62,3 +62,6 @@ lettre = { version = "0.11", default-features = false, features = ["tokio1-rustl
 # `serve --http` on loopback. Pinned exactly because the error-variant API
 # moved in later minor releases and the harness matches it directly.
 ureq = { version = "=2.9", default-features = false }
+# The real-mailbox scenario reads the invitation over IMAP/TLS with the OS
+# trust store, the same anchor lettre uses for SMTP delivery.
+rustls-native-certs = "0.8"
