@@ -2495,8 +2495,9 @@ async fn seed_tenant_users(
 /// Credentials are never stored on the server, so "resend" cannot repeat the
 /// same passwords: it mints a new set, writes only their hashes to the tenant,
 /// and returns the plaintext solely to build the email. All accounts are
-/// checked to exist before any password is rotated, so a partial failure never
-/// leaves some accounts on new passwords and some on old ones.
+/// checked to exist before hashing, and every hash is written inside one
+/// transaction, so a failure never leaves some accounts on new passwords and
+/// some on old ones.
 pub async fn regenerate_tenant_credentials(
     pool: &PgPool,
     slug: &str,
@@ -2517,12 +2518,16 @@ pub async fn regenerate_tenant_credentials(
         }
     }
     let hashes = hash_tenant_passwords(&planned).await?;
+    let mut tx = pool
+        .begin()
+        .await
+        .map_err(|e| format!("could not begin credential rotation: {e}"))?;
     let mut accounts = Vec::with_capacity(planned.len());
     for (p, hash) in planned.into_iter().zip(hashes) {
         let updated = sqlx::query("UPDATE users SET password_hash = $2 WHERE username = $1")
             .bind(&p.username)
             .bind(&hash)
-            .execute(pool)
+            .execute(&mut *tx)
             .await
             .map_err(|e| format!("could not rotate tenant account {}: {e}", p.username))?;
         if updated.rows_affected() != 1 {
@@ -2540,6 +2545,9 @@ pub async fn regenerate_tenant_credentials(
             grant: p.grant,
         });
     }
+    tx.commit()
+        .await
+        .map_err(|e| format!("could not commit credential rotation: {e}"))?;
     Ok(accounts)
 }
 

@@ -14,8 +14,13 @@
 //!    operator owns the transport.
 //!
 //! Credentials are generated per hospital and travel only in the email; the
-//! registry never stores them, so a failed send leaves the prospect row with
-//! `email_error` set and an operator can retry by hand.
+//! registry never stores them. A failed send leaves the prospect row with
+//! `email_error` set; the admin resend action rotates the tenant passwords and
+//! emails a fresh set (see [`crate::api::funnel`]).
+//!
+//! Bodies and account labels follow the prospect locale: French, English,
+//! German, Spanish, Italian, Dutch and Polish; anything else falls back to
+//! English.
 
 use chrono::{DateTime, Utc};
 use lettre::message::{Mailbox, Message};
@@ -30,8 +35,8 @@ use crate::config::Config;
 pub struct AccountLine {
     pub username: String,
     pub password: String,
-    /// Human label for the base role / module role, already localised enough
-    /// to read in the email.
+    /// Human label for the base role / module role, localised to the
+    /// prospect's language.
     pub label: String,
 }
 
@@ -40,7 +45,8 @@ pub struct AccountLine {
 pub struct DemoEmail {
     pub hospital_name: String,
     pub prospect_email: String,
-    /// `fr` or `en`; anything else falls back to English.
+    /// One of `fr`, `en`, `de`, `es`, `it`, `nl`, `pl`; anything else falls
+    /// back to English.
     pub locale: String,
     pub demo_url: String,
     pub expires_at: DateTime<Utc>,
@@ -655,5 +661,136 @@ Wygenerowane konta:
             ),
         ),
         _ => unreachable!("locale_key only yields known languages"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use chrono::TimeZone;
+
+    fn sample(locale: &str, sent: bool) -> DemoEmail {
+        DemoEmail {
+            hospital_name: "Centre Hospitalier Saint-Léon".into(),
+            prospect_email: "direction@hopital.lu".into(),
+            locale: locale.into(),
+            demo_url: "https://demo.example/t/saint-leon/".into(),
+            expires_at: Utc
+                .with_ymd_and_hms(2027, 1, 15, 9, 30, 0)
+                .single()
+                .unwrap(),
+            accounts: vec![AccountLine {
+                username: "saint-leon-admin".into(),
+                password: "MotDePasseUnique-2027".into(),
+                label: "Administration".into(),
+            }],
+            prospect_email_sent: sent,
+        }
+    }
+
+    const LOCALES: [&str; 7] = ["fr", "en", "de", "es", "it", "nl", "pl"];
+
+    #[test]
+    fn locale_key_maps_all_supported_locales_and_falls_back_to_english() {
+        for lang in LOCALES {
+            assert_eq!(locale_key(lang), lang);
+            assert_eq!(locale_key(&format!(" {} ", lang.to_uppercase())), lang);
+        }
+        for unknown in ["", "xx", "pt", "zh", "fr-FR"] {
+            assert_eq!(locale_key(unknown), "en", "unknown locale {unknown}");
+        }
+    }
+
+    #[test]
+    fn prospect_body_is_localised_for_every_locale() {
+        let markers = [
+            ("fr", "DÉMONSTRATION"),
+            ("en", "DEMO"),
+            ("de", "DEMONSTRATION"),
+            ("es", "DEMOSTRACIÓN"),
+            ("it", "DEMO"),
+            ("nl", "DEMO"),
+            ("pl", "DEMONSTRACJA"),
+        ];
+        for (lang, marker) in markers {
+            let email = sample(lang, false);
+            let (subject, body) = prospect_body(&email, lang);
+            assert!(
+                subject.contains("Centre Hospitalier Saint-Léon"),
+                "{lang} subject: {subject}"
+            );
+            // The hospital name is carried by the subject line; the body names
+            // the demo, credentials, expiry and reassurance links.
+            for needle in [
+                "https://demo.example/t/saint-leon/",
+                "saint-leon-admin",
+                "MotDePasseUnique-2027",
+                "Administration",
+                "15/01/2027 09:30 UTC",
+                "https://github.com/Ubiclouder-SARL/Flux-Hospitalier-Patient-Flow-Suite",
+                "https://www.ubiclouder.com/",
+                "https://www.made-in-luxembourg.lu/",
+                marker,
+            ] {
+                assert!(
+                    body.contains(needle),
+                    "{lang} body missing `{needle}`:\n{body}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn team_body_is_localised_and_reports_prospect_delivery() {
+        let sent_markers = [
+            ("fr", "oui", "NON"),
+            ("en", "yes", "NO"),
+            ("de", "ja", "NEIN"),
+            ("es", "sí", "NO"),
+            ("it", "sì", "NO"),
+            ("nl", "ja", "NEE"),
+            ("pl", "tak", "NIE"),
+        ];
+        for (lang, sent_yes, sent_no) in sent_markers {
+            let delivered = sample(lang, true);
+            let (subject, body) = team_body(&delivered, lang);
+            assert!(
+                subject.contains("Centre Hospitalier Saint-Léon")
+                    && subject.contains("direction@hopital.lu"),
+                "{lang} subject: {subject}"
+            );
+            for needle in [
+                "Centre Hospitalier Saint-Léon",
+                "direction@hopital.lu",
+                "https://demo.example/t/saint-leon/",
+                "saint-leon-admin",
+                "MotDePasseUnique-2027",
+                "15/01/2027 09:30 UTC",
+                sent_yes,
+            ] {
+                assert!(
+                    body.contains(needle),
+                    "{lang} team body missing `{needle}`:\n{body}"
+                );
+            }
+            assert!(
+                !body.contains(sent_no),
+                "{lang} delivered team body unexpectedly says not sent:\n{body}"
+            );
+
+            let failed = sample(lang, false);
+            let (_, failed_body) = team_body(&failed, lang);
+            assert!(
+                failed_body.contains(sent_no),
+                "{lang} failed team body missing `{sent_no}`:\n{failed_body}"
+            );
+        }
+    }
+
+    #[test]
+    fn account_lines_carry_label_username_and_password() {
+        let email = sample("fr", false);
+        let lines = account_lines(&email);
+        assert!(lines.contains("  - Administration : saint-leon-admin / MotDePasseUnique-2027"));
     }
 }

@@ -350,7 +350,7 @@ async fn demo_request(
         .map(|a| AccountLine {
             username: a.username.clone(),
             password: a.password.clone(),
-            label: account_label(&a.role, a.grant.as_ref()),
+            label: account_label(&a.role, a.grant.as_ref(), &locale),
         })
         .collect();
     let demo = DemoEmail {
@@ -365,11 +365,25 @@ async fn demo_request(
 
     let email_sent = if mail::smtp_configured(&state.config) {
         match mail::send_prospect(&state.config, &demo).await {
-            Ok(()) => true,
+            Ok(()) => {
+                let updated = sqlx::query(
+                    "UPDATE prospects SET email_sent = true, email_error = NULL,
+                            status = 'emailed', updated_at = now()
+                      WHERE slug = $1",
+                )
+                .bind(&slug)
+                .execute(registry)
+                .await;
+                if let Err(e) = updated {
+                    tracing::error!(%slug, %e, "prospect email sent but registry update failed");
+                }
+                true
+            }
             Err(e) => {
                 tracing::warn!(%slug, %e, "prospect email failed");
                 let _ = sqlx::query(
-                    "UPDATE prospects SET email_error = $2, updated_at = now() WHERE slug = $1",
+                    "UPDATE prospects SET email_error = $2, status = 'provisioned',
+                            updated_at = now() WHERE slug = $1",
                 )
                 .bind(&slug)
                 .bind(&e)
@@ -380,7 +394,8 @@ async fn demo_request(
         }
     } else {
         let _ = sqlx::query(
-            "UPDATE prospects SET email_error = $2, updated_at = now() WHERE slug = $1",
+            "UPDATE prospects SET email_error = $2, status = 'provisioned',
+                    updated_at = now() WHERE slug = $1",
         )
         .bind(&slug)
         .bind("SMTP is not configured on this server")
@@ -388,13 +403,6 @@ async fn demo_request(
         .await;
         false
     };
-
-    let status = if email_sent { "emailed" } else { "provisioned" };
-    let _ = sqlx::query("UPDATE prospects SET status = $2, updated_at = now() WHERE slug = $1")
-        .bind(&slug)
-        .bind(status)
-        .execute(registry)
-        .await;
 
     // Team notification, best effort: a failure here is recorded, not fatal.
     let mut team = demo.clone();
@@ -440,12 +448,33 @@ async fn demo_request(
     }))
 }
 
-fn account_label(role: &str, grant: Option<&(String, String)>) -> String {
+/// Human label for a generated account, in the prospect's language.
+fn account_label(role: &str, grant: Option<&(String, String)>, locale: &str) -> String {
+    let lang = match locale.trim().to_lowercase().as_str() {
+        "fr" => "fr",
+        "en" => "en",
+        "de" => "de",
+        "es" => "es",
+        "it" => "it",
+        "nl" => "nl",
+        "pl" => "pl",
+        _ => "en",
+    };
+    let (administration, bed_management, coordinator, read_only) = match lang {
+        "fr" => ("Administration", "Gestion des lits", "Coordinateur d'unité", "Lecture seule"),
+        "en" => ("Administration", "Bed management", "Unit coordinator", "Read-only"),
+        "de" => ("Verwaltung", "Bettenverwaltung", "Stationskoordinator", "Nur Leserechte"),
+        "es" => ("Administración", "Gestión de camas", "Coordinador de unidad", "Solo lectura"),
+        "it" => ("Amministrazione", "Gestione dei letti", "Coordinatore di unità", "Sola lettura"),
+        "nl" => ("Beheer", "Bedbeheer", "Afdelingscoördinator", "Alleen lezen"),
+        "pl" => ("Administracja", "Zarządzanie łóżkami", "Koordynator oddziału", "Tylko odczyt"),
+        _ => unreachable!("locale match only yields known languages"),
+    };
     let base = match role {
-        "admin" => "Administration",
-        "bed_manager" => "Gestion des lits",
-        "unit_coordinator" => "Coordinateur d'unité",
-        _ => "Lecture seule",
+        "admin" => administration,
+        "bed_manager" => bed_management,
+        "unit_coordinator" => coordinator,
+        _ => read_only,
     };
     match grant {
         Some((module, module_role)) => format!("{base} · {module} ({module_role})"),
@@ -670,12 +699,19 @@ async fn resend_prospect_email(
         ));
     }
     let registry = state.registry();
+    // Serialise resends for one prospect: the row lock makes a second caller
+    // wait, then see the outcome of the first instead of rotating passwords
+    // underneath the credentials it is about to email.
+    let mut tx = registry
+        .begin()
+        .await
+        .map_err(|e| ApiError::Internal(format!("could not begin resend transaction: {e}")))?;
     let prospect = sqlx::query_as::<_, ResendProspect>(
         "SELECT hospital_name, email, slug, locale, demo_expires_at, email_sent
-           FROM prospects WHERE id = $1",
+           FROM prospects WHERE id = $1 FOR UPDATE",
     )
     .bind(id)
-    .fetch_optional(registry)
+    .fetch_optional(&mut *tx)
     .await?;
     let Some(prospect) = prospect else {
         return Err(ApiError::NotFound("no such prospect".into()));
@@ -720,7 +756,7 @@ async fn resend_prospect_email(
             .map(|a| AccountLine {
                 username: a.username.clone(),
                 password: a.password.clone(),
-                label: account_label(&a.role, a.grant.as_ref()),
+                label: account_label(&a.role, a.grant.as_ref(), &prospect.locale),
             })
             .collect(),
         prospect_email_sent: false,
@@ -743,11 +779,13 @@ async fn resend_prospect_email(
     if email_sent {
         sqlx::query(
             "UPDATE prospects SET email_sent = true, email_error = NULL,
-                    status = 'emailed', updated_at = now()
+                    status = CASE WHEN status IN ('new','qualified','provisioned')
+                                  THEN 'emailed' ELSE status END,
+                    updated_at = now()
               WHERE id = $1",
         )
         .bind(id)
-        .execute(registry)
+        .execute(&mut *tx)
         .await?;
     } else {
         let err = failure.clone().unwrap_or_else(|| "email send failed".into());
@@ -757,10 +795,14 @@ async fn resend_prospect_email(
         )
         .bind(id)
         .bind(&err)
-        .execute(registry)
+        .execute(&mut *tx)
         .await?;
         tracing::warn!(%id, %err, "resend of prospect credentials failed");
     }
+
+    tx.commit()
+        .await
+        .map_err(|e| ApiError::Internal(format!("could not commit resend transaction: {e}")))?;
 
     Ok(Json(serde_json::json!({
         "ok": true,
@@ -968,4 +1010,53 @@ fn csv_response(name: &str, body: String) -> Response {
         format!("\u{FEFF}{body}"),
     )
         .into_response()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn account_labels_follow_the_prospect_locale() {
+        let cases = [
+            ("fr", "Administration", "Gestion des lits", "Coordinateur d'unité", "Lecture seule"),
+            ("en", "Administration", "Bed management", "Unit coordinator", "Read-only"),
+            ("de", "Verwaltung", "Bettenverwaltung", "Stationskoordinator", "Nur Leserechte"),
+            ("es", "Administración", "Gestión de camas", "Coordinador de unidad", "Solo lectura"),
+            ("it", "Amministrazione", "Gestione dei letti", "Coordinatore di unità", "Sola lettura"),
+            ("nl", "Beheer", "Bedbeheer", "Afdelingscoördinator", "Alleen lezen"),
+            ("pl", "Administracja", "Zarządzanie łóżkami", "Koordynator oddziału", "Tylko odczyt"),
+        ];
+        for (locale, admin, beds, coordinator, viewer) in cases {
+            assert_eq!(account_label("admin", None, locale), admin);
+            assert_eq!(account_label("bed_manager", None, locale), beds);
+            assert_eq!(account_label("unit_coordinator", None, locale), coordinator);
+            assert_eq!(account_label("viewer", None, locale), viewer);
+        }
+        // Unknown locales fall back to English, matching the email bodies.
+        assert_eq!(account_label("admin", None, "xx"), "Administration");
+        assert_eq!(account_label("bed_manager", None, "pt"), "Bed management");
+        assert_eq!(account_label("viewer", None, "fr-FR"), "Read-only");
+        // Case and surrounding whitespace are tolerated.
+        assert_eq!(account_label("admin", None, " DE "), "Verwaltung");
+    }
+
+    #[test]
+    fn account_labels_append_module_role_grants() {
+        let grant = Some(("crisis".to_owned(), "coordinator".to_owned()));
+        assert_eq!(
+            account_label("admin", grant.as_ref(), "fr"),
+            "Administration · crisis (coordinator)"
+        );
+        assert_eq!(
+            account_label("bed_manager", grant.as_ref(), "en"),
+            "Bed management · crisis (coordinator)"
+        );
+        assert_eq!(
+            account_label("unit_coordinator", None, "es"),
+            "Coordinador de unidad"
+        );
+        assert_eq!(account_label("viewer", None, "nl"), "Alleen lezen");
+        assert_eq!(account_label("viewer", None, "pl"), "Tylko odczyt");
+    }
 }

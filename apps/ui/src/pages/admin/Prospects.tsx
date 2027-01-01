@@ -176,7 +176,10 @@ export function ProspectsTab() {
                         {t('admin.prospects.emailError')}
                       </div>
                     )}
-                    {!p.email_sent && p.email_error && p.demo_expires_at && (
+                    {!p.email_sent &&
+                      p.email_error &&
+                      p.demo_expires_at &&
+                      new Date(p.demo_expires_at).getTime() > Date.now() && (
                       <button
                         className="ghost"
                         title={t('admin.prospects.resendHint')}

@@ -3,15 +3,16 @@
 //!
 //! Same contract as `user_flows.rs`: real binary, real HTTP, real Postgres,
 //! skipped (pass with a printed notice) unless `PM_TEST_DATABASE_URL` points at
-//! a database the harness may own. Two scenarios run on separate databases:
-//! the funnel scenario on `PM_TEST_DATABASE_URL` itself, and the production
-//! gate on a sibling database named `<db>_prod` that is dropped and recreated
-//! per run (the marker is irreversible, so the gate needs a fresh database).
+//! a database the harness may own. Most scenarios run on `PM_TEST_DATABASE_URL`
+//! itself; the production gate runs on a sibling database named `<db>_prod`
+//! that is dropped and recreated per run (the marker is irreversible, so the
+//! gate needs a fresh database).
 
-use std::io::{Read, Write};
-use std::net::TcpStream;
+use std::io::{BufRead, BufReader, Read, Write};
+use std::net::{TcpListener, TcpStream};
 use std::process::{Child, Command};
-use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
@@ -23,9 +24,9 @@ use uuid::Uuid;
 // Harness
 // ---------------------------------------------------------------------------
 
-/// Both scenarios touch shared Postgres state: the production promote drops
-/// every `demo_*` database in the cluster, including a tenant the funnel
-/// scenario may just have provisioned. Serialise them within this test binary.
+/// Scenarios touch shared Postgres state: the production promote drops every
+/// `demo_*` database in the cluster, and public throttles persist in the
+/// registry database. Serialise them within this test binary.
 static SERIAL: Mutex<()> = Mutex::new(());
 
 struct Server {
@@ -106,6 +107,24 @@ async fn maintenance_drop_and_create(url: &str, dbname: &str) -> Result<(), Stri
     )))
     .execute(&mut conn)
     .await;
+    sqlx::raw_sql(sqlx::AssertSqlSafe(format!("CREATE DATABASE \"{dbname}\"")))
+        .execute(&mut conn)
+        .await
+        .map_err(|e| format!("CREATE DATABASE failed: {e}"))?;
+    Ok(())
+}
+
+async fn maintenance_create_db(url: &str, dbname: &str) -> Result<(), String> {
+    use sqlx::Connection as _;
+    if dbname.is_empty()
+        || !dbname
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-') {
+        return Err(format!("refusing database name `{dbname}`"));
+    }
+    let mut conn = sqlx::postgres::PgConnection::connect(&maintenance_url(url))
+        .await
+        .map_err(|e| format!("cannot reach the maintenance database: {e}"))?;
     sqlx::raw_sql(sqlx::AssertSqlSafe(format!("CREATE DATABASE \"{dbname}\"")))
         .execute(&mut conn)
         .await
@@ -195,8 +214,12 @@ impl Server {
 }
 
 async fn spawn_server(url: &str) -> Server {
+    spawn_server_with_env(url, &[]).await
+}
+
+async fn spawn_server_with_env(url: &str, extra_env: &[(&str, &str)]) -> Server {
     let exe = env!("CARGO_BIN_EXE_flux-hospitalier");
-    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("free port");
+    let listener = TcpListener::bind("127.0.0.1:0").expect("free port");
     let port = listener.local_addr().expect("local addr").port();
     drop(listener);
 
@@ -207,13 +230,27 @@ async fn spawn_server(url: &str) -> Server {
     let log_file = std::fs::File::create(&log_path).expect("log file");
     let err_file = log_file.try_clone().expect("log clone");
 
-    let child = Command::new(exe)
-        .arg("--database-url")
+    let mut cmd = Command::new(exe);
+    cmd.arg("--database-url")
         .arg(url)
         .arg("--bind")
         .arg(format!("127.0.0.1:{port}"))
         .args(["serve", "--http"])
         .env("PM_DATA_DIR", &data_dir)
+        // Inherited SMTP configuration would turn the "SMTP unconfigured"
+        // scenarios into real sends; clear it before applying test-specific env.
+        .env_remove("SMTP_HOST")
+        .env_remove("SMTP_PORT")
+        .env_remove("SMTP_USER")
+        .env_remove("SMTP_PASS")
+        .env_remove("LEAD_TO_EMAIL")
+        .env_remove("PM_DEMO_REQUEST_LIMIT_PER_IP")
+        .env_remove("PM_FEEDBACK_LIMIT_PER_IP")
+        .env_remove("PM_PUBLIC_URL");
+    for (k, v) in extra_env {
+        cmd.env(k, v);
+    }
+    let child = cmd
         .stdout(std::process::Stdio::from(log_file))
         .stderr(std::process::Stdio::from(err_file))
         .spawn()
@@ -365,6 +402,127 @@ fn ws_handshake_status(port: u16, path: &str, extra_headers: &[(String, String)]
 }
 
 // ---------------------------------------------------------------------------
+// Minimal plaintext SMTP sink for the credential-email success path
+// ---------------------------------------------------------------------------
+
+/// A tiny SMTP server that accepts unauthenticated plain submissions on a
+/// random port (not 465/587, so the client uses its plain transport) and keeps
+/// the DATA payloads so the test can inspect headers and bodies.
+struct MockSmtp {
+    port: u16,
+    messages: Arc<Mutex<Vec<String>>>,
+    stop: Arc<AtomicBool>,
+    join: Option<std::thread::JoinHandle<()>>,
+}
+
+impl MockSmtp {
+    fn start() -> Self {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("mock SMTP port");
+        let port = listener.local_addr().expect("mock SMTP addr").port();
+        listener.set_nonblocking(true).expect("nonblocking listener");
+        let messages = Arc::new(Mutex::new(Vec::new()));
+        let stop = Arc::new(AtomicBool::new(false));
+        let shared = messages.clone();
+        let flag = stop.clone();
+        let join = std::thread::spawn(move || {
+            while !flag.load(Ordering::SeqCst) {
+                match listener.accept() {
+                    Ok((stream, _)) => {
+                        let _ = stream.set_read_timeout(Some(Duration::from_secs(15)));
+                        handle_smtp_connection(stream, &shared);
+                    }
+                    Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                        std::thread::sleep(Duration::from_millis(5));
+                    }
+                    Err(_) => std::thread::sleep(Duration::from_millis(5)),
+                }
+            }
+        });
+        Self {
+            port,
+            messages,
+            stop,
+            join: Some(join),
+        }
+    }
+
+    fn received(&self) -> Vec<String> {
+        self.messages.lock().unwrap_or_else(|p| p.into_inner()).clone()
+    }
+
+    fn stop(mut self) {
+        self.stop.store(true, Ordering::SeqCst);
+        if let Some(j) = self.join.take() {
+            let _ = j.join();
+        }
+    }
+}
+
+fn handle_smtp_connection(stream: TcpStream, messages: &Arc<Mutex<Vec<String>>>) {
+    let mut reader = BufReader::new(stream.try_clone().expect("clone SMTP stream"));
+    let mut writer = stream;
+    let mut reply = |line: &str| {
+        let _ = writer.write_all(line.as_bytes());
+    };
+    reply("220 mock.local ESMTP\r\n");
+    loop {
+        let mut line = String::new();
+        if reader.read_line(&mut line).unwrap_or(0) == 0 {
+            break;
+        }
+        let cmd = line.trim_end_matches(['\r', '\n']);
+        let upper = cmd.to_ascii_uppercase();
+        if upper.starts_with("EHLO") || upper.starts_with("HELO") {
+            reply("250-mock.local\r\n250 SIZE 1048576\r\n");
+        } else if upper.starts_with("MAIL FROM")
+            || upper.starts_with("RCPT TO")
+            || upper.starts_with("RSET")
+            || upper.starts_with("NOOP")
+        {
+            reply("250 OK\r\n");
+        } else if upper == "DATA" {
+            reply("354 End data with <CR><LF>.<CR><LF>\r\n");
+            let mut data = String::new();
+            loop {
+                let mut dl = String::new();
+                if reader.read_line(&mut dl).unwrap_or(0) == 0 {
+                    break;
+                }
+                if dl.trim_end_matches(['\r', '\n']) == "." {
+                    break;
+                }
+                data.push_str(&dl);
+            }
+            messages
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .push(data);
+            reply("250 OK queued\r\n");
+        } else if upper == "QUIT" {
+            reply("221 Bye\r\n");
+            break;
+        } else {
+            reply("250 OK\r\n");
+        }
+    }
+}
+
+/// Split an SMTP DATA payload into its header block and body. Strips the
+/// quoted-printable soft line breaks lettre inserts for long lines, so body
+/// assertions can look for whole phrases and URLs.
+fn message_parts(raw: &str) -> (String, String) {
+    let (headers, body) = match raw.split_once("\r\n\r\n") {
+        Some(pair) => pair,
+        None => match raw.split_once("\n\n") {
+            Some(pair) => pair,
+            None => (raw, ""),
+        },
+    };
+    let plain = body.replace("=\r\n", "").replace("=\n", "");
+    (headers.to_owned(), plain)
+}
+
+// ---------------------------------------------------------------------------
 // Scenario: demo request → tenant → isolation → feedback → admin → CSV → WS
 // ---------------------------------------------------------------------------
 
@@ -379,6 +537,14 @@ async fn funnel_provisions_a_tenant_and_keeps_hospitals_isolated() {
         .await
         .expect("test database");
     run_seed(&url, true, true).expect("seed --demo --force");
+    let main_pool = pool_for(&url).await;
+    // Public throttles are persistent now: a leftover window from an earlier
+    // run (or another scenario on this shared database) would refuse this run's
+    // first request. Scenarios are serialised, so starting clean is safe.
+    sqlx::query("DELETE FROM funnel_rate_windows")
+        .execute(&main_pool)
+        .await
+        .expect("clear funnel throttle windows");
     let srv = spawn_server(&url).await;
     let base = srv.base.clone();
     let port = srv.port;
@@ -433,7 +599,6 @@ async fn funnel_provisions_a_tenant_and_keeps_hospitals_isolated() {
     assert_eq!(r.body["email_sent"], false);
     assert!(r.body["expires_at"].is_string());
 
-    let main_pool = pool_for(&url).await;
     let prospect: (String, Option<String>, Option<String>) = sqlx::query_as(
         "SELECT status, email_error, notify_error FROM prospects WHERE slug = $1",
     )
@@ -646,6 +811,91 @@ async fn funnel_provisions_a_tenant_and_keeps_hospitals_isolated() {
         old_login.raw
     );
 
+    // Resend refusals: an already delivered email, an expired demo, a demo that
+    // was never provisioned, a malformed slug, and an unknown prospect id must
+    // all be refused before any tenant password is rotated.
+    let refusal_email = format!("resend-refusal-{suffix}@clinique.lu");
+    let refusal_ids = [Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4()];
+    let refusal_slugs = [
+        format!("resend-emailed-{suffix}"),
+        format!("resend-expired-{suffix}"),
+        format!("resend-unprovisioned-{suffix}"),
+        format!("bad slug {suffix}"),
+    ];
+    let inserts = [
+        "INSERT INTO prospects (id,hospital_name,email,slug,locale,status,demo_expires_at,email_sent)
+         VALUES ($1,$2,$3,$4,'fr','emailed', now() + interval '2 days', true)",
+        "INSERT INTO prospects (id,hospital_name,email,slug,locale,status,demo_expires_at,email_sent)
+         VALUES ($1,$2,$3,$4,'fr','expired', now() - interval '1 day', false)",
+        "INSERT INTO prospects (id,hospital_name,email,slug,locale,status,demo_expires_at,email_sent)
+         VALUES ($1,$2,$3,$4,'fr','new', NULL, false)",
+        "INSERT INTO prospects (id,hospital_name,email,slug,locale,status,demo_expires_at,email_sent)
+         VALUES ($1,$2,$3,$4,'fr','new', NULL, false)",
+    ];
+    for ((sql, id), rslug) in inserts.iter().zip(refusal_ids.iter()).zip(refusal_slugs.iter()) {
+        sqlx::query(*sql)
+            .bind(id)
+            .bind(&hospital)
+            .bind(&refusal_email)
+            .bind(rslug)
+            .execute(&main_pool)
+            .await
+            .expect("insert resend refusal prospect");
+    }
+    let refused_emailed = admin.post(
+        &format!("/api/admin/prospects/{}/resend", refusal_ids[0]),
+        json!({}),
+    );
+    assert_eq!(refused_emailed.status, 400, "{}", refused_emailed.raw);
+    assert!(
+        refused_emailed.raw.contains("already emailed"),
+        "already-emailed refusal: {}",
+        refused_emailed.raw
+    );
+    let refused_expired = admin.post(
+        &format!("/api/admin/prospects/{}/resend", refusal_ids[1]),
+        json!({}),
+    );
+    assert_eq!(refused_expired.status, 400, "{}", refused_expired.raw);
+    assert!(
+        refused_expired.raw.contains("expired"),
+        "expired refusal: {}",
+        refused_expired.raw
+    );
+    let refused_unprovisioned = admin.post(
+        &format!("/api/admin/prospects/{}/resend", refusal_ids[2]),
+        json!({}),
+    );
+    assert_eq!(refused_unprovisioned.status, 400, "{}", refused_unprovisioned.raw);
+    assert!(
+        refused_unprovisioned.raw.contains("never provisioned"),
+        "unprovisioned refusal: {}",
+        refused_unprovisioned.raw
+    );
+    let refused_slug = admin.post(
+        &format!("/api/admin/prospects/{}/resend", refusal_ids[3]),
+        json!({}),
+    );
+    assert_eq!(refused_slug.status, 400, "{}", refused_slug.raw);
+    assert!(
+        refused_slug.raw.contains("valid demo slug"),
+        "invalid-slug refusal: {}",
+        refused_slug.raw
+    );
+    let refused_unknown = admin.post(
+        &format!("/api/admin/prospects/{}/resend", Uuid::new_v4()),
+        json!({}),
+    );
+    assert_eq!(refused_unknown.status, 404, "{}", refused_unknown.raw);
+    let emailed_still: bool = sqlx::query_scalar(
+        "SELECT email_sent FROM prospects WHERE id = $1",
+    )
+    .bind(refusal_ids[0])
+    .fetch_one(&main_pool)
+    .await
+    .unwrap();
+    assert!(emailed_still, "refusal must not alter email_sent");
+
     let pexport = admin.get("/api/admin/prospects/export");
     assert_eq!(pexport.status, 200, "{}", pexport.raw);
     assert!(pexport.content_type.starts_with("text/csv"), "{}", pexport.content_type);
@@ -702,6 +952,436 @@ async fn funnel_provisions_a_tenant_and_keeps_hospitals_isolated() {
     sqlx::query("DELETE FROM feedback WHERE message = $1 OR message = $2")
         .bind(&tenant_message)
         .bind(&main_message)
+        .execute(&main_pool)
+        .await
+        .unwrap();
+    sqlx::query("DELETE FROM prospects WHERE email = $1")
+        .bind(&refusal_email)
+        .execute(&main_pool)
+        .await
+        .unwrap();
+    sqlx::query("DELETE FROM funnel_rate_windows")
+        .execute(&main_pool)
+        .await
+        .unwrap();
+}
+
+// ---------------------------------------------------------------------------
+// Scenario: successful credential email, conventions, locale, resend refusal
+// ---------------------------------------------------------------------------
+
+#[tokio::test]
+async fn credential_email_uses_smtp_conventions_and_persists_delivery() {
+    if !db_configured_or_skip("credential_email_uses_smtp_conventions_and_persists_delivery") {
+        return;
+    }
+    let _guard = SERIAL.lock().unwrap_or_else(|p| p.into_inner());
+    let url = test_database_url();
+    ensure_database_exists(&url)
+        .await
+        .expect("test database");
+    run_seed(&url, true, true).expect("seed --demo --force");
+    let main_pool = pool_for(&url).await;
+    sqlx::query("DELETE FROM funnel_rate_windows")
+        .execute(&main_pool)
+        .await
+        .expect("clear funnel throttle windows");
+
+    let smtp = MockSmtp::start();
+    let smtp_port = smtp.port.to_string();
+    let srv = spawn_server_with_env(
+        &url,
+        &[
+            ("SMTP_HOST", "127.0.0.1"),
+            ("SMTP_PORT", smtp_port.as_str()),
+            ("SMTP_USER", "bot@ubiclouder.com"),
+            ("SMTP_PASS", ""),
+            ("LEAD_TO_EMAIL", "team@ubiclouder.com"),
+        ],
+    )
+    .await;
+    let base = srv.base.clone();
+
+    let anon = Api::anonymous(&base);
+    let suffix = Uuid::now_v7().simple().to_string()[..8].to_owned();
+    let hospital = format!("Mock SMTP Clinic {suffix}");
+    let email = format!("direction@mock-clinic-{suffix}.lu");
+    let r = anon.post(
+        "/api/demo-request",
+        json!({ "hospital_name": hospital, "email": email, "locale": "en" }),
+    );
+    assert_eq!(r.status, 200, "demo request failed: {}", r.raw);
+    assert_eq!(r.body["email_sent"], true, "{}", r.raw);
+    let slug = r.body["slug"].as_str().expect("slug").to_owned();
+    let demo_url = r.body["demo_url"].as_str().expect("demo_url").to_owned();
+    assert!(demo_url.ends_with(&format!("/t/{slug}/")), "{demo_url}");
+
+    // Both messages were sent before the HTTP response: the prospect email and
+    // the team notification.
+    let messages = smtp.received();
+    assert_eq!(messages.len(), 2, "expected prospect + team emails");
+    let team_index = messages
+        .iter()
+        .position(|m| {
+            message_parts(m).0.to_ascii_lowercase().contains("team@ubiclouder.com")
+        })
+        .expect("team notification addressed to LEAD_TO_EMAIL");
+    let team_msg = &messages[team_index];
+    let prospect_msg = &messages[1 - team_index];
+
+    let (pheaders, pbody) = message_parts(prospect_msg);
+    let ph = pheaders.to_ascii_lowercase();
+    assert!(ph.contains("from:"), "prospect headers: {pheaders}");
+    assert!(
+        ph.contains("flux hospitalier") && ph.contains("bot@ubiclouder.com"),
+        "sender must be \"Flux Hospitalier\" <SMTP_USER>: {pheaders}"
+    );
+    assert!(ph.contains("reply-to:"), "prospect headers: {pheaders}");
+    assert!(ph.contains(&email.to_ascii_lowercase()), "reply-to prospect: {pheaders}");
+    assert!(
+        ph.contains(&format!("to:")),
+        "prospect headers lack To: {pheaders}"
+    );
+    // The hospital name is carried by the subject line; the body carries the
+    // demo address, credentials, expiry and reassurance links.
+    for needle in [
+        &format!("/t/{slug}/"),
+        "Your Flux Hospitalier demo is ready",
+        "DEMO",
+        &format!("{slug}-admin"),
+        "https://github.com/Ubiclouder-SARL/Flux-Hospitalier-Patient-Flow-Suite",
+        "https://www.ubiclouder.com/",
+        "https://www.made-in-luxembourg.lu/",
+    ] {
+        assert!(
+            pbody.contains(needle),
+            "prospect body missing `{needle}`:\n{pbody}"
+        );
+    }
+    assert!(
+        !ph.contains("team@ubiclouder.com"),
+        "prospect email must not be addressed to the team inbox: {pheaders}"
+    );
+
+    let (theaders, tbody) = message_parts(team_msg);
+    let th = theaders.to_ascii_lowercase();
+    assert!(th.contains("from:"), "team headers: {theaders}");
+    assert!(
+        th.contains("flux hospitalier") && th.contains("bot@ubiclouder.com"),
+        "team sender: {theaders}"
+    );
+    assert!(th.contains("team@ubiclouder.com"), "team recipient: {theaders}");
+    assert!(th.contains("reply-to:"), "team headers: {theaders}");
+    assert!(
+        th.contains(&email.to_ascii_lowercase()),
+        "team reply-to must be the prospect: {theaders}"
+    );
+    for needle in [
+        hospital.as_str(),
+        email.as_str(),
+        "Prospect email sent : yes",
+        &format!("/t/{slug}/"),
+        &format!("{slug}-admin"),
+    ] {
+        assert!(
+            tbody.contains(needle),
+            "team body missing `{needle}`:\n{tbody}"
+        );
+    }
+
+    // Delivery is persisted so the admin resend action refuses to rotate the
+    // passwords the prospect already holds.
+    let row: (String, bool, Option<String>, bool, Option<String>) = sqlx::query_as(
+        "SELECT status, email_sent, email_error, notify_sent, notify_error
+           FROM prospects WHERE slug = $1",
+    )
+    .bind(&slug)
+    .fetch_one(&main_pool)
+    .await
+    .expect("prospect row");
+    assert_eq!(row.0, "emailed");
+    assert!(row.1, "email_sent must be true after a successful send");
+    assert_eq!(row.2, None, "email_error cleared after success: {:?}", row.2);
+    assert!(row.3, "notify_sent must be true");
+    assert_eq!(row.4, None, "notify_error cleared after success: {:?}", row.4);
+
+    let admin = anon.login("demo-admin", "admin-libre-2026");
+    let pid: String = sqlx::query_scalar("SELECT id::text FROM prospects WHERE slug = $1")
+        .bind(&slug)
+        .fetch_one(&main_pool)
+        .await
+        .unwrap();
+    let resend = admin.post(&format!("/api/admin/prospects/{pid}/resend"), json!({}));
+    assert_eq!(resend.status, 400, "{}", resend.raw);
+    assert!(
+        resend.raw.contains("already emailed"),
+        "delivered email must refuse resend: {}",
+        resend.raw
+    );
+
+    srv.stop();
+    smtp.stop();
+    let tenant_db = format!("demo_{slug}");
+    maintenance_drop(&url, &tenant_db)
+        .await
+        .expect("drop tenant test database");
+    sqlx::query("DELETE FROM prospects WHERE slug = $1")
+        .bind(&slug)
+        .execute(&main_pool)
+        .await
+        .unwrap();
+    sqlx::query("DELETE FROM funnel_rate_windows")
+        .execute(&main_pool)
+        .await
+        .unwrap();
+}
+
+// ---------------------------------------------------------------------------
+// Scenario: slug reservation skips taken prospects and orphan databases
+// ---------------------------------------------------------------------------
+
+#[tokio::test]
+async fn slug_reservation_skips_taken_prospects_and_orphan_databases() {
+    if !db_configured_or_skip("slug_reservation_skips_taken_prospects_and_orphan_databases") {
+        return;
+    }
+    let _guard = SERIAL.lock().unwrap_or_else(|p| p.into_inner());
+    let url = test_database_url();
+    ensure_database_exists(&url)
+        .await
+        .expect("test database");
+    run_seed(&url, true, true).expect("seed --demo --force");
+    let main_pool = pool_for(&url).await;
+    sqlx::query("DELETE FROM funnel_rate_windows")
+        .execute(&main_pool)
+        .await
+        .expect("clear funnel throttle windows");
+
+    let suffix = Uuid::now_v7().simple().to_string()[..8].to_owned();
+    let taken_slug = "clinique-collision-test";
+    let tenant_db1 = "demo_clinique-collision-test-2";
+    let orphan_db = "demo_orphan-skip-test";
+    let tenant_db2 = "demo_orphan-skip-test-2";
+    // Clean leftovers from an interrupted earlier run so the candidate the test
+    // expects is deterministic.
+    sqlx::query(
+        "DELETE FROM prospects WHERE slug IN ('clinique-collision-test',
+         'clinique-collision-test-2', 'orphan-skip-test', 'orphan-skip-test-2')",
+    )
+    .execute(&main_pool)
+    .await
+    .unwrap();
+    for db in [tenant_db1, tenant_db2, orphan_db] {
+        maintenance_drop(&url, db).await.expect("clean leftover db");
+    }
+
+    let pre_email = format!("collision-pre-{suffix}@clinique.lu");
+    sqlx::query(
+        "INSERT INTO prospects (id,hospital_name,email,slug,locale,status)
+         VALUES ($1,'Clinique Collision Test',$2,$3,'fr','qualified')",
+    )
+    .bind(Uuid::new_v4())
+    .bind(&pre_email)
+    .bind(taken_slug)
+    .execute(&main_pool)
+    .await
+    .expect("pre-existing prospect row");
+
+    // An orphan tenant database with no prospect row behind it must also be
+    // skipped, not provisioned into.
+    maintenance_create_db(&url, orphan_db)
+        .await
+        .expect("create orphan tenant database");
+
+    let srv = spawn_server(&url).await;
+    let anon = Api::anonymous(&srv.base);
+    let email1 = format!("collision-new-{suffix}@clinique.lu");
+    let r1 = anon.post(
+        "/api/demo-request",
+        json!({
+            "hospital_name": "Clinique Collision Test",
+            "email": email1,
+            "locale": "fr"
+        }),
+    );
+    assert_eq!(r1.status, 200, "{}", r1.raw);
+    let slug1 = r1.body["slug"].as_str().expect("slug").to_owned();
+    assert_eq!(
+        slug1, "clinique-collision-test-2",
+        "taken slug must be skipped: {}",
+        r1.raw
+    );
+    let db1_count: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM pg_database WHERE datname = $1",
+    )
+    .bind(tenant_db1)
+    .fetch_one(&main_pool)
+    .await
+    .unwrap();
+    assert_eq!(db1_count, 1, "tenant database {tenant_db1} was created");
+
+    let email2 = format!("orphan-new-{suffix}@clinique.lu");
+    let r2 = anon.post(
+        "/api/demo-request",
+        json!({
+            "hospital_name": "Orphan Skip Test",
+            "email": email2,
+            "locale": "en"
+        }),
+    );
+    assert_eq!(r2.status, 200, "{}", r2.raw);
+    let slug2 = r2.body["slug"].as_str().expect("slug").to_owned();
+    assert_eq!(
+        slug2, "orphan-skip-test-2",
+        "orphan database must be skipped: {}",
+        r2.raw
+    );
+    let db2_count: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM pg_database WHERE datname = $1",
+    )
+    .bind(tenant_db2)
+    .fetch_one(&main_pool)
+    .await
+    .unwrap();
+    assert_eq!(db2_count, 1, "tenant database {tenant_db2} was created");
+
+    // Both rows are persisted before provisioning; SMTP is unconfigured, so
+    // the email error is recorded while the prospect stays provisioned.
+    for (slug, email) in [(&slug1, &email1), (&slug2, &email2)] {
+        let row: (String, Option<String>) = sqlx::query_as(
+            "SELECT status, email_error FROM prospects WHERE slug = $1 AND email = $2",
+        )
+        .bind(slug)
+        .bind(email)
+        .fetch_one(&main_pool)
+        .await
+        .expect("prospect row persisted");
+        assert_eq!(row.0, "provisioned", "slug {slug}");
+        assert!(
+            row.1.as_deref().unwrap_or("").contains("SMTP is not configured"),
+            "email_error for slug {slug}: {:?}",
+            row.1
+        );
+    }
+
+    srv.stop();
+    for db in [tenant_db1, tenant_db2, orphan_db] {
+        maintenance_drop(&url, db)
+            .await
+            .expect("drop test database");
+    }
+    sqlx::query("DELETE FROM prospects WHERE email = $1")
+        .bind(&pre_email)
+        .execute(&main_pool)
+        .await
+        .unwrap();
+    sqlx::query("DELETE FROM prospects WHERE email = $1 OR email = $2")
+        .bind(&email1)
+        .bind(&email2)
+        .execute(&main_pool)
+        .await
+        .unwrap();
+    sqlx::query("DELETE FROM funnel_rate_windows")
+        .execute(&main_pool)
+        .await
+        .unwrap();
+}
+
+// ---------------------------------------------------------------------------
+// Scenario: persistent feedback throttle across a server restart and rollover
+// ---------------------------------------------------------------------------
+
+#[tokio::test]
+async fn feedback_throttle_survives_restart_and_resets_on_window_rollover() {
+    if !db_configured_or_skip("feedback_throttle_survives_restart_and_resets_on_window_rollover") {
+        return;
+    }
+    let _guard = SERIAL.lock().unwrap_or_else(|p| p.into_inner());
+    let url = test_database_url();
+    ensure_database_exists(&url)
+        .await
+        .expect("test database");
+    run_seed(&url, true, true).expect("seed --demo --force");
+    let main_pool = pool_for(&url).await;
+    sqlx::query("DELETE FROM funnel_rate_windows")
+        .execute(&main_pool)
+        .await
+        .expect("clear funnel throttle windows");
+
+    let suffix = Uuid::now_v7().simple().to_string()[..8].to_owned();
+    let messages: Vec<String> = (1..=5)
+        .map(|n| format!("Throttle persistence message {n} {suffix}"))
+        .collect();
+    let env = [("PM_FEEDBACK_LIMIT_PER_IP", "2")];
+    let post = |api: &Api, idx: usize| {
+        api.post(
+            "/api/feedback",
+            json!({
+                "category": "comment",
+                "message": messages[idx].clone(),
+                "source": "login"
+            }),
+        )
+    };
+
+    let srv1 = spawn_server_with_env(&url, &env).await;
+    let anon1 = Api::anonymous(&srv1.base);
+    assert_eq!(post(&anon1, 0).status, 200);
+    assert_eq!(post(&anon1, 1).status, 200);
+    let limited = post(&anon1, 2);
+    assert_eq!(limited.status, 429, "{}", limited.raw);
+    assert!(limited.raw.contains("too_many_feedback"), "{}", limited.raw);
+    srv1.stop();
+
+    // Restart the server: the persisted counter still refuses the next message.
+    let srv2 = spawn_server_with_env(&url, &env).await;
+    let anon2 = Api::anonymous(&srv2.base);
+    let still_limited = post(&anon2, 3);
+    assert_eq!(still_limited.status, 429, "{}", still_limited.raw);
+    assert!(
+        still_limited.raw.contains("too_many_feedback"),
+        "restart handed the quota back: {}",
+        still_limited.raw
+    );
+    let persisted: i64 = sqlx::query_scalar(
+        "SELECT count::bigint FROM funnel_rate_windows
+          WHERE kind = 'feedback' AND ip = '127.0.0.1'",
+    )
+    .fetch_one(&main_pool)
+    .await
+    .unwrap();
+    assert!(persisted >= 3, "persisted counter: {persisted}");
+
+    // Roll the stored window start past the window: the next submission opens a
+    // fresh window with count 1 and is accepted.
+    sqlx::query(
+        "UPDATE funnel_rate_windows
+            SET window_start = now() - interval '2 hours'
+          WHERE kind = 'feedback' AND ip = '127.0.0.1'",
+    )
+    .execute(&main_pool)
+    .await
+    .unwrap();
+    let reopened = post(&anon2, 4);
+    assert_eq!(reopened.status, 200, "{}", reopened.raw);
+    let reset_count: i64 = sqlx::query_scalar(
+        "SELECT count::bigint FROM funnel_rate_windows
+          WHERE kind = 'feedback' AND ip = '127.0.0.1'",
+    )
+    .fetch_one(&main_pool)
+    .await
+    .unwrap();
+    assert_eq!(reset_count, 1, "window rollover must restart the count");
+
+    srv2.stop();
+    for message in &messages {
+        sqlx::query("DELETE FROM feedback WHERE message = $1")
+            .bind(message)
+            .execute(&main_pool)
+            .await
+            .unwrap();
+    }
+    sqlx::query("DELETE FROM funnel_rate_windows")
         .execute(&main_pool)
         .await
         .unwrap();
