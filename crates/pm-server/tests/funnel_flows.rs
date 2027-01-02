@@ -1361,11 +1361,14 @@ async fn credential_email_uses_smtp_conventions_and_persists_delivery() {
 // Scenario: registration → real SMTP email → read mailbox over IMAP → login
 // ---------------------------------------------------------------------------
 //
-// Opt-in: skipped unless `PM_TEST_IMAP_HOST` is set together with the relay's
-// `SMTP_HOST` / `SMTP_USER` / `SMTP_PASS`. The mailbox account is the same one
-// the relay authenticates as, so its credentials are reused for IMAP unless
-// `PM_TEST_IMAP_USER` / `PM_TEST_IMAP_PASS` override them. The prospect address
-// defaults to the mailbox account (`PM_TEST_PROSPECT_EMAIL` overrides).
+// Opt-in: skipped unless `PM_TEST_IMAP_HOST` and `PM_TEST_PROSPECT_EMAIL` are
+// set together with the relay's `SMTP_HOST` / `SMTP_USER` / `SMTP_PASS`.
+// `PM_TEST_PROSPECT_EMAIL` is the professional address that should receive the
+// invitation; it is deliberately not defaulted to the SMTP sender, because in
+// the real flow the sender and receiver are different people. The IMAP account
+// defaults to the relay account unless `PM_TEST_IMAP_USER` / `PM_TEST_IMAP_PASS`
+// override them. For a different recipient, point IMAP at that recipient's
+// mailbox (or at a mailbox containing a copy of the message).
 //
 // The test sends a real demo request, waits for the invitation to land in the
 // mailbox (the account Outlook reads), extracts the demo URL and admin
@@ -1393,6 +1396,13 @@ async fn registration_email_is_received_and_credentials_log_in() {
         eprintln!("skipping registration_email_is_received_and_credentials_log_in: SMTP_PASS unset");
         return;
     };
+    let Some(prospect_email) = env_nonempty("PM_TEST_PROSPECT_EMAIL") else {
+        eprintln!(
+            "skipping registration_email_is_received_and_credentials_log_in: \
+             set PM_TEST_PROSPECT_EMAIL to the professional recipient address."
+        );
+        return;
+    };
     if !db_configured_or_skip("registration_email_is_received_and_credentials_log_in") {
         return;
     }
@@ -1404,7 +1414,6 @@ async fn registration_email_is_received_and_credentials_log_in() {
         .unwrap_or(993);
     let imap_user = env_nonempty("PM_TEST_IMAP_USER").unwrap_or_else(|| smtp_user.clone());
     let imap_pass = env_nonempty("PM_TEST_IMAP_PASS").unwrap_or_else(|| smtp_pass.clone());
-    let prospect_email = env_nonempty("PM_TEST_PROSPECT_EMAIL").unwrap_or_else(|| imap_user.clone());
 
     let _guard = SERIAL.lock().unwrap_or_else(|p| p.into_inner());
     let url = test_database_url();
